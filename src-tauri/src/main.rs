@@ -183,7 +183,12 @@ fn is_legacy_default_prompt(name: &str, current: &str) -> bool {
         "_通用" => {
             let old = include_str!("legacy-_通用.md").replace("\r\n", "\n");
             let domain = include_str!("../../src/prompts/_领域建议.md").replace("\r\n", "\n");
-            current == old || current == old.replace("{{领域建议}}", domain.trim())
+            let before_bold_rule = include_str!("../../src/prompts/_通用.md")
+                .replace("\r\n", "\n")
+                .replace("  - 加粗时，把句末标点放在加粗范围外\n", "");
+            [old, before_bold_rule].iter().any(|previous| {
+                current == *previous || current == previous.replace("{{领域建议}}", domain.trim())
+            })
         }
         "要点提炼" => current == include_str!("legacy-要点提炼.md").replace("\r\n", "\n"),
         _ => false,
@@ -238,6 +243,122 @@ fn inspect_collection(root: String) -> Result<CollectionInfo, String> {
     }
     info.domains.sort();
     Ok(info)
+}
+
+type PictureIndex = std::collections::HashMap<String, Vec<PathBuf>>;
+
+struct WatchedPictures {
+    vault: PathBuf,
+    index: std::sync::Mutex<Option<PictureIndex>>,
+}
+
+struct CollectionWatcher {
+    _watch: notify_debouncer_full::Debouncer<
+        notify::RecommendedWatcher,
+        notify_debouncer_full::RecommendedCache,
+    >,
+    pictures: std::sync::Arc<WatchedPictures>,
+}
+
+fn collection_watcher(
+    root: &std::path::Path,
+    changed: impl Fn(bool) + Send + 'static,
+) -> Result<CollectionWatcher, String> {
+    use notify::{event::ModifyKind, EventKind, RecursiveMode};
+    use notify_debouncer_full::{new_debouncer, DebounceEventResult};
+    let location = root.canonicalize().map_err(|e| io_msg(root, e))?;
+    let pictures = std::sync::Arc::new(WatchedPictures {
+        vault: picture_vault(&location).to_path_buf(),
+        index: std::sync::Mutex::new(None),
+    });
+    let cache = pictures.clone();
+    let mut watcher = new_debouncer(
+        std::time::Duration::from_millis(180),
+        None,
+        move |result: DebounceEventResult| {
+            let Ok(events) = result else {
+                if let Ok(mut index) = cache.index.lock() {
+                    *index = None;
+                }
+                changed(true);
+                return;
+            };
+            let mut domains = false;
+            let mut notes = false;
+            let mut assets = false;
+            for event in events {
+                if !matches!(
+                    event.kind,
+                    EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
+                ) {
+                    continue;
+                }
+                for path in &event.paths {
+                    let Ok(relative) = path.strip_prefix(&cache.vault) else {
+                        continue;
+                    };
+                    if relative
+                        .components()
+                        .any(|part| part.as_os_str().to_string_lossy().starts_with('.'))
+                    {
+                        continue;
+                    }
+                    let markdown = path
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
+                    let folder_change = !markdown
+                        && match event.kind {
+                            EventKind::Create(_) => path.is_dir(),
+                            EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_)) => {
+                                !path.is_file()
+                            }
+                            _ => false,
+                        };
+                    notes |= markdown && path.starts_with(&location);
+                    domains |= folder_change && path.parent() == Some(location.as_path());
+                    assets |= is_image_path(path) || folder_change;
+                }
+            }
+            if assets {
+                if let Ok(mut index) = cache.index.lock() {
+                    *index = None;
+                }
+            }
+            if domains || notes || assets {
+                changed(domains);
+            }
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    watcher
+        .watch(&pictures.vault, RecursiveMode::Recursive)
+        .map_err(|e| e.to_string())?;
+    Ok(CollectionWatcher {
+        _watch: watcher,
+        pictures,
+    })
+}
+
+#[tauri::command]
+fn watch_collection(
+    app: tauri::AppHandle,
+    watchers: tauri::State<'_, std::sync::Mutex<Option<CollectionWatcher>>>,
+    root: String,
+) -> Result<(), String> {
+    use tauri::Emitter;
+    let mut watcher = watchers.lock().map_err(|e| e.to_string())?;
+    *watcher = if root.is_empty() {
+        None
+    } else {
+        let location = root.clone();
+        Some(collection_watcher(
+            std::path::Path::new(&root),
+            move |directories| {
+                let _ = app.emit("collection-changed", (&location, directories));
+            },
+        )?)
+    };
+    Ok(())
 }
 
 // ---------------- 草稿（F10，方案第 10.1 节） ----------------
@@ -362,6 +483,29 @@ fn edit_recovery_key(root: &str, path: &str) -> Result<String, String> {
     serde_json::to_string(&(root, path)).map_err(|_| "无法识别笔记恢复位置".into())
 }
 
+fn edit_recovery_media_dir(
+    dir: &std::path::Path,
+    root: &str,
+    path: &str,
+) -> Result<PathBuf, String> {
+    use sha2::{Digest, Sha256};
+    let key = format!(
+        "{:x}",
+        Sha256::digest(edit_recovery_key(root, path)?.as_bytes())
+    );
+    Ok(dir.join("media").join(key))
+}
+
+#[tauri::command]
+fn edit_recovery_media(root: String, path: String) -> Result<PathBuf, String> {
+    let data = data_dir()?;
+    fs::create_dir_all(&data).map_err(|e| io_msg(&data, e))?;
+    let media = edit_recovery_media_dir(&data.join("recovery"), &root, &path)?;
+    ensure_inside(&data, &media)?;
+    fs::create_dir_all(&media).map_err(|e| io_msg(&media, e))?;
+    Ok(media)
+}
+
 fn write_edit_recovery_at(
     dir: &std::path::Path,
     root: &str,
@@ -379,7 +523,56 @@ fn write_edit_recovery_at(
     fs::create_dir_all(dir).map_err(|e| io_msg(dir, e))?;
     let tmp = pending_file(dir, &bytes)?;
     let target = dir.join("note-edits.json");
-    fs::rename(&tmp, &target).map_err(|e| io_msg(&target, e))
+    fs::rename(&tmp, &target).map_err(|e| io_msg(&target, e))?;
+    // 发布新记录后再清理，失败时上一份记录和它的附件仍在。
+    let media = edit_recovery_media_dir(dir, root, path)?.join("附件/编辑");
+    if let Ok(entries) = fs::read_dir(&media) {
+        let current = records.get(&edit_recovery_key(root, path)?);
+        let parsed = current.and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+        if current.is_none() || parsed.is_some() {
+            let links = parsed
+                .as_ref()
+                .into_iter()
+                .flat_map(|record| {
+                    record["pendingAttachments"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|asset| &asset["path"])
+                        .chain(
+                            record["frames"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .map(|frame| &frame["asset"]["path"]),
+                        )
+                        .chain(
+                            record["inlineImages"]
+                                .as_array()
+                                .into_iter()
+                                .flatten()
+                                .map(|image| &image["asset"]["path"]),
+                        )
+                        .filter_map(serde_json::Value::as_str)
+                })
+                .collect::<std::collections::HashSet<_>>();
+            for entry in entries.flatten() {
+                let relative = format!("附件/编辑/{}", entry.file_name().to_string_lossy());
+                let file = entry.path();
+                if !links.contains(relative.as_str()) && ensure_inside(dir, &file).is_ok() {
+                    let _ = fs::remove_file(file);
+                }
+            }
+            let _ = fs::remove_dir(&media);
+            if let Some(attachments) = media.parent() {
+                let _ = fs::remove_dir(attachments);
+                if let Some(note_media) = attachments.parent() {
+                    let _ = fs::remove_dir(note_media);
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -503,6 +696,20 @@ fn pending_file(dir: &std::path::Path, bytes: &[u8]) -> Result<tempfile::TempPat
     Ok(file.into_temp_path())
 }
 
+fn prepare_note_dir(
+    root: &std::path::Path,
+    path: &std::path::Path,
+    domain: &str,
+) -> Result<(), String> {
+    ensure_inside(root, path)?;
+    if !path.is_dir() {
+        return Err(format!(
+            "领域「{domain}」的文件夹已不存在。请在设置里重建，或选择另一个领域。"
+        ));
+    }
+    Ok(())
+}
+
 fn publish_numbered(
     root: &std::path::Path,
     dir: &std::path::Path,
@@ -562,9 +769,12 @@ fn write_note(
     date: String,
     content: String,
 ) -> Result<String, String> {
-    check_segment(&domain)?;
+    if !domain.is_empty() {
+        check_segment(&domain)?;
+    }
     check_segment(&title)?;
     check_segment(&date)?;
+    validate_note_output(&content)?;
     let vault = PathBuf::from(&vault);
     if !vault.is_dir() {
         return Err(format!(
@@ -573,15 +783,18 @@ fn write_note(
         ));
     }
     let dir = vault.join(&domain);
-    ensure_inside(&vault, &dir)?;
-    fs::create_dir_all(&dir).map_err(|e| io_msg(&dir, e))?;
+    prepare_note_dir(&vault, &dir, &domain)?;
     let tmp = pending_file(&dir, content.as_bytes())?;
     let name = publish_numbered(&vault, &dir, &tmp, |n| match n {
         1 => format!("{title}.md"),
         2 => format!("{title}-{date}.md"),
         _ => format!("{title}-{date}-{}.md", n - 1),
     })?;
-    Ok(format!("{domain}/{name}"))
+    Ok(if domain.is_empty() {
+        name
+    } else {
+        format!("{domain}/{name}")
+    })
 }
 
 /// 写入一张图片：收藏库/附件/年-月/文件名（方案第 10.2、10.4 节）。重名时在扩展名前加 -2、-3……绝不覆盖；
@@ -804,57 +1017,15 @@ fn io_msg(path: &std::path::Path, e: std::io::Error) -> String {
 #[tauri::command]
 fn list_vault_tags(vault: String) -> Vec<String> {
     let mut count: HashMap<String, usize> = HashMap::new();
-    let Ok(domains) = fs::read_dir(&vault) else {
+    let Ok(list) = list_notes(vault) else {
         return vec![];
     };
-    for d in domains.flatten().filter(|d| d.path().is_dir()) {
-        if ensure_inside(std::path::Path::new(&vault), &d.path()).is_err() {
-            continue;
-        }
-        let Ok(files) = fs::read_dir(d.path()) else {
-            continue;
-        };
-        for f in files.flatten() {
-            let p = f.path();
-            if ensure_inside(std::path::Path::new(&vault), &p).is_err() {
-                continue;
-            }
-            if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")) {
-                continue;
-            }
-            let Ok(text) = fs::read_to_string(&p) else {
-                continue;
-            };
-            for tag in frontmatter_tags(&text) {
-                *count.entry(tag).or_default() += 1;
-            }
-        }
+    for tag in list.notes.into_iter().flat_map(|note| note.tags) {
+        *count.entry(tag).or_default() += 1;
     }
     let mut tags: Vec<_> = count.into_iter().collect();
     tags.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     tags.into_iter().map(|(t, _)| t).collect()
-}
-
-#[derive(serde::Deserialize)]
-struct FrontMatter {
-    #[serde(default)]
-    tags: Vec<String>,
-}
-
-/// 读笔记开头 frontmatter 里的 tags；没有或格式不对时当作没有标签
-fn frontmatter_tags(text: &str) -> Vec<String> {
-    gray_matter::Matter::<gray_matter::engine::YAML>::new()
-        .parse::<FrontMatter>(text)
-        .ok()
-        .and_then(|p| p.data)
-        .map(|f| {
-            f.tags
-                .into_iter()
-                .map(|t| t.trim().to_string())
-                .filter(|t| !t.is_empty())
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 // ---------------- 收藏库页（F21） ----------------
@@ -881,23 +1052,7 @@ struct NoteList {
     failed: Vec<String>,
 }
 
-#[derive(serde::Deserialize, Default)]
-struct NoteMeta {
-    #[serde(default)]
-    title: String,
-    #[serde(default)]
-    created: String,
-    #[serde(default)]
-    collected_at: String,
-    #[serde(default)]
-    tags: Vec<String>,
-    #[serde(default)]
-    keywords: Vec<String>,
-    #[serde(default)]
-    cover: String,
-}
-
-/// 读存放文件夹里每个领域文件夹下的笔记（只读一层，跳过“附件”和隐藏文件夹；存放文件夹最外层的 .md 不算）。
+/// 读取收藏库根目录和一级领域的笔记，跳过附件和隐藏目录。
 /// 领域按所在文件夹算，用户在 Obsidian 里挪过文件也对得上
 #[tauri::command]
 fn list_notes(root: String) -> Result<NoteList, String> {
@@ -907,16 +1062,24 @@ fn list_notes(root: String) -> Result<NoteList, String> {
         notes: Vec::new(),
         failed: Vec::new(),
     };
-    for d in domains.flatten().filter(|d| d.path().is_dir()) {
-        let domain = d.file_name().to_string_lossy().into_owned();
-        if domain.starts_with('.') || domain == "附件" {
-            continue;
-        }
-        if ensure_inside(&root, &d.path()).is_err() {
+    let domain_dirs = domains
+        .flatten()
+        .filter(|d| d.path().is_dir())
+        .filter_map(|d| {
+            let domain = d.file_name().to_string_lossy().into_owned();
+            if domain.starts_with('.') || domain == "附件" {
+                return None;
+            }
+            Some((domain, d.path()))
+        });
+    for (domain, folder) in std::iter::once(("其他".to_string(), root.clone())).chain(domain_dirs)
+    {
+        if ensure_inside(&root, &folder).is_err() {
             list.failed.push(domain);
             continue;
         }
-        let Ok(files) = fs::read_dir(d.path()) else {
+        let Ok(files) = fs::read_dir(&folder) else {
+            list.failed.push(domain);
             continue;
         };
         for f in files.flatten() {
@@ -925,7 +1088,11 @@ fn list_notes(root: String) -> Result<NoteList, String> {
                 continue;
             }
             let name = f.file_name().to_string_lossy().into_owned();
-            let rel = format!("{domain}/{name}");
+            let rel = if folder == root {
+                name.clone()
+            } else {
+                format!("{domain}/{name}")
+            };
             if ensure_inside(&root, &p).is_err() {
                 list.failed.push(rel);
                 continue;
@@ -934,33 +1101,24 @@ fn list_notes(root: String) -> Result<NoteList, String> {
                 list.failed.push(rel);
                 continue;
             };
-            let parsed =
-                gray_matter::Matter::<gray_matter::engine::YAML>::new().parse::<NoteMeta>(&text);
-            let (meta, body) = match parsed {
-                Ok(m) => (m.data.unwrap_or_default(), m.content),
-                Err(_) => (NoteMeta::default(), text),
-            };
-            let clean = |v: Vec<String>| -> Vec<String> {
-                v.into_iter()
-                    .map(|t| t.trim().to_string())
-                    .filter(|t| !t.is_empty())
-                    .collect()
-            };
-            let title = if meta.title.trim().is_empty() {
-                name.trim_end_matches(".md").to_string()
-            } else {
-                meta.title.trim().to_string()
+            let Ok(note) = parse_note_snapshot(&rel, text) else {
+                list.failed.push(rel);
+                continue;
             };
             list.notes.push(NoteEntry {
                 path: rel,
-                title,
+                title: note.title,
                 domain: domain.clone(),
-                created: meta.created,
-                collected_at: meta.collected_at,
-                tags: clean(meta.tags),
-                keywords: clean(meta.keywords),
-                cover: meta.cover,
-                body,
+                created: note.created,
+                collected_at: note.collected_at,
+                tags: note.tags,
+                keywords: note.keywords,
+                cover: if note.cover.is_empty() {
+                    inferred_wiki_cover(&note.content)
+                } else {
+                    note.cover
+                },
+                body: note.content,
             });
         }
     }
@@ -985,11 +1143,120 @@ fn cover_bytes(root: &str, rel_path: &str) -> Result<Vec<u8>, String> {
     fs::read(&path).map_err(|e| io_msg(&path, e))
 }
 
+fn is_image_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            [
+                "png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif", "ico",
+            ]
+            .iter()
+            .any(|kind| ext.eq_ignore_ascii_case(kind))
+        })
+}
+
+fn picture_vault(root: &std::path::Path) -> &std::path::Path {
+    root.ancestors()
+        .find(|path| path.join(".obsidian").is_dir())
+        .unwrap_or(root)
+}
+
+fn build_picture_index(vault: &std::path::Path) -> PictureIndex {
+    let mut index = PictureIndex::new();
+    for item in walkdir::WalkDir::new(vault)
+        .into_iter()
+        .filter_entry(|entry| {
+            entry.depth() == 0 || !entry.file_name().to_string_lossy().starts_with('.')
+        })
+        .flatten()
+    {
+        if item.file_type().is_file() && is_image_path(item.path()) {
+            index
+                .entry(item.file_name().to_string_lossy().to_lowercase())
+                .or_default()
+                .push(item.into_path());
+        }
+    }
+    for paths in index.values_mut() {
+        paths.sort_by(|a, b| {
+            a.components()
+                .count()
+                .cmp(&b.components().count())
+                .then(a.as_os_str().len().cmp(&b.as_os_str().len()))
+                .then(a.cmp(b))
+        });
+    }
+    index
+}
+
+fn note_picture_path(
+    root: &std::path::Path,
+    note: &str,
+    image: &str,
+    wiki: bool,
+    pictures: Option<&WatchedPictures>,
+) -> Result<PathBuf, String> {
+    let image_path = std::path::Path::new(image);
+    if !is_image_path(image_path) {
+        return Err("这不是支持的图片文件。".into());
+    }
+    if !wiki {
+        return inside_root(root, image);
+    }
+    let note_dir = inside_root(root, note)?
+        .parent()
+        .ok_or("找不到笔记的文件夹。")?
+        .to_path_buf();
+    let vault = picture_vault(root);
+    let local = inside_root(&note_dir, image)?;
+    if local.is_file() {
+        ensure_inside(vault, &local)?;
+        return Ok(local);
+    }
+    let direct = inside_root(vault, image)?;
+    if direct.is_file() {
+        return Ok(direct);
+    }
+    if image_path.components().count() == 1 {
+        let vault = vault.canonicalize().map_err(|e| io_msg(vault, e))?;
+        let note_dir = note_dir.canonicalize().map_err(|e| io_msg(&note_dir, e))?;
+        let name = image.to_lowercase();
+        let select = |index: &PictureIndex| {
+            let paths = index.get(&name)?;
+            paths
+                .iter()
+                .find(|path| path.parent() == Some(&note_dir))
+                .or_else(|| paths.first())
+                .cloned()
+        };
+        let valid = |path: &PathBuf| path.is_file() && ensure_inside(&vault, path).is_ok();
+        let found = if let Some(cache) = pictures.filter(|cache| cache.vault == vault) {
+            let mut index = cache.index.lock().map_err(|e| e.to_string())?;
+            let selected = select(index.get_or_insert_with(|| build_picture_index(&vault)));
+            if selected.as_ref().is_some_and(|path| !valid(path)) {
+                *index = Some(build_picture_index(&vault));
+                index.as_ref().and_then(select)
+            } else {
+                selected
+            }
+        } else {
+            select(&build_picture_index(&vault))
+        };
+        if let Some(path) = found.filter(valid) {
+            return Ok(path);
+        }
+    }
+    Err("找不到这张图片。".into())
+}
+
 #[tauri::command]
 fn read_cover(
+    watcher: tauri::State<'_, std::sync::Mutex<Option<CollectionWatcher>>>,
     root: String,
     rel_path: String,
     offset: Option<u64>,
+    note_path: Option<String>,
+    wiki: Option<bool>,
 ) -> Result<tauri::ipc::Response, String> {
     use std::io::{Read, Seek, SeekFrom};
     if let Some(offset) = offset {
@@ -1003,7 +1270,44 @@ fn read_cover(
             .map_err(|e| io_msg(&path, e))?;
         return Ok(tauri::ipc::Response::new(bytes));
     }
+    if let Some(note) = note_path {
+        let pictures = watcher
+            .lock()
+            .map_err(|e| e.to_string())?
+            .as_ref()
+            .map(|watch| watch.pictures.clone());
+        let path = note_picture_path(
+            std::path::Path::new(&root),
+            &note,
+            &rel_path,
+            wiki.unwrap_or(false),
+            pictures.as_deref(),
+        )?;
+        let bytes = fs::read(&path).map_err(|e| io_msg(&path, e))?;
+        return Ok(tauri::ipc::Response::new(bytes));
+    }
     Ok(tauri::ipc::Response::new(cover_bytes(&root, &rel_path)?))
+}
+
+fn inferred_wiki_cover(content: &str) -> String {
+    use pulldown_cmark::{Event, LinkType, Options, Parser, Tag};
+    Parser::new_ext(content, Options::ENABLE_WIKILINKS)
+        .into_offset_iter()
+        .find_map(|(event, span)| {
+            let Event::Start(Tag::Image {
+                link_type: LinkType::WikiLink { .. },
+                dest_url,
+                ..
+            }) = event
+            else {
+                return None;
+            };
+            let path = dest_url.split('|').next().unwrap_or_default();
+            let raw = content.get(span)?;
+            (raw.starts_with("![[") && is_image_path(std::path::Path::new(path)))
+                .then(|| raw.to_string())
+        })
+        .unwrap_or_default()
 }
 
 // ---------------- 笔记查看和编辑（F22） ----------------
@@ -1023,12 +1327,16 @@ struct NoteFile {
     platform: String,
     author: String,
     created: String,
+    collected_at: String,
     cover: String,
     transcript: String,
     video: String,
     extra: String,
+    property_issues: Vec<String>,
     content: String,
     original_text: String,
+    file_id: Option<String>,
+    assets_revision: Option<String>,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -1052,6 +1360,8 @@ struct NoteHead {
     #[serde(default)]
     created: String,
     #[serde(default)]
+    collected_at: String,
+    #[serde(default)]
     cover: String,
     #[serde(default)]
     video: String,
@@ -1059,7 +1369,7 @@ struct NoteHead {
     transcript: String,
 }
 
-const KNOWN_KEYS: [&str; 14] = [
+const KNOWN_KEYS: [&str; 15] = [
     "transcript",
     "video",
     "title",
@@ -1074,6 +1384,7 @@ const KNOWN_KEYS: [&str; 14] = [
     "created",
     "cover",
     "schema",
+    "extract_texts",
 ];
 
 /// 笔记开头 `---` 之间的属性原文。没有属性时返回 None
@@ -1093,14 +1404,19 @@ fn split_frontmatter(text: &str) -> Option<&str> {
 }
 
 /// 属性里不是本软件写的那些行（连同它们下面缩进的内容），原样返回
-fn extra_frontmatter(fm: &str) -> String {
+fn extra_frontmatter(fm: &str, preserved: &[String]) -> String {
     let mut keep = false;
     let mut out: Vec<&str> = Vec::new();
     for line in fm.lines() {
         let top = !line.starts_with([' ', '\t', '-', '#']) && !line.is_empty();
         if top {
-            let key = line.split(':').next().unwrap_or("").trim();
-            keep = !KNOWN_KEYS.contains(&key);
+            let key = line
+                .split(':')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_matches(['\"', '\'']);
+            keep = !KNOWN_KEYS.contains(&key) || preserved.iter().any(|name| name == key);
         }
         if keep {
             out.push(line);
@@ -1125,15 +1441,85 @@ fn inside_root(root: &std::path::Path, rel: &str) -> Result<PathBuf, String> {
 }
 
 fn read_note_at(root: &std::path::Path, rel: &str) -> Result<NoteFile, String> {
+    use std::io::Read;
     let path = inside_root(root, rel)?;
-    if !path.is_file() {
-        return Err("找不到这条笔记了".into());
-    }
-    let text = fs::read_to_string(&path).map_err(|e| io_msg(&path, e))?;
-    let parsed = gray_matter::Matter::<gray_matter::engine::YAML>::new().parse::<NoteHead>(&text);
-    let (head, content) = match parsed {
-        Ok(m) => (m.data.unwrap_or_default(), m.content),
-        Err(_) => (NoteHead::default(), text.clone()),
+    let mut file = fs::File::open(&path).map_err(|e| note_io_error(&path, e))?;
+    let mut text = String::new();
+    file.read_to_string(&mut text)
+        .map_err(|e| note_io_error(&path, e))?;
+    let mut note = parse_note_snapshot(rel, text)?;
+    note.file_id = note_file_id(&file);
+    note.assets_revision = Some(
+        attachment_refs(&note.original_text)
+            .iter()
+            .map(|relative| {
+                let state = inside_root(root, relative)
+                    .ok()
+                    .and_then(|path| fs::metadata(path).ok())
+                    .map(|meta| (meta.len(), meta.modified().ok()));
+                format!("{relative}:{state:?}")
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    );
+    Ok(note)
+}
+
+#[tauri::command]
+fn parse_note_snapshot(rel: &str, text: String) -> Result<NoteFile, String> {
+    use serde_json::{Map, Value};
+    let invalid = || "无法读取这篇笔记的属性，请检查文件里的格式。".to_string();
+    let (head, content, extra, property_issues) = if let Some(fm) = split_frontmatter(&text) {
+        let parsed = gray_matter::Matter::<gray_matter::engine::YAML>::new()
+            .parse::<Map<String, Value>>(text.trim_start_matches('\u{feff}'))
+            .map_err(|_| invalid())?;
+        let mut properties = parsed.data.unwrap_or_default();
+        let mut issues = Vec::new();
+        let mut preserved = Map::new();
+        for key in KNOWN_KEYS.into_iter().chain(["collected_at"]) {
+            if matches!(key, "tags" | "keywords") {
+                if let Some(Value::String(labels)) = properties.get_mut(key) {
+                    let labels = labels
+                        .split([',', '，'])
+                        .map(|label| Value::String(label.into()))
+                        .collect();
+                    properties.insert(key.into(), Value::Array(labels));
+                }
+            }
+            if let Some(value) = properties.get(key) {
+                let valid = match key {
+                    "tags" | "keywords" => value
+                        .as_array()
+                        .is_some_and(|values| values.iter().all(Value::is_string)),
+                    "schema" | "extract_texts" => continue,
+                    _ => value.is_string(),
+                };
+                if !valid {
+                    if !value.is_null() {
+                        issues.push(key.to_string());
+                        if matches!(key, "tags" | "keywords") {
+                            preserved.insert(key.into(), value.clone());
+                        }
+                    }
+                    properties.remove(key);
+                }
+            }
+        }
+        let extra = if fm.trim_start().starts_with('{') {
+            properties
+                .iter()
+                .filter(|(key, _)| !KNOWN_KEYS.contains(&key.as_str()))
+                .chain(preserved.iter())
+                .map(|(key, value)| format!("{}: {value}", Value::String(key.clone())))
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            extra_frontmatter(fm, &preserved.keys().cloned().collect::<Vec<_>>())
+        };
+        let head = serde_json::from_value(Value::Object(properties)).map_err(|_| invalid())?;
+        (head, parsed.content, extra, issues)
+    } else {
+        (NoteHead::default(), text.clone(), String::new(), Vec::new())
     };
     let rel_path = std::path::Path::new(rel);
     let stem = rel_path
@@ -1144,10 +1530,10 @@ fn read_note_at(root: &std::path::Path, rel: &str) -> Result<NoteFile, String> {
         .parent()
         .and_then(|p| p.file_name())
         .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .unwrap_or_else(|| "其他".into());
     let clean = |v: Vec<String>| -> Vec<String> {
         v.into_iter()
-            .map(|t| t.trim().to_string())
+            .map(|t| t.trim().trim_start_matches('#').trim().to_string())
             .filter(|t| !t.is_empty())
             .collect()
     };
@@ -1167,15 +1553,31 @@ fn read_note_at(root: &std::path::Path, rel: &str) -> Result<NoteFile, String> {
         platform: head.platform,
         author: head.author,
         created: head.created,
+        collected_at: head.collected_at,
         cover: head.cover,
         video: head.video,
         transcript: head.transcript,
-        extra: split_frontmatter(&text)
-            .map(extra_frontmatter)
-            .unwrap_or_default(),
+        extra,
+        property_issues,
         content,
         original_text: text,
+        file_id: None,
+        assets_revision: None,
     })
+}
+
+fn validate_note_output(text: &str) -> Result<(), String> {
+    if split_frontmatter(text).is_some() {
+        let note = parse_note_snapshot("笔记.md", text.to_string())?;
+        if note
+            .property_issues
+            .iter()
+            .any(|key| !matches!(key.as_str(), "tags" | "keywords"))
+        {
+            return Err("生成的笔记属性无法读取，已保留原文件。".into());
+        }
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1183,16 +1585,193 @@ fn read_note(root: String, rel_path: String) -> Result<NoteFile, String> {
     read_note_at(&PathBuf::from(root), &rel_path)
 }
 
+fn read_note_revision(path: &std::path::Path) -> Result<String, String> {
+    fs::read_to_string(path).map_err(|e| note_io_error(path, e))
+}
+
+fn note_io_error(path: &std::path::Path, error: std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::NotFound && path.parent().is_some() {
+        "找不到这条笔记了，可能已经被移走或删除".into()
+    } else {
+        io_msg(path, error)
+    }
+}
+
+#[cfg(windows)]
+fn note_file_id(file: &fs::File) -> Option<String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // 持有 file 的借用，查询期间句柄保持有效。
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info).ok()? };
+    if info.nFileIndexHigh == 0 && info.nFileIndexLow == 0 {
+        return None;
+    }
+    Some(format!(
+        "{:x}:{:x}:{:x}",
+        info.dwVolumeSerialNumber, info.nFileIndexHigh, info.nFileIndexLow
+    ))
+}
+
+#[cfg(not(windows))]
+fn note_file_id(_file: &fs::File) -> Option<String> {
+    None
+}
+
+#[tauri::command]
+fn find_moved_note(
+    root: String,
+    previous: String,
+    file_id: String,
+) -> Result<Option<String>, String> {
+    let root = PathBuf::from(root);
+    let mut matches = all_note_paths(&root)?.into_iter().filter(|path| {
+        path != &previous
+            && path.split('/').count() <= 2
+            && inside_root(&root, path)
+                .ok()
+                .and_then(|path| fs::File::open(path).ok())
+                .and_then(|file| note_file_id(&file))
+                .as_deref()
+                == Some(&file_id)
+    });
+    let first = matches.next();
+    Ok(if matches.next().is_none() {
+        first
+    } else {
+        None
+    })
+}
+
 fn check_note_unchanged(path: &std::path::Path, expected: &str) -> Result<(), String> {
-    let current = fs::read_to_string(path).map_err(|e| io_msg(path, e))?;
+    let current = read_note_revision(path)?;
     if current != expected {
         return Err("这条笔记已被其他程序修改，未覆盖文件".into());
     }
     Ok(())
 }
 
-/// 保存修改：领域和文件名都没变就覆盖原文件；变了就写到新位置再删旧的，新位置已有同名笔记时拒绝，
-/// 两边都不动（方案第 10.4 节：绝不覆盖）。先写临时文件再改名。返回新的相对路径
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(untagged)]
+enum NoteSaveResult {
+    Saved(String),
+    BothKept { path: String, notice: String },
+}
+
+/// 同路径保存时保留 Windows 实际替换掉的那一份，覆盖最后一次比较与替换之间的变化。
+#[cfg(windows)]
+fn replace_note_file(
+    dir: &std::path::Path,
+    target: &std::path::Path,
+    next: &std::path::Path,
+    expected: &str,
+) -> Result<Option<String>, String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Storage::FileSystem::{ReplaceFileW, REPLACE_FILE_FLAGS};
+    let backup_dir = tempfile::Builder::new()
+        .prefix(".note-backup-")
+        .tempdir_in(dir)
+        .map_err(|e| io_msg(dir, e))?;
+    let backup = backup_dir.path().join("原笔记.md");
+    let wide = |path: &std::path::Path| {
+        path.as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect::<Vec<_>>()
+    };
+    let target_w = wide(target);
+    let next_w = wide(next);
+    let backup_w = wide(&backup);
+    // 三个字符串均来自同一目录及其临时子目录，并在调用完成前保持有效。
+    let result = unsafe {
+        ReplaceFileW(
+            PCWSTR(target_w.as_ptr()),
+            PCWSTR(next_w.as_ptr()),
+            PCWSTR(backup_w.as_ptr()),
+            REPLACE_FILE_FLAGS(0),
+            None,
+            None,
+        )
+    };
+    if let Err(error) = result {
+        let message = io_msg(
+            target,
+            std::io::Error::from_raw_os_error(error.code().0 & 0xffff),
+        );
+        if backup.is_file() {
+            let _ = backup_dir.keep();
+            if !target.exists() && publish_new_file(&backup, target).is_ok() {
+                let _ = fs::remove_dir(backup.parent().unwrap_or(dir));
+                return Err(message);
+            }
+            return Err(format!("{message}。原文件备份在「{}」", backup.display()));
+        }
+        return Err(message);
+    }
+    if fs::read_to_string(&backup).ok().as_deref() == Some(expected) {
+        return Ok(None);
+    }
+    let _ = backup_dir.keep();
+    Ok(Some(format!(
+        "保存时文件在其他软件中发生变化。另一份已保留在「{}」。",
+        backup.display()
+    )))
+}
+
+#[cfg(not(windows))]
+fn replace_note_file(
+    _dir: &std::path::Path,
+    target: &std::path::Path,
+    next: &std::path::Path,
+    _expected: &str,
+) -> Result<Option<String>, String> {
+    fs::rename(next, target).map_err(|e| io_msg(target, e))?;
+    Ok(None)
+}
+
+#[cfg(windows)]
+fn remove_moved_source(path: &std::path::Path, expected: &str) -> bool {
+    use std::io::Read;
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows::Win32::Foundation::{GENERIC_READ, HANDLE};
+    use windows::Win32::Storage::FileSystem::{
+        FileDispositionInfo, SetFileInformationByHandle, DELETE, FILE_DISPOSITION_INFO,
+        FILE_SHARE_READ,
+    };
+    let Ok(mut file) = fs::OpenOptions::new()
+        .access_mode(GENERIC_READ.0 | DELETE.0)
+        .share_mode(FILE_SHARE_READ.0)
+        .open(path)
+    else {
+        return false;
+    };
+    let mut text = String::new();
+    if file.read_to_string(&mut text).is_err() || text != expected {
+        return false;
+    }
+    let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
+    // 通过已经检查过的同一文件句柄移除旧文件，避免重新按路径打开另一份文件。
+    unsafe {
+        SetFileInformationByHandle(
+            HANDLE(file.as_raw_handle()),
+            FileDispositionInfo,
+            (&disposition as *const FILE_DISPOSITION_INFO).cast(),
+            size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+        .is_ok()
+    }
+}
+
+#[cfg(not(windows))]
+fn remove_moved_source(path: &std::path::Path, expected: &str) -> bool {
+    check_note_unchanged(path, expected).is_ok() && fs::remove_file(path).is_ok()
+}
+
+/// 另一个文件落盘以后，即使原文件暂时无法移除，新文件及其附件也已保存。
 fn save_note_at(
     root: &std::path::Path,
     rel: &str,
@@ -1200,32 +1779,50 @@ fn save_note_at(
     stem: &str,
     content: &str,
     expected: &str,
-) -> Result<String, String> {
-    check_segment(domain)?;
+) -> Result<NoteSaveResult, String> {
+    if !domain.is_empty() {
+        check_segment(domain)?;
+    }
     check_segment(stem)?;
     let old = inside_root(root, rel)?;
     if !old.is_file() {
         return Err("找不到这条笔记了，可能已经被移走或删除".into());
     }
     check_note_unchanged(&old, expected)?;
-    let dir = root.join(domain);
+    let at_root = domain.is_empty() || (old.parent() == Some(root) && domain == "其他");
+    let dir = if at_root {
+        root.to_path_buf()
+    } else {
+        root.join(domain)
+    };
     let target = dir.join(format!("{stem}.md"));
     ensure_inside(root, &dir)?;
     ensure_inside(root, &target)?;
     let same = target.exists()
         && matches!((target.canonicalize(), old.canonicalize()), (Ok(a), Ok(b)) if a == b);
-    fs::create_dir_all(&dir).map_err(|e| io_msg(&dir, e))?;
+    prepare_note_dir(root, &dir, domain)?;
     let tmp = pending_file(&dir, content.as_bytes())?;
     check_note_unchanged(&old, expected)?;
-    let filename = if same {
-        fs::rename(&tmp, &target).map_err(|e| io_msg(&target, e))?;
-        format!("{stem}.md")
+    let (filename, notice) = if same {
+        (
+            format!("{stem}.md"),
+            replace_note_file(&dir, &target, &tmp, expected)?,
+        )
     } else {
         let name = format!("{stem}.md");
         let filename = publish_numbered(root, &dir, &tmp, |n| numbered_filename(&name, n))?;
-        fs::remove_file(&old).map_err(|e| io_msg(&old, e))?;
-        filename
+        let notice = (!remove_moved_source(&old, expected))
+            .then(|| "已另存一份，没能从原位置移走笔记。".into());
+        (filename, notice)
     };
+    let path = if at_root {
+        filename
+    } else {
+        format!("{domain}/{filename}")
+    };
+    if let Some(notice) = notice {
+        return Ok(NoteSaveResult::BothKept { path, notice });
+    }
     // 笔记落盘后再清理旧引用；读不全其他笔记时保留图片，清理失败不回滚已保存的笔记。
     if let Ok(images) = unreferenced_attachments(root, expected, "") {
         for image in images {
@@ -1234,7 +1831,7 @@ fn save_note_at(
             }
         }
     }
-    Ok(format!("{domain}/{filename}"))
+    Ok(NoteSaveResult::Saved(path))
 }
 
 #[tauri::command]
@@ -1245,80 +1842,120 @@ fn save_note(
     stem: String,
     content: String,
     expected: String,
-) -> Result<String, String> {
-    save_note_at(
-        &PathBuf::from(root),
-        &rel_path,
-        &domain,
-        &stem,
-        &content,
-        &expected,
-    )
+    file_id: Option<String>,
+) -> Result<NoteSaveResult, String> {
+    validate_note_output(&content)?;
+    let root = PathBuf::from(root);
+    check_file_identity(&root, &rel_path, file_id.as_deref())?;
+    save_note_at(&root, &rel_path, &domain, &stem, &content, &expected)
+}
+
+fn check_file_identity(
+    root: &std::path::Path,
+    rel: &str,
+    expected: Option<&str>,
+) -> Result<(), String> {
+    if let Some(expected) = expected {
+        let path = inside_root(root, rel)?;
+        let file = fs::File::open(&path).map_err(|e| note_io_error(&path, e))?;
+        if note_file_id(&file).as_deref() != Some(expected) {
+            return Err("这条笔记已被其他程序修改，未覆盖文件".into());
+        }
+    }
+    Ok(())
 }
 
 /// 笔记里引用的收藏库内图片（相对存放文件夹，如 附件/2026-10/a.png）：认标准图片写法和属性里的 cover，
 /// 写法里的 ../ 去掉；网址和别处的图不算
 fn attachment_refs(text: &str) -> Vec<String> {
+    use pulldown_cmark::{Event, Parser, Tag};
     let mut out: Vec<String> = Vec::new();
     let mut add = |raw: &str| {
-        let p = raw.trim().trim_matches(['<', '>', '"']);
+        let decoded = percent_decode(raw).unwrap_or_else(|_| raw.to_string());
+        let p = decoded.trim().trim_matches(['<', '>', '"']);
         let p = p.trim_start_matches("../").trim_start_matches("./");
-        if p.starts_with("附件/") && !p.contains("..") && !out.iter().any(|x| x == p) {
+        if p.starts_with("附件/")
+            && !p.split('/').any(|part| part == "..")
+            && !out.iter().any(|x| x == p)
+        {
             out.push(p.to_string());
         }
     };
-    let mut rest = text;
-    while let Some(i) = rest.find("](") {
-        rest = &rest[i + 2..];
-        if let Some(wrapped) = rest.strip_prefix('<') {
-            if let Some((path, _)) = wrapped.split_once(">)") {
-                add(path);
+    for event in Parser::new(text) {
+        match event {
+            Event::Start(Tag::Image { dest_url, .. } | Tag::Link { dest_url, .. }) => {
+                add(&dest_url)
             }
-        } else if let Some((path, _)) = rest.split_once(')') {
-            add(path);
+            Event::Html(html) | Event::InlineHtml(html) => {
+                // 裁剪原图的链接写在 ContentToMd 自己的注释里。
+                if let Some((_, original)) = html.split_once("<!-- contenttomd-crop ") {
+                    if let Some((_, link)) = original.split_once("[原图](<") {
+                        if let Some((path, _)) = link.split_once(">)") {
+                            add(path);
+                        }
+                    }
+                }
+                for token in html5gum::Tokenizer::new(html.as_ref()).flatten() {
+                    if let html5gum::Token::StartTag(tag) = token {
+                        for attr in [b"src".as_slice(), b"href".as_slice(), b"poster".as_slice()] {
+                            if let Some(link) = tag
+                                .attributes
+                                .get(attr)
+                                .and_then(|raw| std::str::from_utf8(raw).ok())
+                            {
+                                add(link);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
     }
-    if let Some(fm) = split_frontmatter(text) {
-        for l in fm.lines() {
-            if let Some(v) = l
-                .strip_prefix("cover:")
-                .or_else(|| l.strip_prefix("video:"))
-                .or_else(|| l.strip_prefix("transcript:"))
-            {
-                add(v);
+    if split_frontmatter(text).is_some() {
+        if let Ok(parsed) = gray_matter::Matter::<gray_matter::engine::YAML>::new()
+            .parse::<serde_json::Value>(text.trim_start_matches('\u{feff}'))
+        {
+            if let Some(props) = parsed.data {
+                for key in ["cover", "video", "transcript"] {
+                    if let Some(link) = props.get(key).and_then(serde_json::Value::as_str) {
+                        add(link);
+                    }
+                }
             }
         }
     }
     out
 }
 
-/// 各领域文件夹下所有 .md 的相对路径（和收藏库页读的范围一样）
+/// 清理附件时也检查未显示在收藏库列表里的笔记。
 fn all_note_paths(root: &std::path::Path) -> Result<Vec<String>, String> {
     let mut v = Vec::new();
-    let domains = fs::read_dir(root).map_err(|e| io_msg(root, e))?;
-    for d in domains {
-        let d = d.map_err(|e| io_msg(root, e))?;
-        if !d.path().is_dir() {
+    let mut directories = vec![root.to_path_buf()];
+    let mut visited = std::collections::HashSet::new();
+    while let Some(dir) = directories.pop() {
+        let real = dir.canonicalize().map_err(|e| io_msg(&dir, e))?;
+        if !visited.insert(real) {
             continue;
         }
-        if ensure_inside(root, &d.path()).is_err() {
-            continue;
-        }
-        let domain = d.file_name().to_string_lossy().into_owned();
-        if domain.starts_with('.') || domain == "附件" {
-            continue;
-        }
-        let files = fs::read_dir(d.path()).map_err(|e| io_msg(&d.path(), e))?;
-        for f in files {
-            let f = f.map_err(|e| io_msg(&d.path(), e))?;
-            if ensure_inside(root, &f.path()).is_err() {
+        for file in fs::read_dir(&dir).map_err(|e| io_msg(&dir, e))? {
+            let file = file.map_err(|e| io_msg(&dir, e))?;
+            let path = file.path();
+            let name = file.file_name();
+            if name.to_string_lossy().starts_with('.') || (dir == root && name == "附件") {
                 continue;
             }
-            if f.path()
-                .extension()
-                .is_some_and(|x| x.eq_ignore_ascii_case("md"))
+            ensure_inside(root, &path)?;
+            let meta = fs::metadata(&path).map_err(|e| io_msg(&path, e))?;
+            if meta.is_dir() {
+                directories.push(path);
+            } else if meta.is_file()
+                && path
+                    .extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("md"))
             {
-                v.push(format!("{domain}/{}", f.file_name().to_string_lossy()));
+                let rel = path.strip_prefix(root).map_err(|_| "笔记的位置不合法")?;
+                v.push(rel.to_string_lossy().replace('\\', "/"));
             }
         }
     }
@@ -1326,6 +1963,7 @@ fn all_note_paths(root: &std::path::Path) -> Result<Vec<String>, String> {
 }
 
 /// 删除这条笔记时该一起删的图片：它引用的、文件还在、别的笔记都没用到的
+#[cfg(test)]
 fn unused_attachments(root: &std::path::Path, rel: &str) -> Result<Vec<String>, String> {
     let path = inside_root(root, rel)?;
     let text = fs::read_to_string(&path).map_err(|e| io_msg(&path, e))?;
@@ -1338,7 +1976,7 @@ fn unreferenced_attachments(
     excluded_note: &str,
 ) -> Result<Vec<String>, String> {
     let candidates = attachment_refs(text);
-    if candidates.is_empty() {
+    if candidates.is_empty() || !can_scan_attachment_scope(root) {
         return Ok(Vec::new());
     }
     let others = all_note_paths(root)?
@@ -1352,14 +1990,53 @@ fn unreferenced_attachments(
     Ok(candidates
         .into_iter()
         .filter(|a| inside_root(root, a).is_ok_and(|p| p.is_file()))
-        .filter(|a| !others.iter().any(|o| attachment_refs(o).contains(a)))
+        .filter(|a| !others.iter().any(|text| note_uses_attachment(text, a)))
         .collect())
 }
 
+fn can_scan_attachment_scope(root: &std::path::Path) -> bool {
+    // 收藏库只是 Obsidian 仓库中的子文件夹时，其他笔记也可能引用这些附件。
+    root.ancestors()
+        .skip(1)
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .all(|dir| {
+            fs::metadata(dir.join(".obsidian"))
+                .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+        })
+}
+
+fn note_uses_attachment(text: &str, path: &str) -> bool {
+    if attachment_refs(text).iter().any(|reference| {
+        reference.eq_ignore_ascii_case(path)
+            || percent_decode(reference).is_ok_and(|decoded| decoded.eq_ignore_ascii_case(path))
+    }) {
+        return true;
+    }
+    let name = path.rsplit('/').next().unwrap_or(path);
+    // Obsidian 可用不带完整路径的文件名嵌入附件；同名时保留所有候选。
+    text.split("[[").skip(1).any(|tail| {
+        let Some((target, _)) = tail.split_once("]]") else {
+            return false;
+        };
+        let target = target.split(['|', '#']).next().unwrap_or_default();
+        let target = percent_decode(target).unwrap_or_else(|_| target.to_string());
+        target
+            .rsplit(['/', '\\'])
+            .next()
+            .is_some_and(|base| base.eq_ignore_ascii_case(name))
+    })
+}
+
 /// 删除笔记：笔记和只被它用的图片放进 Windows 回收站（方案 US10），返回一起放进去的图片（相对存放文件夹），撤销时要用
-fn delete_note_at(root: &std::path::Path, rel: &str) -> Result<Vec<String>, String> {
+fn delete_note_at(
+    root: &std::path::Path,
+    rel: &str,
+    expected: &str,
+) -> Result<Vec<String>, String> {
     let note = inside_root(root, rel)?;
-    let images = unused_attachments(root, rel)?;
+    check_note_unchanged(&note, expected)?;
+    let images = unreferenced_attachments(root, expected, rel).unwrap_or_default();
+    check_note_unchanged(&note, expected)?;
     trash::delete(&note).map_err(|e| format!("无法放进回收站：{e}"))?;
     Ok(images
         .into_iter()
@@ -1368,8 +2045,59 @@ fn delete_note_at(root: &std::path::Path, rel: &str) -> Result<Vec<String>, Stri
 }
 
 #[tauri::command]
-fn delete_note(root: String, rel_path: String) -> Result<Vec<String>, String> {
-    delete_note_at(&PathBuf::from(root), &rel_path)
+fn delete_note(
+    root: String,
+    rel_path: String,
+    expected: String,
+    file_id: Option<String>,
+) -> Result<DeletedNote, String> {
+    let root = PathBuf::from(root);
+    let existing = recycle_ids();
+    check_file_identity(&root, &rel_path, file_id.as_deref())?;
+    let images = delete_note_at(&root, &rel_path, &expected)?;
+    let recycle_ids = deleted_recycle_ids(&root, &rel_path, &images, existing);
+    Ok(DeletedNote {
+        images,
+        recycle_ids,
+    })
+}
+
+fn recycle_ids() -> Option<std::collections::HashSet<std::ffi::OsString>> {
+    trash::os_limited::list().ok().map(|items| {
+        items
+            .into_iter()
+            .map(|item| item.id)
+            .collect::<std::collections::HashSet<_>>()
+    })
+}
+
+fn deleted_recycle_ids(
+    root: &std::path::Path,
+    relative: &str,
+    images: &[String],
+    existing: Option<std::collections::HashSet<std::ffi::OsString>>,
+) -> Option<Vec<String>> {
+    existing.and_then(|before| {
+        let after = trash::os_limited::list().ok()?;
+        std::iter::once(relative)
+            .chain(images.iter().map(String::as_str))
+            .map(|path| {
+                let key = norm_path(&root.join(path));
+                let mut matches = after.iter().filter(|item| {
+                    !before.contains(&item.id) && norm_path(&item.original_path()) == key
+                });
+                let id = matches.next()?.id.to_str()?.to_string();
+                matches.next().is_none().then_some(id)
+            })
+            .collect()
+    })
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeletedNote {
+    images: Vec<String>,
+    recycle_ids: Option<Vec<String>>,
 }
 
 /// 比较回收站里记的原位置：回收站记的是完整的长路径，所以先把还在的上级文件夹换成完整路径；
@@ -1389,6 +2117,7 @@ fn norm_path(p: &std::path::Path) -> String {
 
 /// 撤销删除：把刚放进回收站的笔记和图片还原到原来的位置。回收站里同一个位置有好几份时取最近删的那份；
 /// 原位置已经有同名文件时不覆盖，报错
+#[cfg(test)]
 fn restore_note_at(root: &std::path::Path, rel: &str, images: &[String]) -> Result<(), String> {
     let mut wanted = vec![inside_root(root, rel)?];
     for a in images {
@@ -1398,6 +2127,7 @@ fn restore_note_at(root: &std::path::Path, rel: &str, images: &[String]) -> Resu
 }
 
 /// 把这些路径（文件或文件夹）从回收站还原到原位置；同一个位置有好几份时取最近删的那份
+#[cfg(test)]
 fn restore_from_trash(wanted: &[PathBuf]) -> Result<(), String> {
     let items = trash::os_limited::list().map_err(|e| format!("读不了回收站：{e}"))?;
     let mut chosen = Vec::new();
@@ -1423,46 +2153,111 @@ fn restore_from_trash(wanted: &[PathBuf]) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn restore_note(root: String, rel_path: String, images: Vec<String>) -> Result<(), String> {
-    restore_note_at(&PathBuf::from(root), &rel_path, &images)
+fn restore_note(
+    root: String,
+    rel_path: String,
+    images: Vec<String>,
+    recycle_ids: Vec<String>,
+) -> Result<(), String> {
+    let root = PathBuf::from(root);
+    if recycle_ids.len() != images.len() + 1 {
+        return Err("无法确定这次删除的文件，请在回收站中查看。".into());
+    }
+    let items = trash::os_limited::list().map_err(|e| format!("读不了回收站：{e}"))?;
+    let wanted = std::iter::once(&rel_path)
+        .chain(&images)
+        .zip(&recycle_ids)
+        .map(|(rel, id)| {
+            let target = inside_root(&root, rel)?;
+            if target.try_exists().map_err(|e| io_msg(&target, e))? {
+                return Err("原位置已有同名文件，请先在资源管理器中检查。".into());
+            }
+            let key = norm_path(&target);
+            items
+                .iter()
+                .find(|item| {
+                    item.id == std::ffi::OsStr::new(id) && norm_path(&item.original_path()) == key
+                })
+                .cloned()
+                .ok_or_else(|| "这次删除的文件已不在回收站。".into())
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    trash::os_limited::restore_all(wanted).map_err(|e| format!("无法还原：{e}"))
 }
 
-/// 领域文件夹里有多少篇笔记（.md）；文件夹不存在（用到时才创建）时是 0
-fn count_notes_at(root: &std::path::Path, domain: &str) -> Result<usize, String> {
+#[derive(serde::Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct DomainContents {
+    notes: usize,
+    other_files: usize,
+    revision: String,
+}
+
+/// 统计整棵目录。确认删除时比较同一个目录及其条目，避免删除后来移入的文件。
+fn domain_contents(root: &std::path::Path, domain: &str) -> Result<DomainContents, String> {
+    use std::hash::{DefaultHasher, Hash, Hasher};
     check_segment(domain)?;
     let dir = root.join(domain);
     ensure_inside(root, &dir)?;
-    if !dir.is_dir() {
-        return Ok(0);
+    if !dir.try_exists().map_err(|err| io_msg(&dir, err))? {
+        return Ok(DomainContents::default());
     }
-    Ok(fs::read_dir(&dir)
-        .map_err(|e| io_msg(&dir, e))?
-        .flatten()
-        .filter(|f| {
-            f.path()
+    let mut result = DomainContents::default();
+    let mut pending = vec![dir];
+    let mut digest = DefaultHasher::new();
+    while let Some(path) = pending.pop() {
+        let meta = fs::symlink_metadata(&path).map_err(|err| io_msg(&path, err))?;
+        path.hash(&mut digest);
+        meta.len().hash(&mut digest);
+        meta.modified().ok().hash(&mut digest);
+        meta.created().ok().hash(&mut digest);
+        meta.file_type().hash(&mut digest);
+        if meta.is_dir() {
+            ensure_inside(root, &path)?;
+            let mut entries = fs::read_dir(&path)
+                .map_err(|err| io_msg(&path, err))?
+                .map(|entry| entry.map(|e| e.path()))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|err| io_msg(&path, err))?;
+            entries.sort();
+            pending.extend(entries);
+        } else if meta.is_file()
+            && path
                 .extension()
                 .is_some_and(|x| x.eq_ignore_ascii_case("md"))
-        })
-        .count())
+        {
+            result.notes += 1;
+        } else {
+            result.other_files += 1;
+        }
+    }
+    result.revision = format!("{:016x}", digest.finish());
+    Ok(result)
 }
 
 #[tauri::command]
-fn count_domain_notes(root: String, domain: String) -> Result<usize, String> {
-    count_notes_at(&PathBuf::from(root), &domain)
+fn count_domain_notes(root: String, domain: String) -> Result<DomainContents, String> {
+    domain_contents(&PathBuf::from(root), &domain)
 }
 
 /// 删除领域时一起放进回收站的图片：这个领域里的笔记用到的、别的领域的笔记都没用到的
 fn images_only_in_domain(root: &std::path::Path, domain: &str) -> Vec<String> {
+    if !can_scan_attachment_scope(root) {
+        return Vec::new();
+    }
     let prefix = format!("{domain}/");
     let Ok(paths) = all_note_paths(root) else {
         return Vec::new();
     };
     let (inside, outside): (Vec<String>, Vec<String>) =
         paths.into_iter().partition(|p| p.starts_with(&prefix));
-    let outside_text: Vec<String> = outside
+    let Ok(outside_text) = outside
         .iter()
-        .filter_map(|p| fs::read_to_string(root.join(p)).ok())
-        .collect();
+        .map(|p| fs::read_to_string(root.join(p)))
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return Vec::new();
+    };
     let mut images: Vec<String> = Vec::new();
     for p in inside {
         let Ok(text) = fs::read_to_string(root.join(&p)) else {
@@ -1471,7 +2266,9 @@ fn images_only_in_domain(root: &std::path::Path, domain: &str) -> Vec<String> {
         for a in attachment_refs(&text) {
             if !images.contains(&a)
                 && inside_root(root, &a).is_ok_and(|p| p.is_file())
-                && !outside_text.iter().any(|o| attachment_refs(o).contains(&a))
+                && !outside_text
+                    .iter()
+                    .any(|text| note_uses_attachment(text, &a))
             {
                 images.push(a);
             }
@@ -1482,10 +2279,12 @@ fn images_only_in_domain(root: &std::path::Path, domain: &str) -> Vec<String> {
 
 /// 删除领域：领域的文件夹（连同里面的笔记）和只有这些笔记在用的图片，一起放进 Windows 回收站
 #[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 struct DeletedDomain {
     notes: usize,
     images: Vec<String>,
     existed: bool,
+    recycle_ids: Option<Vec<String>>,
 }
 
 fn note_with_domain(text: &str, domain: &str) -> Result<String, String> {
@@ -1554,7 +2353,7 @@ fn rename_domain_at(
     old: &str,
     new: &str,
     persist: impl FnOnce() -> Result<(), String>,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     check_segment(old)?;
     check_segment(new)?;
     let from = root.join(old);
@@ -1572,7 +2371,9 @@ fn rename_domain_at(
         Ok(_) => return Err(format!("「{new}」文件夹已存在。")),
     }
     let metadata = match fs::symlink_metadata(&from) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return persist(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return persist().map(|()| Vec::new())
+        }
         Err(e) => return Err(io_msg(&from, e)),
         Ok(metadata) => metadata,
     };
@@ -1580,17 +2381,25 @@ fn rename_domain_at(
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
         return Err("原领域不是普通文件夹。".into());
     }
-    let staging = tempfile::Builder::new()
-        .prefix(".domain-rename-")
-        .tempdir_in(root)
-        .map_err(|e| io_msg(root, e))?;
-    let originals = staging.path().join("original");
-    let replacements = staging.path().join("updated");
-    fs::create_dir(&originals).map_err(|e| io_msg(&originals, e))?;
-    fs::create_dir(&replacements).map_err(|e| io_msg(&replacements, e))?;
-    let mut notes = Vec::new();
-    for entry in fs::read_dir(&from).map_err(|e| io_msg(&from, e))? {
-        let entry = entry.map_err(|e| io_msg(&from, e))?;
+    publish_new_file(&from, &to).map_err(|e| io_msg(&to, e))?;
+    if let Err(error) = persist() {
+        publish_new_file(&to, &from)
+            .map_err(|e| format!("{error}。无法将文件夹移回「{}」：{e}", from.display()))?;
+        return Err(error);
+    }
+    let mut warnings = Vec::new();
+    let entries = match fs::read_dir(&to) {
+        Ok(entries) => entries,
+        Err(e) => return Ok(vec![io_msg(&to, e)]),
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                warnings.push(io_msg(&to, e));
+                continue;
+            }
+        };
         let path = entry.path();
         if !path
             .extension()
@@ -1598,56 +2407,70 @@ fn rename_domain_at(
         {
             continue;
         }
-        let file_type = entry.file_type().map_err(|e| io_msg(&path, e))?;
-        if !file_type.is_file() {
-            if file_type.is_symlink() {
-                return Err(format!("无法安全修改链接笔记：{}", path.display()));
+        let result = (|| {
+            let metadata = entry.file_type().map_err(|e| io_msg(&path, e))?;
+            if metadata.is_dir() {
+                return Ok(());
             }
-            continue;
+            if !metadata.is_file() {
+                return Err("无法安全修改链接笔记。".into());
+            }
+            ensure_inside(root, &path)?;
+            let original = fs::read_to_string(&path).map_err(|e| io_msg(&path, e))?;
+            let updated = note_with_domain(&original, new)?;
+            let pending = pending_file(&to, updated.as_bytes())?;
+            check_note_unchanged(&path, &original)?;
+            replace_domain_note(&to, &path, &pending, &original)
+        })();
+        if let Err(warning) = result {
+            warnings.push(format!(
+                "{}：{warning}",
+                entry.file_name().to_string_lossy()
+            ));
         }
-        ensure_inside(root, &path)?;
-        let original = fs::read_to_string(&path).map_err(|e| io_msg(&path, e))?;
-        let updated = note_with_domain(&original, new)
-            .map_err(|e| format!("无法修改「{}」：{e}", path.display()))?;
-        let backup = originals.join(entry.file_name());
-        let replacement = replacements.join(entry.file_name());
-        fs::write(&backup, original).map_err(|e| io_msg(&backup, e))?;
-        fs::write(&replacement, updated).map_err(|e| io_msg(&replacement, e))?;
-        notes.push((entry.file_name(), backup, replacement));
     }
-    publish_new_file(&from, &to).map_err(|e| io_msg(&to, e))?;
-    let mut written = 0;
+    Ok(warnings)
+}
+
+fn replace_domain_note(
+    dir: &std::path::Path,
+    target: &std::path::Path,
+    next: &std::path::Path,
+    expected: &str,
+) -> Result<(), String> {
+    let staging = tempfile::Builder::new()
+        .prefix(".domain-note-")
+        .tempdir_in(dir)
+        .map_err(|e| io_msg(dir, e))?;
+    let backup = staging.path().join("原笔记.md");
+    // 核对实际从原路径移出的版本。原路径若被外部重新发布，后续写入和恢复都不能覆盖它。
+    publish_new_file(target, &backup).map_err(|e| io_msg(target, e))?;
     let result = (|| {
-        for (name, backup, replacement) in &notes {
-            let target = to.join(name);
-            let original = fs::read_to_string(backup).map_err(|e| io_msg(backup, e))?;
-            check_note_unchanged(&target, &original)?;
-            fs::rename(replacement, &target).map_err(|e| io_msg(&target, e))?;
-            written += 1;
+        ensure_inside(dir, &backup)?;
+        if !fs::symlink_metadata(&backup).is_ok_and(|entry| entry.file_type().is_file()) {
+            return Err("无法确认原处仍是可更新的笔记。".into());
         }
-        persist()
+        // 在 Windows 上拒绝仍持有写入权的程序，并在发布期间禁止它们重新打开备份写入。
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+            options.share_mode(FILE_SHARE_READ.0);
+        }
+        let mut actual = String::new();
+        let mut file = options.open(&backup).map_err(|e| io_msg(target, e))?;
+        std::io::Read::read_to_string(&mut file, &mut actual).map_err(|e| io_msg(target, e))?;
+        if actual != expected {
+            return Err("这条笔记已被其他程序修改，未覆盖文件".into());
+        }
+        publish_new_file(next, target).map_err(|e| io_msg(target, e))
     })();
     if let Err(error) = result {
-        let mut rollback_errors = Vec::new();
-        for (name, backup, _) in notes[..written].iter().rev() {
-            let target = to.join(name);
-            let restored = fs::read(backup)
-                .map_err(|e| io_msg(backup, e))
-                .and_then(|bytes| pending_file(staging.path(), &bytes))
-                .and_then(|tmp| fs::rename(&tmp, &target).map_err(|e| io_msg(&target, e)));
-            if let Err(e) = restored {
-                rollback_errors.push(e);
-            }
-        }
-        if let Err(e) = publish_new_file(&to, &from) {
-            rollback_errors.push(io_msg(&from, e));
-        }
-        if !rollback_errors.is_empty() {
-            return Err(format!(
-                "{error}；自动回退失败：{}。原始笔记备份保留在「{}」。",
-                rollback_errors.join("；"),
-                staging.keep().display()
-            ));
+        if publish_new_file(&backup, target).is_err() {
+            let _ = staging.keep();
+            return Err(format!("{error}。另一份已保留在「{}」。", backup.display()));
         }
         return Err(error);
     }
@@ -1660,12 +2483,12 @@ fn rename_domain(
     old: String,
     new: String,
     json: String,
-) -> Result<(), String> {
+) -> Result<Vec<String>, String> {
     let dir = data_dir()?;
     let persist = || config_store::save(&dir, &json);
     match root {
         Some(root) => rename_domain_at(std::path::Path::new(&root), &old, &new, persist),
-        None => persist(),
+        None => persist().map(|()| Vec::new()),
     }
 }
 
@@ -1680,16 +2503,22 @@ fn domain_rename_updates_notes_and_rolls_back_on_config_failure() {
     let result = rename_domain_at(root, "旧领域", "新领域", || {
         assert_eq!(
             fs::read_to_string(root.join("新领域/a.md")).unwrap(),
-            updated
+            original
         );
+        fs::write(
+            root.join("新领域/a.md"),
+            original.replace("正文", "外部新正文"),
+        )
+        .unwrap();
         Err("模拟配置写入失败".into())
     });
     assert!(result.unwrap_err().contains("模拟配置写入失败"));
     assert!(!root.join("新领域").exists());
     assert_eq!(
         fs::read_to_string(root.join("旧领域/a.md")).unwrap(),
-        original
+        original.replace("正文", "外部新正文")
     );
+    fs::write(root.join("旧领域/a.md"), original).unwrap();
 
     fs::create_dir(root.join("新领域")).unwrap();
     assert!(rename_domain_at(root, "旧领域", "新领域", || panic!("不应提交配置")).is_err());
@@ -1727,49 +2556,397 @@ fn domain_rename_allows_case_only_change() {
     );
 }
 
-fn delete_domain_at(root: &std::path::Path, domain: &str) -> Result<DeletedDomain, String> {
+#[cfg(windows)]
+#[test]
+fn domain_rename_keeps_config_and_other_notes_when_one_file_is_locked() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let vault = tempfile::tempdir().unwrap();
+    let root = vault.path();
+    fs::create_dir(root.join("原领域")).unwrap();
+    fs::write(root.join("原领域/锁住.md"), "原先").unwrap();
+    fs::write(root.join("原领域/可写.md"), "内容").unwrap();
+    let mut lock = None;
+    let warnings = rename_domain_at(root, "原领域", "新领域", || {
+        let path = root.join("新领域/锁住.md");
+        fs::write(&path, "外部最新").unwrap();
+        lock = Some(
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(3)
+                .open(path)
+                .unwrap(),
+        );
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].starts_with("锁住.md"));
+    assert_eq!(
+        fs::read_to_string(root.join("新领域/锁住.md")).unwrap(),
+        "外部最新"
+    );
+    assert!(fs::read_to_string(root.join("新领域/可写.md"))
+        .unwrap()
+        .contains("新领域"));
+    assert!(!root.join("原领域").exists());
+    drop(lock);
+}
+
+#[test]
+fn obsidian_scalar_labels_are_available_to_notes_and_filters() {
+    let vault = tempfile::tempdir().unwrap();
+    let root = vault.path();
+    let sample = "---\ntags: '读书, #方法'\nkeywords: '#工作'\n---\n正文";
+    fs::write(root.join("a.md"), sample).unwrap();
+    let note = parse_note_snapshot("a.md", sample.into()).unwrap();
+    assert_eq!(note.tags, ["读书", "方法"]);
+    assert_eq!(note.keywords, ["工作"]);
+    assert!(note.property_issues.is_empty());
+}
+
+#[test]
+fn unsupported_property_value_keeps_its_original_yaml() {
+    let note = parse_note_snapshot(
+        "a.md",
+        "---\ntags:\n  source: Obsidian\ncustom: '照原样'\n---\n原文".into(),
+    )
+    .unwrap();
+    assert_eq!(note.property_issues, ["tags"]);
+    assert_eq!(note.extra, "tags:\n  source: Obsidian\ncustom: '照原样'");
+}
+
+#[test]
+fn obsidian_images_resolve_from_note_folder_then_vault_and_reject_escape() {
+    let vault = tempfile::tempdir().unwrap();
+    let root = vault.path();
+    let collection = root.join("收藏");
+    fs::create_dir(root.join(".obsidian")).unwrap();
+    fs::create_dir_all(collection.join("设计")).unwrap();
+    fs::create_dir(root.join("相册")).unwrap();
+    fs::write(root.join("相册/Pasted image.png"), b"vault").unwrap();
+    let rel = "设计/a.md";
+    let image = "Pasted image.png";
+    let find = |path| note_picture_path(&collection, rel, path, true, None);
+    assert_eq!(fs::read(find(image).unwrap()).unwrap(), b"vault");
+    fs::write(collection.join("设计/Pasted image.png"), b"local").unwrap();
+    assert_eq!(fs::read(find(image).unwrap()).unwrap(), b"local");
+    assert_eq!(
+        fs::read(find("相册/Pasted image.png").unwrap()).unwrap(),
+        b"vault"
+    );
+    assert!(find("../相册/Pasted image.png").is_err());
+    let note = parse_note_snapshot(rel, format!("首段\n\n![[{image}|280]]")).unwrap();
+    assert_eq!(
+        inferred_wiki_cover(&note.content),
+        format!("![[{image}|280]]")
+    );
+}
+
+#[test]
+fn obsidian_cover_lookup_prefers_the_shortest_path() {
+    let vault = tempfile::tempdir().unwrap();
+    let root = vault.path();
+    fs::create_dir_all(root.join("A/更深/更多")).unwrap();
+    fs::create_dir(root.join("B")).unwrap();
+    fs::write(root.join("A/更深/更多/封面.png"), b"deep").unwrap();
+    fs::write(root.join("B/封面.PNG"), b"short").unwrap();
+    let found = note_picture_path(root, "笔记.md", "封面.png", true, None).unwrap();
+    assert_eq!(fs::read(found).unwrap(), b"short");
+}
+
+#[test]
+#[ignore = "5000 个合成文件的耗时对比，单独运行"]
+fn obsidian_cover_lookup_benchmark() {
+    let vault = tempfile::tempdir().unwrap();
+    let root = vault.path();
+    fs::create_dir(root.join("A")).unwrap();
+    fs::create_dir(root.join("Z")).unwrap();
+    for i in 0..4900 {
+        fs::write(root.join("A").join(format!("{i:04}.txt")), b"fixture").unwrap();
+    }
+    for i in 0..100 {
+        fs::write(root.join("Z").join(format!("{i:03}.png")), [i]).unwrap();
+    }
+    let watch = collection_watcher(root, |_| {}).unwrap();
+    let elapsed = std::time::Instant::now();
+    for i in 0..100 {
+        let path = note_picture_path(
+            root,
+            "笔记.md",
+            &format!("{i:03}.png"),
+            true,
+            Some(&watch.pictures),
+        )
+        .unwrap();
+        assert_eq!(fs::read(path).unwrap(), [i]);
+    }
+    eprintln!(
+        "5000 文件，100 张封面：{} ms",
+        elapsed.elapsed().as_millis()
+    );
+}
+
+#[test]
+fn obsidian_cover_index_follows_image_changes_outside_the_collection() {
+    let vault = tempfile::tempdir().unwrap();
+    let root = vault.path();
+    let collection = root.join("收藏");
+    for dir in [".obsidian", "收藏", "相册", "备用", "备用/子目录"] {
+        fs::create_dir(root.join(dir)).unwrap();
+    }
+    let original = root.join("备用/子目录/图.png");
+    fs::write(&original, b"old").unwrap();
+    let (send, recv) = std::sync::mpsc::channel();
+    let watch = collection_watcher(&collection, move |_| {
+        let _ = send.send(());
+    })
+    .unwrap();
+    let find = |name| note_picture_path(&collection, "笔记.md", name, true, Some(&watch.pictures));
+    assert_eq!(fs::read(find("图.png").unwrap()).unwrap(), b"old");
+    fs::remove_file(&original).unwrap();
+    // 收到防抖事件之前，查到的旧路径如果已失效，也会重新找。
+    assert!(find("图.png").is_err());
+    recv.recv_timeout(std::time::Duration::from_secs(3))
+        .unwrap();
+    // 让一次查询把空结果建成索引，新增后由文件事件失效。
+    assert!(find("图.png").is_err());
+    let new = root.join("相册/图.png");
+    fs::write(&new, b"new").unwrap();
+    recv.recv_timeout(std::time::Duration::from_secs(3))
+        .unwrap();
+    assert_eq!(fs::read(find("图.png").unwrap()).unwrap(), b"new");
+    fs::rename(&new, root.join("相册/改名.png")).unwrap();
+    recv.recv_timeout(std::time::Duration::from_secs(3))
+        .unwrap();
+    assert!(find("图.png").is_err());
+    assert_eq!(fs::read(find("改名.png").unwrap()).unwrap(), b"new");
+}
+
+#[test]
+fn collection_watch_observes_new_nested_notes_and_batches_writes() {
+    let vault = tempfile::tempdir().unwrap();
+    let root = vault.path();
+    fs::create_dir(root.join(".hidden")).unwrap();
+    let (send, recv) = std::sync::mpsc::channel();
+    let _watch = collection_watcher(root, move |directories| {
+        let _ = send.send(directories);
+    })
+    .unwrap();
+    fs::create_dir_all(root.join("新领域/子文件夹")).unwrap();
+    assert_eq!(
+        recv.recv_timeout(std::time::Duration::from_secs(3)),
+        Ok(true)
+    );
+    for value in 0..20u8 {
+        fs::write(root.join("新领域/子文件夹/笔记.md"), [value]).unwrap();
+    }
+    assert_eq!(
+        recv.recv_timeout(std::time::Duration::from_secs(3)),
+        Ok(false)
+    );
+    let mut batches = 1;
+    while recv
+        .recv_timeout(std::time::Duration::from_millis(500))
+        .is_ok()
+    {
+        batches += 1;
+    }
+    assert!(batches <= 4, "20 次写入触发 {batches} 批");
+    eprintln!("20 次连续写入，触发 {batches} 批");
+    fs::write(root.join(".hidden/笔记.md"), "隐藏目录").unwrap();
+    assert_eq!(
+        recv.recv_timeout(std::time::Duration::from_millis(650)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    );
+}
+
+#[test]
+fn collection_watch_reports_replaced_notes_and_folder_changes() {
+    let vault = tempfile::tempdir().unwrap();
+    let root = vault.path();
+    fs::create_dir(root.join("设计")).unwrap();
+    let (send, recv) = std::sync::mpsc::channel();
+    let _watch = collection_watcher(root, move |directories| {
+        let _ = send.send(directories);
+    })
+    .unwrap();
+    fs::write(root.join("设计/a.tmp"), "新文").unwrap();
+    fs::rename(root.join("设计/a.tmp"), root.join("设计/a.md")).unwrap();
+    assert!(!recv
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap());
+    fs::create_dir(root.join("新领域")).unwrap();
+    assert!((0..3).any(|_| recv.recv_timeout(std::time::Duration::from_secs(5)) == Ok(true)));
+}
+
+#[test]
+fn collection_refreshes_when_a_domain_is_moved_outside() {
+    let sandbox = tempfile::tempdir().unwrap();
+    let root = sandbox.path().join("收藏库");
+    let domain = root.join("阅读");
+    let moved = sandbox.path().join("阅读");
+    fs::create_dir_all(&domain).unwrap();
+    let note = "---\ntitle: 样本\ndomain: 阅读\n---\n\n正文\n";
+    fs::write(domain.join("样本.md"), note).unwrap();
+    let root_name = root.to_string_lossy().into_owned();
+    assert_eq!(list_notes(root_name.clone()).unwrap().notes.len(), 1);
+    let (send, recv) = std::sync::mpsc::channel();
+    let _watch = collection_watcher(&root, move |directories| {
+        let _ = send.send(directories);
+    })
+    .unwrap();
+    fs::rename(domain, &moved).unwrap();
+    assert_eq!(
+        recv.recv_timeout(std::time::Duration::from_secs(5)),
+        Ok(true)
+    );
+    assert!(list_notes(root_name.clone()).unwrap().notes.is_empty());
+    assert!(list_subfolders(root_name).is_empty());
+    assert_eq!(fs::read_to_string(moved.join("样本.md")).unwrap(), note);
+}
+
+#[test]
+fn saving_refuses_to_recreate_a_missing_domain() {
+    let vault = tempfile::tempdir().unwrap();
+    let root = vault.path();
+    fs::write(root.join("根笔记.md"), "旧").unwrap();
+    assert!(save_note_at(root, "根笔记.md", "已移走", "根笔记", "新", "旧").is_err());
+    assert!(!root.join("已移走").exists());
+    assert_eq!(fs::read_to_string(root.join("根笔记.md")).unwrap(), "旧");
+}
+
+#[test]
+fn missing_other_directory_is_not_recreated_by_a_stale_save() {
+    let vault = tempfile::tempdir().unwrap();
+    let root = vault.path();
+    fs::write(root.join("笔记.md"), "旧").unwrap();
+    let name = root.to_string_lossy().into_owned();
+    assert!(write_note(
+        name,
+        "其他".into(),
+        "新笔记".into(),
+        "2026-12-02".into(),
+        "正文".into()
+    )
+    .is_err());
+    assert!(!root.join("其他").exists());
+    assert_eq!(fs::read_to_string(root.join("笔记.md")).unwrap(), "旧");
+}
+
+#[cfg(windows)]
+#[test]
+fn domain_attribute_skips_revision_replaced_after_comparison() {
+    let vault = tempfile::tempdir().unwrap();
+    let target = vault.path().join("笔记.md");
+    let original = "---\ndomain: 原来\n---\n旧正文";
+    let external = "---\ndomain: 原来\n---\n外部最新正文";
+    fs::write(&target, original).unwrap();
+    let next = pending_file(vault.path(), b"app version").unwrap();
+    check_note_unchanged(&target, original).unwrap();
+    let other = pending_file(vault.path(), external.as_bytes()).unwrap();
+    fs::rename(&other, &target).unwrap();
+    let result = replace_domain_note(vault.path(), &target, &next, original);
+    assert!(result.is_err());
+    assert_eq!(fs::read_to_string(&target).unwrap(), external);
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "需要已连接的 OneDrive 测试路径"]
+fn sync_folder_late_arrival_conflict_and_lock() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let location = std::env::var_os("CONTENTTOMD_SYNC_TEST_ROOT").unwrap();
+    let vault = tempfile::Builder::new()
+        .prefix("ContentToMd-同步测试-")
+        .tempdir_in(location)
+        .unwrap();
+    let root = vault.path();
+    let (send, recv) = std::sync::mpsc::channel();
+    let _watcher = collection_watcher(root, move |_| {
+        let _ = send.send(());
+    })
+    .unwrap();
+    let original = root.join("笔记.md");
+    let other = root.join("笔记-同步冲突.md");
+    fs::write(root.join("late.tmp"), "云盘晚到").unwrap();
+    fs::rename(root.join("late.tmp"), &original).unwrap();
+    recv.recv_timeout(std::time::Duration::from_secs(7))
+        .unwrap();
+    assert_eq!(read_note_at(root, "笔记.md").unwrap().content, "云盘晚到");
+    fs::write(&other, "其他设备的内容").unwrap();
+    let entries = list_notes(root.to_string_lossy().into_owned()).unwrap();
+    assert_eq!(entries.notes.len(), 2);
+    let locked = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(3)
+        .open(&original)
+        .unwrap();
+    assert!(save_note_at(root, "笔记.md", "其他", "笔记", "本地正文", "云盘晚到").is_err());
+    assert_eq!(fs::read_to_string(&original).unwrap(), "云盘晚到");
+    assert_eq!(fs::read_to_string(&other).unwrap(), "其他设备的内容");
+    drop(locked);
+}
+
+fn delete_domain_at(
+    root: &std::path::Path,
+    domain: &str,
+    revision: &str,
+) -> Result<DeletedDomain, String> {
     check_segment(domain)?;
     if domain == "附件" || domain.starts_with('.') {
         return Err("这个文件夹不能当领域删除".into());
     }
     let dir = root.join(domain);
     ensure_inside(root, &dir)?;
-    if !dir.is_dir() {
+    let contents = domain_contents(root, domain)?;
+    if contents.revision != revision {
+        return Err("领域里的文件有变化，请重新确认。".into());
+    }
+    if contents.revision.is_empty() {
         return Ok(DeletedDomain {
             notes: 0,
             images: vec![],
             existed: false,
+            recycle_ids: None,
         });
     }
-    let notes = count_notes_at(root, domain)?;
+    if !fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
+        return Err("这个位置不是普通文件夹。".into());
+    }
     let wanted_images = images_only_in_domain(root, domain);
+    let before = recycle_ids();
+    if domain_contents(root, domain)?.revision != revision {
+        return Err("领域里的文件有变化，请重新确认。".into());
+    }
     trash::delete(&dir).map_err(|e| format!("无法放进回收站：{e}"))?;
-    let images = wanted_images
+    let images: Vec<_> = wanted_images
         .into_iter()
         .filter(|a| inside_root(root, a).is_ok_and(|p| trash::delete(p).is_ok()))
         .collect();
+    let recycle_ids = deleted_recycle_ids(root, domain, &images, before);
     Ok(DeletedDomain {
-        notes,
+        notes: contents.notes,
         images,
         existed: true,
+        recycle_ids,
     })
 }
 
 #[tauri::command]
-fn delete_domain(root: String, domain: String) -> Result<DeletedDomain, String> {
-    delete_domain_at(&PathBuf::from(root), &domain)
+fn delete_domain(root: String, domain: String, revision: String) -> Result<DeletedDomain, String> {
+    delete_domain_at(&PathBuf::from(root), &domain, &revision)
 }
 
 /// 撤销删除领域：把文件夹和图片从回收站还原
 #[tauri::command]
-fn restore_domain(root: String, domain: String, images: Vec<String>) -> Result<(), String> {
+fn restore_domain(
+    root: String,
+    domain: String,
+    images: Vec<String>,
+    recycle_ids: Vec<String>,
+) -> Result<(), String> {
     check_segment(&domain)?;
-    let root = PathBuf::from(root);
-    let mut wanted = vec![inside_root(&root, &domain)?];
-    for a in &images {
-        wanted.push(inside_root(&root, a)?);
-    }
-    restore_from_trash(&wanted)
+    restore_note(root, domain, images, recycle_ids)
 }
 
 #[derive(serde::Serialize)]
@@ -1900,6 +3077,41 @@ fn open_note(vault: String, rel_path: String, in_obsidian: bool) -> Result<(), S
     Ok(())
 }
 
+fn markdown_to_reveal(vault: &std::path::Path, rel_path: &str) -> Result<PathBuf, String> {
+    let path = inside_root(vault, rel_path)?;
+    let markdown = path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("md"));
+    if !markdown || !path.is_file() {
+        return Err("找不到这篇笔记。".into());
+    }
+    Ok(path)
+}
+
+#[tauri::command]
+fn reveal_note_file(vault: String, rel_path: String) -> Result<(), String> {
+    let path = markdown_to_reveal(std::path::Path::new(&vault), &rel_path)?;
+    tauri_plugin_opener::reveal_item_in_dir(path)
+        .map_err(|_| "无法在资源管理器中显示这篇笔记。".into())
+}
+
+#[test]
+fn reveal_requires_an_existing_markdown_file_inside_the_collection() {
+    let vault = tempfile::tempdir().unwrap();
+    let domain = vault.path().join("设计 UI");
+    fs::create_dir(&domain).unwrap();
+    let note = domain.join("网页动效.md");
+    fs::write(&note, "正文").unwrap();
+    assert_eq!(
+        markdown_to_reveal(vault.path(), "设计 UI/网页动效.md").unwrap(),
+        note
+    );
+    assert!(markdown_to_reveal(vault.path(), "设计 UI/缺失.md").is_err());
+    assert!(markdown_to_reveal(vault.path(), "../网页动效.md").is_err());
+    fs::write(domain.join("网页动效.png"), []).unwrap();
+    assert!(markdown_to_reveal(vault.path(), "设计 UI/网页动效.png").is_err());
+}
+
 /// 关于卡片里的外部链接（博客、GitHub）：只认 https 网页地址，不带空白、引号和控制字符
 fn check_link(url: &str) -> Result<(), String> {
     let ok = url.starts_with("https://")
@@ -1956,6 +3168,7 @@ fn main() {
         std::process::exit(if result.is_ok() { 0 } else { 1 });
     }
     tauri::Builder::default()
+        .manage(std::sync::Mutex::new(None::<CollectionWatcher>))
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(window) = app.get_webview_window("main") {
                 let result = window
@@ -2003,6 +3216,7 @@ fn main() {
             dir_exists,
             folder_has_notes,
             inspect_collection,
+            watch_collection,
             ensure_prompts,
             write_note,
             write_attachment,
@@ -2010,6 +3224,7 @@ fn main() {
             remove_attachment,
             list_vault_tags,
             open_note,
+            reveal_note_file,
             open_link,
             list_obsidian_vaults,
             ensure_subfolder,
@@ -2017,6 +3232,8 @@ fn main() {
             list_notes,
             read_cover,
             read_note,
+            parse_note_snapshot,
+            find_moved_note,
             save_note,
             delete_note,
             restore_note,
@@ -2030,6 +3247,7 @@ fn main() {
             draft_clear,
             edit_recovery_list,
             edit_recovery_write,
+            edit_recovery_media,
             usage_append,
             usage_read
         ])
@@ -2109,6 +3327,9 @@ mod tests {
     }
 
     fn write(v: &TempVault, domain: &str, title: &str, content: &str) -> Result<String, String> {
+        check_segment(domain)?;
+        check_segment(title)?;
+        fs::create_dir_all(v.0.join(domain)).unwrap();
         write_note(
             v.path(),
             domain.into(),
@@ -2176,12 +3397,16 @@ mod tests {
         assert!(save_note_at(&root, "domain/a.md", "safe", "a", "bad", "").is_err());
         assert!(cover_bytes(&root.to_string_lossy(), "附件/a.png").is_err());
         assert!(save_attachment(&root.to_string_lossy(), "2026-10", "x.png", b"bad").is_err());
-        assert!(count_notes_at(&root, "domain").is_err());
-        assert!(delete_domain_at(&root, "domain").is_err());
-        assert!(delete_note_at(&root, "domain/a.md").is_err());
-        assert!(
-            restore_domain(root.to_string_lossy().into_owned(), "domain".into(), vec![]).is_err()
-        );
+        assert!(domain_contents(&root, "domain").is_err());
+        assert!(delete_domain_at(&root, "domain", "").is_err());
+        assert!(delete_note_at(&root, "domain/a.md", "external").is_err());
+        assert!(restore_domain(
+            root.to_string_lossy().into_owned(),
+            "domain".into(),
+            vec![],
+            vec![]
+        )
+        .is_err());
         assert!(list_notes(root.to_string_lossy().into_owned())
             .unwrap()
             .notes
@@ -2205,11 +3430,12 @@ mod tests {
         ensure_subfolder(v.path(), "safe/nested".into()).unwrap();
         write(&v, "safe", "a", "inside").unwrap();
         assert_eq!(read_note_at(&v.0, "safe/a.md").unwrap().content, "inside");
+        fs::create_dir(v.0.join("new-domain")).unwrap();
         save_note_at(&v.0, "safe/a.md", "new-domain", "b", "updated", "inside").unwrap();
         let image = save_attachment(&v.path(), "2026-10", "a.png", b"image").unwrap();
         assert_eq!(cover_bytes(&v.path(), &image).unwrap(), b"image");
         assert!(inside_root(&v.0, "../outside.md").is_err());
-        assert!(!delete_domain_at(&v.0, "absent").unwrap().existed);
+        assert!(!delete_domain_at(&v.0, "absent", "").unwrap().existed);
     }
 
     #[test]
@@ -2345,6 +3571,7 @@ aliases:
         .unwrap();
         let latest = read_note_at(&v.0, &rel).unwrap();
         assert_eq!(latest.original_text, "第一次保存");
+        fs::create_dir(v.0.join("新领域")).unwrap();
         let moved = save_note_at(
             &v.0,
             &rel,
@@ -2354,8 +3581,223 @@ aliases:
             &latest.original_text,
         )
         .unwrap();
-        assert_eq!(fs::read_to_string(v.0.join(moved)).unwrap(), "第二次保存");
+        assert_eq!(moved, NoteSaveResult::Saved("新领域/新名.md".into()));
+        assert_eq!(
+            fs::read_to_string(v.0.join("新领域/新名.md")).unwrap(),
+            "第二次保存"
+        );
         assert!(!v.0.join(rel).exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn save_note_move_with_locked_source_reports_saved_copy() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let v = TempVault::new("move-locked-source");
+        let rel = write(&v, "其他", "记录", "原版").unwrap();
+        let old = v.0.join(&rel);
+        fs::create_dir(v.0.join("新领域")).unwrap();
+        // 允许读写，拒绝删除及重命名，模拟另一软件仍打开原文件。
+        let _opened = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(3)
+            .open(&old)
+            .unwrap();
+        let saved = save_note_at(&v.0, &rel, "新领域", "记录", "另版", "原版");
+        assert!(
+            matches!(saved, Ok(NoteSaveResult::BothKept { path, .. }) if path == "新领域/记录.md")
+        );
+        assert_eq!(fs::read_to_string(&old).unwrap(), "原版");
+        assert_eq!(
+            fs::read_to_string(v.0.join("新领域/记录.md")).unwrap(),
+            "另版"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn final_note_replacement_retains_the_actual_external_revision() {
+        let vault = tempfile::tempdir().unwrap();
+        let target = vault.path().join("记录.md");
+        fs::write(&target, "外部最后一刻保存").unwrap();
+        let next = pending_file(vault.path(), "本地修改".as_bytes()).unwrap();
+        assert!(
+            replace_note_file(vault.path(), &target, &next, "已打开版本")
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(fs::read_to_string(target).unwrap(), "本地修改");
+        let dir = fs::read_dir(vault.path())
+            .unwrap()
+            .flatten()
+            .find(|entry| entry.path().is_dir())
+            .unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("原笔记.md")).unwrap(),
+            "外部最后一刻保存"
+        );
+    }
+
+    #[test]
+    fn stale_delete_refuses_a_newer_file_at_the_original_path() {
+        let vault = tempfile::tempdir().unwrap();
+        let file = vault.path().join("笔记.md");
+        fs::write(&file, "外部版本").unwrap();
+        assert!(delete_note_at(vault.path(), "笔记.md", "打开时的版本")
+            .unwrap_err()
+            .contains("已被其他程序修改"));
+        assert_eq!(fs::read_to_string(file).unwrap(), "外部版本");
+    }
+
+    #[test]
+    fn external_note_properties_allow_empty_tags_and_preserve_json_extras() {
+        let note = parse_note_snapshot(
+            "设计/属性.md",
+            "---\ntags:\nkeywords: [新词]\n---\n正文".into(),
+        )
+        .unwrap();
+        assert!(note.tags.is_empty());
+        assert_eq!(note.keywords, ["新词"]);
+        let note = parse_note_snapshot(
+            "设计/属性.md",
+            "---\n{\"tags\":[\"新标签\"],\"reviewed\":false}\n---\n正文".into(),
+        )
+        .unwrap();
+        let saved = format!("---\ntags: [新标签]\n{}\n---\n正文", note.extra);
+        let reread = parse_note_snapshot("设计/属性.md", saved).unwrap();
+        assert_eq!(reread.tags, ["新标签"]);
+        assert!(reread.extra.contains("reviewed"));
+    }
+
+    #[test]
+    fn reference_links_and_image_titles_protect_shared_attachments() {
+        let path = "附件/共享 图.png";
+        assert!(note_uses_attachment(
+            "![图](<../附件/共享 图.png> \"标题\")",
+            path
+        ));
+        assert!(note_uses_attachment(
+            "![图][素材]\n\n[素材]: ../附件/共享%20图.png \"标题\"",
+            path
+        ));
+        assert!(!note_uses_attachment(
+            "```\n![图](<../附件/共享 图.png>)\n```",
+            path
+        ));
+    }
+
+    #[test]
+    fn deleting_a_domain_requires_reviewing_the_current_tree() {
+        let v = TempVault::new("domain-delete-reviewed");
+        fs::create_dir_all(v.0.join("设计/归档")).unwrap();
+        fs::write(v.0.join("设计/归档/原来.md"), "已有笔记").unwrap();
+        fs::write(v.0.join("设计/样式.css"), "style").unwrap();
+        let reviewed = domain_contents(&v.0, "设计").unwrap();
+        assert_eq!(reviewed.notes, 1);
+        assert_eq!(reviewed.other_files, 1);
+        let added = v.0.join("设计/确认后新增.md");
+        fs::write(&added, "后加的笔记").unwrap();
+        assert!(delete_domain_at(&v.0, "设计", &reviewed.revision)
+            .err()
+            .unwrap()
+            .contains("重新确认"));
+        assert!(added.is_file());
+        assert!(v.0.join("设计/归档/原来.md").is_file());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "操作真实 Windows 回收站，仅显式验收时运行"]
+    fn domain_undo_restores_the_exact_folder() {
+        let v = TempVault::new("exact-domain-undo");
+        let dir = v.0.join("工作");
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("原来的笔记.md"), "原件").unwrap();
+        let reviewed = domain_contents(&v.0, "工作").unwrap();
+        let first = delete_domain_at(&v.0, "工作", &reviewed.revision).unwrap();
+        assert!(serde_json::to_value(&first).unwrap()["recycleIds"].is_array());
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("后来的笔记.md"), "第二份").unwrap();
+        let reviewed = domain_contents(&v.0, "工作").unwrap();
+        let second = delete_domain_at(&v.0, "工作", &reviewed.revision).unwrap();
+        restore_domain(
+            v.path(),
+            "工作".into(),
+            first.images,
+            first.recycle_ids.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join("原来的笔记.md")).unwrap(),
+            "原件"
+        );
+        let conflict = restore_domain(
+            v.path(),
+            "工作".into(),
+            second.images.clone(),
+            second.recycle_ids.clone().unwrap(),
+        );
+        assert!(conflict.unwrap_err().contains("同名文件"));
+        fs::rename(&dir, v.0.join("恢复第一份")).unwrap();
+        restore_domain(
+            v.path(),
+            "工作".into(),
+            second.images,
+            second.recycle_ids.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join("后来的笔记.md")).unwrap(),
+            "第二份"
+        );
+    }
+
+    #[test]
+    fn recovery_keeps_only_media_referenced_by_the_published_record() {
+        let v = TempVault::new("edit-recovery-media");
+        let root = "isolated";
+        let path = "设计/草稿.md";
+        let media = edit_recovery_media_dir(&v.0, root, path)
+            .unwrap()
+            .join("附件/编辑");
+        fs::create_dir_all(&media).unwrap();
+        fs::write(media.join("附件样本"), "附件").unwrap();
+        fs::write(media.join("帧样本"), "帧").unwrap();
+        fs::write(media.join("正文图片样本"), "图").unwrap();
+        fs::write(media.join("旧截帧"), "已经移除").unwrap();
+        let json = serde_json::json!({
+            "pendingAttachments": [{"path":"附件/编辑/附件样本"}],
+            "frames": [{"asset":{"path":"附件/编辑/帧样本"}}],
+            "inlineImages": [{"src":"附件/正文图片.png","asset":{"path":"附件/编辑/正文图片样本"}}]
+        });
+        write_edit_recovery_at(&v.0, root, path, Some(json.to_string())).unwrap();
+        assert!(media.join("附件样本").is_file());
+        assert!(media.join("帧样本").is_file());
+        assert!(media.join("正文图片样本").is_file());
+        assert!(!media.join("旧截帧").exists());
+        write_edit_recovery_at(&v.0, root, path, None).unwrap();
+        assert!(!media.exists());
+    }
+
+    #[test]
+    fn root_note_stays_at_root_and_nested_notes_protect_shared_attachments() {
+        let vault = tempfile::tempdir().unwrap();
+        let root = vault.path();
+        fs::create_dir(root.join("附件")).unwrap();
+        fs::create_dir_all(root.join("设计/项目")).unwrap();
+        fs::write(root.join("附件/共享.png"), "image").unwrap();
+        let original = "![](附件/共享.png)\n\n原正文";
+        fs::write(root.join("笔记.md"), original).unwrap();
+        fs::write(root.join("设计/项目/另一个引用.md"), "![[共享.png|240]]").unwrap();
+        let collection = list_notes(root.to_string_lossy().into_owned()).unwrap();
+        assert_eq!(collection.notes.len(), 1);
+        assert_eq!(collection.notes[0].path, "笔记.md");
+        assert_eq!(collection.notes[0].domain, "其他");
+        assert!(unused_attachments(root, "笔记.md").unwrap().is_empty());
+        let result = save_note_at(root, "笔记.md", "其他", "笔记", "新正文", original).unwrap();
+        assert_eq!(result, NoteSaveResult::Saved("笔记.md".into()));
+        assert_eq!(fs::read_to_string(root.join("笔记.md")).unwrap(), "新正文");
+        assert!(root.join("附件/共享.png").is_file());
     }
 
     #[test]
@@ -2364,10 +3806,11 @@ aliases:
         let root = PathBuf::from(v.path());
         write(&v, "其他", "旧名", "旧").unwrap();
         let r = save_note_at(&root, "其他/旧名.md", "其他", "旧名", "新", "旧").unwrap();
-        assert_eq!(r, "其他/旧名.md");
+        assert_eq!(r, NoteSaveResult::Saved("其他/旧名.md".into()));
         assert_eq!(fs::read_to_string(root.join("其他/旧名.md")).unwrap(), "新");
+        fs::create_dir(root.join("设计UI")).unwrap();
         let r = save_note_at(&root, "其他/旧名.md", "设计UI", "新名", "更新", "新").unwrap();
-        assert_eq!(r, "设计UI/新名.md");
+        assert_eq!(r, NoteSaveResult::Saved("设计UI/新名.md".into()));
         assert!(!root.join("其他/旧名.md").exists());
         assert_eq!(
             fs::read_to_string(root.join("设计UI/新名.md")).unwrap(),
@@ -2382,8 +3825,11 @@ aliases:
         write(&v, "其他", "甲", "甲的内容").unwrap();
         write(&v, "设计UI", "甲", "别人的").unwrap();
         let rel = save_note_at(&root, "其他/甲.md", "设计UI", "甲", "更新", "甲的内容").unwrap();
-        assert_eq!(rel, "设计UI/甲-2.md");
-        assert_eq!(fs::read_to_string(root.join(rel)).unwrap(), "更新");
+        assert_eq!(rel, NoteSaveResult::Saved("设计UI/甲-2.md".into()));
+        assert_eq!(
+            fs::read_to_string(root.join("设计UI/甲-2.md")).unwrap(),
+            "更新"
+        );
         assert!(!root.join("其他/甲.md").exists());
         assert_eq!(
             fs::read_to_string(root.join("设计UI/甲.md")).unwrap(),
@@ -2406,6 +3852,7 @@ aliases:
         let new = "![](../附件/新图.png)";
         assert!(save_note_at(&v.0, &rel, "其他", "甲", new, "过期内容").is_err());
         assert!(v.0.join("附件/旧图.png").exists());
+        fs::create_dir(v.0.join("新领域")).unwrap();
         save_note_at(&v.0, &rel, "新领域", "甲", new, old).unwrap();
         assert!(!v.0.join("附件/旧图.png").exists());
         for name in ["共享", "新图", "无关"] {
@@ -2449,7 +3896,8 @@ aliases:
             unused_attachments(&v.0, &target).unwrap(),
             vec!["附件/共享 (原图).png"]
         );
-        write(&v, "设计UI", "乙", link).unwrap();
+        let sized = "<img width='220' src='../%E9%99%84%E4%BB%B6/%E5%85%B1%E4%BA%AB%20(%E5%8E%9F%E5%9B%BE).png' />";
+        write(&v, "设计UI", "乙", sized).unwrap();
         assert!(unused_attachments(&v.0, &target).unwrap().is_empty());
     }
 
@@ -2487,7 +3935,8 @@ cover: \"../附件/2026-10/a.png\"
 正文",
         )
         .unwrap();
-        let images = delete_note_at(&root, "其他/还原测试笔记.md").unwrap();
+        let expected = fs::read_to_string(root.join("其他/还原测试笔记.md")).unwrap();
+        let images = delete_note_at(&root, "其他/还原测试笔记.md", &expected).unwrap();
         assert_eq!(images, vec!["附件/2026-10/还原测试.png".to_string()]);
         assert!(!root.join("其他/还原测试笔记.md").exists());
         assert!(!root.join("附件/2026-10/还原测试.png").exists());
@@ -2514,11 +3963,18 @@ cover: \"../附件/2026-10/a.png\"
         let rel = write(&v, "待恢复领域", "恢复测试", text).unwrap();
         write(&v, "保留领域", "引用共享", "![](../附件/2026-10/共享.png)").unwrap();
         let original = fs::read(root.join(&rel)).unwrap();
-        let deleted = delete_domain_at(root, "待恢复领域").unwrap();
+        let revision = domain_contents(root, "待恢复领域").unwrap().revision;
+        let deleted = delete_domain_at(root, "待恢复领域", &revision).unwrap();
         let dir_gone = !root.join("待恢复领域").exists();
         let own_gone = !root.join("附件/2026-10/独占.png").exists();
         let shared = fs::read(root.join("附件/2026-10/共享.png")).unwrap();
-        restore_domain(v.path(), "待恢复领域".into(), deleted.images.clone()).unwrap();
+        restore_domain(
+            v.path(),
+            "待恢复领域".into(),
+            deleted.images.clone(),
+            deleted.recycle_ids.unwrap(),
+        )
+        .unwrap();
         assert!(deleted.existed);
         assert_eq!(deleted.notes, 1);
         assert_eq!(deleted.images, vec!["附件/2026-10/独占.png".to_string()]);
@@ -2540,7 +3996,7 @@ cover: \"../附件/2026-10/a.png\"
         let rel = write(&v, "其他", "同名测试", "原始内容").unwrap();
         let path = v.0.join(&rel);
         let original = fs::read(&path).unwrap();
-        let images = delete_note_at(&v.0, &rel).unwrap();
+        let images = delete_note_at(&v.0, &rel, "原始内容").unwrap();
         fs::write(&path, b"new-content").unwrap();
         let conflict = restore_note_at(&v.0, &rel, &images);
         let new_content = fs::read(&path).unwrap();
@@ -2555,11 +4011,32 @@ cover: \"../附件/2026-10/a.png\"
     #[cfg(windows)]
     #[test]
     #[ignore = "操作真实 Windows 回收站，仅显式验收时运行"]
+    fn native_recycle_undo_restores_the_exact_deletion() {
+        let vault = TempVault::new("native-recycle-exact");
+        let rel = write(&vault, "其他", "同名笔记", "较早的内容").unwrap();
+        let path = vault.0.join(&rel);
+        let first = delete_note(vault.path(), rel.clone(), "较早的内容".into(), None).unwrap();
+        fs::write(&path, "较新的内容").unwrap();
+        let second = delete_note(vault.path(), rel.clone(), "较新的内容".into(), None).unwrap();
+        let first_ids = first.recycle_ids.unwrap();
+        let second_ids = second.recycle_ids.unwrap();
+        assert_ne!(first_ids, second_ids);
+        restore_note(vault.path(), rel.clone(), first.images, first_ids).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "较早的内容");
+        assert!(restore_note(vault.path(), rel.clone(), vec![], second_ids.clone()).is_err());
+        fs::rename(&path, vault.0.join("已恢复.md")).unwrap();
+        restore_note(vault.path(), rel, second.images, second_ids).unwrap();
+        assert_eq!(fs::read_to_string(path).unwrap(), "较新的内容");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "操作真实 Windows 回收站，仅显式验收时运行"]
     fn native_recycle_missing_item_does_not_partially_restore() {
         let v = TempVault::new("native-recycle-missing");
         let rel = write(&v, "其他", "缺项测试", "原始内容").unwrap();
         let original = fs::read(v.0.join(&rel)).unwrap();
-        let images = delete_note_at(&v.0, &rel).unwrap();
+        let images = delete_note_at(&v.0, &rel, "原始内容").unwrap();
         let missing = restore_note_at(&v.0, &rel, &["附件/从未存在.png".into()]);
         let note_still_deleted = !v.0.join(&rel).exists();
         restore_note_at(&v.0, &rel, &images).unwrap();
@@ -2749,10 +4226,10 @@ cover: \"../附件/2026-10/a.png\"
         )
         .unwrap();
         write(&v, "其他", "c", "没有 frontmatter 的笔记").unwrap();
-        write(&v, "其他", "d", "---\ntags: 不是列表\n---\n").unwrap();
+        fs::write(v.0.join("其他/d.md"), "---\ntags: '#单个标签'\n---\n").unwrap();
         assert_eq!(
             list_vault_tags(v.path()),
-            vec!["读书笔记", "品牌营销", "职场沟通"]
+            vec!["读书笔记", "单个标签", "品牌营销", "职场沟通"]
         );
     }
 
@@ -2852,7 +4329,7 @@ cover: \"../附件/2026-10/a.png\"
     }
 
     #[test]
-    fn 收藏库列表只读领域文件夹里的笔记() {
+    fn 收藏库列表读取根目录和领域文件夹的笔记() {
         let v = TempVault::new("list-notes");
         write(
             &v,
@@ -2872,13 +4349,15 @@ cover: \"../附件/2026-10/a.png\"
         let list = list_notes(v.path()).unwrap();
         let mut notes = list.notes;
         notes.sort_by(|a, b| a.path.cmp(&b.path));
-        assert_eq!(notes.len(), 2);
+        assert_eq!(notes.len(), 3);
         let n = &notes[0];
         assert_eq!(n.path, "为人处世/没有属性.md");
         assert_eq!(n.title, "没有属性"); // 没有 frontmatter 时用文件名
         assert_eq!(n.domain, "为人处世");
         assert_eq!(n.body, "只有正文");
-        let n = &notes[1];
+        assert_eq!(notes[1].path, "最外层.md");
+        assert_eq!(notes[1].domain, "其他");
+        let n = &notes[2];
         assert_eq!(n.path, "设计UI/配色.md");
         assert_eq!(n.title, "Dribbble 配色");
         assert_eq!(n.tags, ["配色", "UI"]);

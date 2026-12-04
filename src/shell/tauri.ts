@@ -2,18 +2,19 @@
 
 import { getVersion } from '@tauri-apps/api/app'
 import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { open } from '@tauri-apps/plugin-dialog'
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
 import type { Config } from '../core/config'
-import { mergeCollectionDomains, notesRoot } from '../core/config'
+import { inspectCollectionDomains, notesRoot } from '../core/config'
 import type { Fetch } from '../core/services'
 import type { Job } from '../core/pipeline'
 import { DRAFT_JSON, toDraft, type DraftData } from '../core/draft'
 import { parseUsage, type UsageRecord } from '../core/cost'
 import { parseNoteList } from '../core/library'
 import { parseNoteFile } from '../core/note'
-import { NoteRecoverySchema, type NoteRecovery } from '../core/noteRecovery'
+import { NoteRecoverySchema, type NoteRecovery, type RecoveryAsset, type RecoveryMedia } from '../core/noteRecovery'
 
 export const readClipboard = (includeHtml = false) =>
   invoke<{ text: string; html?: string }>('read_clipboard', { includeHtml })
@@ -22,18 +23,93 @@ export const writeClipboard = (text: string, html?: string) =>
 
 // 同一窗口的写入、清除和读取按调用顺序完成，旧写入不会在清除之后重新出现。
 let recoveryWrites: Promise<unknown> = Promise.resolve()
-function updateRecovery(root: string, path: string, json: string | null) {
-  const next = recoveryWrites.then(() => invoke<void>('edit_recovery_write', { root, path, json }))
+function queueRecovery(operation: () => Promise<void>) {
+  const next = recoveryWrites.then(operation)
   recoveryWrites = next.catch(() => {}) // 错误仍由本次调用者提示，后续保存可以重试。
   return next
 }
+const recoveryFiles = new Map<string, Map<File, RecoveryAsset>>()
+const recoveryMediaPath = (root: string, path: string) => invoke<string>('edit_recovery_media', { root, path })
+
 export async function listEditRecoveries(): Promise<NoteRecovery[]> {
   await recoveryWrites
   return (await invoke<string[]>('edit_recovery_list')).map((text) => NoteRecoverySchema.parse(JSON.parse(text)))
 }
-export const saveEditRecovery = (recovery: NoteRecovery) =>
-  updateRecovery(recovery.root, recovery.path, JSON.stringify(recovery))
-export const clearEditRecovery = (root: string, path: string) => updateRecovery(root, path, null)
+
+export const saveEditRecovery = (recovery: NoteRecovery, media?: RecoveryMedia) =>
+  queueRecovery(async () => {
+    const { root, path } = recovery
+    const key = JSON.stringify([root, path])
+    if (!media || (!media.attachments.length && !media.frames.length && !media.inlineImages?.length)) {
+      await invoke<void>('edit_recovery_write', { root, path, json: JSON.stringify(recovery) })
+      recoveryFiles.delete(key)
+      return
+    }
+    const folder = await recoveryMediaPath(root, path)
+    const priorFiles = recoveryFiles.get(key)
+    const nextFiles = new Map<File, RecoveryAsset>()
+    const written: string[] = []
+    async function keep(file: File) {
+      const prior = nextFiles.get(file) ?? priorFiles?.get(file)
+      const asset = prior ?? {
+        path: await writeAttachment(folder, '编辑', crypto.randomUUID(), file),
+        name: file.name,
+        type: file.type,
+      }
+      if (!prior) written.push(asset.path)
+      nextFiles.set(file, asset)
+      return asset
+    }
+    try {
+      const pendingAttachments = []
+      for (const file of media.attachments) pendingAttachments.push(await keep(file))
+      const frames = []
+      for (const { file, ...frame } of media.frames) frames.push({ ...frame, asset: await keep(file) })
+      const inlineImages = []
+      for (const { src, file } of media.inlineImages ?? []) inlineImages.push({ src, asset: await keep(file) })
+      await invoke<void>('edit_recovery_write', {
+        root,
+        path,
+        json: JSON.stringify({ ...recovery, pendingAttachments, frames, inlineImages }),
+      })
+      recoveryFiles.set(key, nextFiles)
+    } catch (error) {
+      await Promise.allSettled(written.map((file) => removeAttachment(folder, file)))
+      throw error
+    }
+  })
+
+export async function readEditRecoveryMedia(record: NoteRecovery, signal?: AbortSignal): Promise<RecoveryMedia> {
+  await recoveryWrites
+  const media: RecoveryMedia = { attachments: [], frames: [] }
+  if (!record.pendingAttachments?.length && !record.frames?.length && !record.inlineImages?.length) return media
+  const folder = await recoveryMediaPath(record.root, record.path)
+  const files = new Map<File, RecoveryAsset>()
+  async function read(asset: RecoveryAsset) {
+    try {
+      const data = await readVideoAttachment(folder, asset.path, signal)
+      const file = new File([data], asset.name, { type: asset.type })
+      files.set(file, asset)
+      return file
+    } catch {
+      throw new Error(`无法恢复「${asset.name}」。你的恢复副本仍保留。`)
+    }
+  }
+  for (const asset of record.pendingAttachments ?? []) media.attachments.push(await read(asset))
+  for (const { asset, ...frame } of record.frames ?? []) media.frames.push({ ...frame, file: await read(asset) })
+  if (record.inlineImages?.length) {
+    media.inlineImages = []
+    for (const { src, asset } of record.inlineImages) media.inlineImages.push({ src, file: await read(asset) })
+  }
+  recoveryFiles.set(JSON.stringify([record.root, record.path]), files)
+  return media
+}
+
+export const clearEditRecovery = (root: string, path: string) =>
+  queueRecovery(async () => {
+    await invoke<void>('edit_recovery_write', { root, path, json: null })
+    recoveryFiles.delete(JSON.stringify([root, path]))
+  })
 
 export interface OnboardingState {
   finished: boolean
@@ -48,14 +124,22 @@ export const readInterfaceFont = (id: string) => invoke<ArrayBuffer>('read_inter
 export const storeInterfaceFont = (bytes: Uint8Array) => invoke<string>('store_interface_font', bytes)
 export const listSystemFonts = () => invoke<[string, ...string[]][]>('list_system_fonts')
 export const renameDomain = (root: string | null, old: string, name: string, config: Config) =>
-  invoke<void>('rename_domain', { root, old, new: name, json: JSON.stringify(config, null, 2) })
+  invoke<string[]>('rename_domain', { root, old, new: name, json: JSON.stringify(config, null, 2) })
 export const saveConfig = (c: Config) => invoke<void>('save_config', { json: JSON.stringify(c, null, 2) })
 export const dirExists = (path: string) => invoke<boolean>('dir_exists', { path })
+/** “其他”可以对应库根目录。空目的地让外壳直接在根目录写入。 */
+export async function noteDestination(root: string, domain: string, staysAtRoot = false): Promise<string> {
+  if (domain !== '其他') return domain
+  return staysAtRoot || !(await dirExists(root + '\\其他')) ? '' : domain
+}
 export const folderHasNotes = (path: string) => invoke<boolean>('folder_has_notes', { path })
 export async function inspectCollection(config: Config): Promise<{ config: Config; hasNotes: boolean }> {
   const info = await invoke<{ domains: string[]; hasNotes: boolean }>('inspect_collection', { root: notesRoot(config) })
-  return { config: mergeCollectionDomains(config, info.domains), hasNotes: info.hasNotes }
+  return { config: inspectCollectionDomains(config, info.domains), hasNotes: info.hasNotes }
 }
+export const watchCollection = (root: string) => invoke<void>('watch_collection', { root })
+export const onCollectionChanged = (handle: (root: string, directories: boolean) => void) =>
+  listen<[string, boolean]>('collection-changed', ({ payload }) => handle(...payload))
 
 export async function pickFolder(defaultPath?: string): Promise<string | null> {
   const r = await open({
@@ -87,6 +171,7 @@ export const ensurePrompts = (defaults: Record<string, string>) =>
 export const listVaultTags = (vault: string) => invoke<string[]>('list_vault_tags', { vault })
 export const openNote = (vault: string, relPath: string, inObsidian: boolean) =>
   invoke<void>('open_note', { vault, relPath, inObsidian })
+export const revealNoteFile = (vault: string, relPath: string) => invoke<void>('reveal_note_file', { vault, relPath })
 /** 用系统浏览器打开网页（外壳只放行 https 地址） */
 export const openLink = (url: string) => invoke<void>('open_link', { url })
 /** 软件版本号，以 tauri.conf.json 为准 */
@@ -96,9 +181,15 @@ export const listObsidianVaults = () => invoke<{ name: string; path: string }[]>
 export const listNotes = async (root: string) => parseNoteList(await invoke<unknown>('list_notes', { root }))
 export const readCover = async (root: string, relPath: string) =>
   new Blob([await invoke<ArrayBuffer>('read_cover', { root, relPath })])
+export const readNotePicture = async (root: string, notePath: string, relPath: string, wiki = false) =>
+  new Blob([await invoke<ArrayBuffer>('read_cover', { root, notePath, relPath, wiki })])
 // 笔记查看和编辑（F22）：保存时领域或文件名变了，外壳会把文件挪过去；删除放进回收站，返回一起删掉的图片数
 export const readNote = async (root: string, relPath: string) =>
   parseNoteFile(await invoke<unknown>('read_note', { root, relPath }))
+export const parseNoteSnapshot = async (rel: string, text: string) =>
+  parseNoteFile(await invoke<unknown>('parse_note_snapshot', { rel, text }))
+export const findMovedNote = (root: string, previous: string, fileId: string) =>
+  invoke<string | null>('find_moved_note', { root, previous, fileId })
 export const saveNote = (
   root: string,
   relPath: string,
@@ -106,18 +197,32 @@ export const saveNote = (
   stem: string,
   content: string,
   expected: string,
-) => invoke<string>('save_note', { root, relPath, domain, stem, content, expected })
-/** 返回一起放进回收站的图片（相对存放文件夹），撤销时要把它们一起交回来 */
-export const deleteNote = (root: string, relPath: string) => invoke<string[]>('delete_note', { root, relPath })
+  fileId?: string | null,
+) =>
+  invoke<string | { path: string; notice: string }>('save_note', {
+    root,
+    relPath,
+    domain,
+    stem,
+    content,
+    expected,
+    fileId: fileId ?? null,
+  })
+export type DeletedNote = { images: string[]; recycleIds: string[] | null }
+/** 撤销时核对这次删除的回收站项与原位置。 */
+export const deleteNote = (root: string, relPath: string, expected: string, fileId?: string | null) =>
+  invoke<DeletedNote>('delete_note', { root, relPath, expected, fileId: fileId ?? null })
 /** 撤销删除：把刚放进回收站的笔记和图片还原到原位置 */
-export const restoreNote = (root: string, relPath: string, images: string[]) =>
-  invoke<void>('restore_note', { root, relPath, images })
+export const restoreNote = (root: string, relPath: string, images: string[], recycleIds: string[]) =>
+  invoke<void>('restore_note', { root, relPath, images, recycleIds })
 // 删除领域：文件夹和里面的笔记整个放进回收站（作者定：删领域就是彻底删文件夹，先问清楚有多少篇笔记）
-export const countDomainNotes = (root: string, domain: string) => invoke<number>('count_domain_notes', { root, domain })
-export const deleteDomain = (root: string, domain: string) =>
-  invoke<{ notes: number; images: string[]; existed: boolean }>('delete_domain', { root, domain })
-export const restoreDomain = (root: string, domain: string, images: string[]) =>
-  invoke<void>('restore_domain', { root, domain, images })
+export type DomainContents = { notes: number; otherFiles: number; revision: string }
+export const countDomainNotes = (root: string, domain: string) =>
+  invoke<DomainContents>('count_domain_notes', { root, domain })
+export const deleteDomain = (root: string, domain: string, revision: string) =>
+  invoke<DeletedNote & { notes: number; existed: boolean }>('delete_domain', { root, domain, revision })
+export const restoreDomain = (root: string, domain: string, images: string[], recycleIds: string[]) =>
+  invoke<void>('restore_domain', { root, domain, images, recycleIds })
 export const listSubfolders = (vault: string) => invoke<string[]>('list_subfolders', { vault })
 export const ensureSubfolder = (vault: string, sub: string) => invoke<void>('ensure_subfolder', { vault, sub })
 export const writeNote = (vault: string, domain: string, title: string, date: string, content: string) =>
