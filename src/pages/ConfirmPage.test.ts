@@ -12,15 +12,22 @@ import type * as ImageTools from '../core/image'
 import { cropForSave } from '../core/image'
 import {
   openLink,
+  readCover,
+  readVideoAttachment,
+  revealNoteFile,
   saveEditRecovery,
   clearEditRecovery,
   saveNote,
   writeNote,
+  noteDestination,
   writeAttachment,
   removeAttachment,
   saveConfig,
 } from '../shell/tauri'
-import type { NoteRecovery } from '../core/noteRecovery'
+import type { NoteRecovery, RecoveryMedia } from '../core/noteRecovery'
+import { current, dismiss } from '../components/useToast'
+import ToastHost from '../components/ToastHost.vue'
+import { editedImageAttrs } from '../editor/inlineImage'
 
 vi.mock('../core/image', async (original) => ({
   ...(await original<typeof ImageTools>()),
@@ -41,11 +48,18 @@ vi.mock('@tiptap/vue-3', async (importOriginal) => {
   }
 })
 vi.mock('../shell/tauri', () => ({
+  ensureSubfolder: vi.fn().mockResolvedValue(undefined),
   openLink: vi.fn(),
+  readCover: vi.fn(),
+  readVideoAttachment: vi.fn(),
+  revealNoteFile: vi.fn(),
   saveEditRecovery: vi.fn().mockResolvedValue(undefined),
   clearEditRecovery: vi.fn().mockResolvedValue(undefined),
   saveNote: vi.fn(),
   writeNote: vi.fn(),
+  noteDestination: vi.fn(async (_root: string, domain: string, staysAtRoot = false) =>
+    staysAtRoot && domain === '其他' ? '' : domain,
+  ),
   writeAttachment: vi.fn(),
   removeAttachment: vi.fn(),
   saveConfig: vi.fn(),
@@ -69,6 +83,8 @@ beforeEach(() => {
 })
 afterEach(() => {
   app?.unmount()
+  dismiss()
+  vi.restoreAllMocks()
   document.body.replaceChildren()
   editor = undefined
   vi.unstubAllGlobals()
@@ -85,6 +101,8 @@ async function mount(
   transcript?: string,
   imageTexts?: string[],
   videoFile?: File,
+  videoPath?: string,
+  recoveryMedia?: RecoveryMedia,
 ) {
   const config = reactive(defaultConfig())
   config.domains.unshift({ id: 1, name: '为人处世' })
@@ -120,15 +138,17 @@ async function mount(
       author: '',
       created: '2026-10-23',
       cover: pictures?.saved[0]?.path ?? '',
+      video: videoPath,
     },
     images: pictures?.saved ?? [],
     missing: 0,
-    canOpen: false,
   }
   const dirty = vi.fn()
   const saved = vi.fn()
   const back = vi.fn()
   const edited = vi.fn()
+  const fileConflict = vi.fn()
+  const fileState = reactive({ blocked: false })
   const root = document.createElement('div')
   document.body.append(root)
   const componentProps = {
@@ -138,21 +158,26 @@ async function mount(
     existingTags: [],
     edit: editMode ? edit : undefined,
     recovery,
+    recoveryMedia,
     onDirty: dirty,
     onSaved: saved,
     onBack: back,
     onEdited: edited,
+    onFileConflict: fileConflict,
     onConfigChanged: (next: typeof config) => Object.assign(config, next),
   }
   let controller: InstanceType<typeof ConfirmPage> | null = null
   app = createApp({
-    render: () =>
+    render: () => [
       h(ConfirmPage, {
         ...componentProps,
+        fileBlocked: fileState.blocked,
         ref: (instance) => {
           controller = instance as InstanceType<typeof ConfirmPage> | null
         },
       }),
+      h(ToastHost),
+    ],
   })
   // Vue 的实例通过 defineExpose 暴露恢复副本的明确放弃入口。
   app.mount(root)
@@ -179,6 +204,8 @@ async function mount(
     saved,
     back,
     edited,
+    fileConflict,
+    fileState,
     save,
     setTitle,
     flush,
@@ -191,6 +218,273 @@ async function mount(
     },
   }
 }
+
+it('从笔记属性定位 Markdown，并从附件打开已保留的原视频', async () => {
+  const video = new Blob(['video'], { type: 'video/mp4' })
+  vi.mocked(readVideoAttachment).mockResolvedValue(video)
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+  const view = await mount(
+    undefined,
+    true,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '视觉收藏',
+    '视频',
+    undefined,
+    undefined,
+    undefined,
+    '../附件/2026-12/网页动效.mp4',
+  )
+  view.root.querySelector<HTMLButtonElement>('.reveal-note')!.click()
+  expect(revealNoteFile).toHaveBeenCalledWith('', '为人处世/旧标题.md')
+  const attachment = view.root.querySelector<HTMLButtonElement>('.note-attachments .attachment-open')!
+  expect(attachment.textContent?.trim()).toBe('网页动效.mp4')
+  attachment.click()
+  await view.flush()
+  expect(readVideoAttachment).toHaveBeenCalledWith('', '附件/2026-12/网页动效.mp4', expect.any(AbortSignal))
+  expect(view.root.querySelector('.video-player')).not.toBeNull()
+  expect(play).toHaveBeenCalledOnce()
+})
+
+it('在放大页内反馈截帧成功，关闭后普通视图保留相同的截图总数', async () => {
+  const file = new File(['video'], '网页动效.mp4', { type: 'video/mp4' })
+  const view = await mount(
+    undefined,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '视觉收藏',
+    '视频',
+    '',
+    undefined,
+    file,
+  )
+  const player = view.root.querySelector('video')!
+  Object.defineProperties(player, { videoWidth: { value: 640 }, videoHeight: { value: 360 }, readyState: { value: 2 } })
+  vi.spyOn(player, 'pause').mockImplementation(() => {})
+  const drawImage = vi.fn()
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+    Object.assign(document.createElement('canvas'), { drawImage }) as unknown as CanvasRenderingContext2D,
+  )
+  vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback) => callback(new Blob(['frame'])))
+  const dialog = view.root.querySelector('dialog')!
+  dialog.showModal = () => {
+    dialog.open = true
+  }
+  dialog.close = () => {
+    dialog.open = false
+    dialog.dispatchEvent(new Event('close'))
+  }
+  view.root.querySelector<HTMLButtonElement>('[aria-label="放大视频"]')!.click()
+  await nextTick()
+  dialog.querySelector<HTMLButtonElement>('.video-capture-button')!.click()
+  await view.flush()
+  expect(drawImage).toHaveBeenCalledWith(player, 0, 0)
+  expect(view.root.querySelector('[popover="manual"] [role="status"]')?.textContent).toContain('截取成功')
+  expect(dialog.querySelector('.frame-count')?.textContent).toContain('已截取 1 张')
+  dialog.querySelector<HTMLButtonElement>('[aria-label="关闭放大视频"]')!.click()
+  await view.flush()
+  expect(view.root.querySelector('.video-heading-row .frame-count')?.textContent?.trim()).toBe('1 张')
+})
+
+it('右键和图片操作按钮都能复制当前裁剪范围', async () => {
+  const file = new File(['image'], '网页动效.png', { type: 'image/png' })
+  const crop = { x: 8, y: 10, w: 120, h: 90 }
+  const write = vi.fn().mockResolvedValue(undefined)
+  const previousClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { write } })
+  vi.stubGlobal(
+    'ClipboardItem',
+    class {
+      constructor(readonly data: Record<string, Promise<Blob>>) {}
+    },
+  )
+  const view = await mount(undefined, false, { files: [{ file, crop }], saved: [] })
+  const picture = view.root.querySelector<HTMLButtonElement>('.pic-crop')!
+  const copy = () =>
+    [...view.root.querySelectorAll<HTMLButtonElement>('.pic-tools button')].find(
+      (button) => button.textContent === '复制',
+    )!
+  picture.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+  await nextTick()
+  expect(copy()).toBeDefined()
+  copy().click()
+  await view.flush()
+  if (previousClipboard) Object.defineProperty(navigator, 'clipboard', previousClipboard)
+  else Reflect.deleteProperty(navigator, 'clipboard')
+  expect(cropForSave).toHaveBeenCalledWith(file, crop, 'image/png')
+  expect(write).toHaveBeenCalledOnce()
+  await expect(write.mock.calls[0][0][0].data['image/png']).resolves.toBeInstanceOf(Blob)
+  expect(current.value?.text).toBe('图片已复制。')
+  view.root.querySelector<HTMLButtonElement>('.pic-menu')!.click()
+  await nextTick()
+  expect(copy()).toBeDefined()
+})
+
+it('大图预览可以用滚轮缩放和恢复，并从标题右侧关闭', async () => {
+  const file = new File(['image'], '网页动效.png', { type: 'image/png' })
+  const view = await mount(undefined, false, { files: [{ file, crop: null }], saved: [] })
+  view.root.querySelector<HTMLButtonElement>('.pic-crop')!.click()
+  await nextTick()
+  const viewport = document.querySelector<HTMLElement>('.image-preview-viewport')!
+  const image = viewport.querySelector('img')!
+  viewport.dispatchEvent(new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true }))
+  await nextTick()
+  expect(image.style.transform).toContain('scale(1.25)')
+  document.querySelector<HTMLButtonElement>('[aria-label="适应窗口"]')!.click()
+  await nextTick()
+  expect(image.style.transform).toContain('scale(1)')
+  document.querySelector<HTMLButtonElement>('[role="alertdialog"] header [aria-label="关闭"]')!.click()
+  await nextTick()
+  expect(document.querySelector('.image-preview')).toBeNull()
+})
+
+it('附件为空显示无，Obsidian 收藏库也只提供定位源文件', async () => {
+  const view = await mount()
+  view.config.vault.kind = 'obsidian'
+  await nextTick()
+  expect(view.root.querySelector('.attachment-empty')?.textContent?.trim()).toBe('无')
+  expect(view.root.querySelector('.note-file-actions')?.textContent).toContain('Markdown 源文件')
+  expect(view.root.querySelector('.note-file-actions')?.textContent).not.toContain('在 Obsidian 中打开')
+})
+
+it('选中文字可以加高亮，保存为 Markdown 后重开还能取消', async () => {
+  vi.mocked(saveNote).mockResolvedValue('为人处世/旧标题.md')
+  const view = await mount('这段值得回顾。')
+  editor!.commands.setTextSelection({ from: 3, to: 7 })
+  await nextTick()
+  const highlight = view.root.querySelector<HTMLButtonElement>('[aria-label="高亮"]')!
+  expect(highlight.disabled).toBe(false)
+  expect(highlight.title).toBe('高亮（Ctrl+H）')
+  editor!.view.dom.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', ctrlKey: true, bubbles: true }))
+  await nextTick()
+  expect(view.root.querySelector('mark')?.textContent).toBe('值得回顾')
+  view.save.click()
+  await view.flush()
+  const body = parseNoteBody(vi.mocked(saveNote).mock.calls[0][4].replace(/^---[\s\S]*?\n---\n/, '')).body
+  expect(body).toBe('这段==值得回顾==。')
+  app.unmount()
+  const reopened = await mount(body)
+  expect(reopened.root.querySelector('mark')?.textContent).toBe('值得回顾')
+  editor!.commands.setTextSelection({ from: 3, to: 7 })
+  await nextTick()
+  reopened.root.querySelector<HTMLButtonElement>('[aria-label="高亮"]')!.click()
+  await nextTick()
+  expect(reopened.root.querySelector('mark')).toBeNull()
+})
+
+it('把文件拖到正文开头，保存后图片仍属于正文', async () => {
+  const file = new File(['image'], '插图.png', { type: 'image/png' })
+  vi.mocked(writeAttachment).mockImplementation(async (_root, _month, name) => `附件/2026-10/${name}`)
+  vi.mocked(saveNote).mockResolvedValue('为人处世/旧标题.md')
+  const view = await mount('原始正文')
+  const drop = new MouseEvent('drop', { bubbles: true, cancelable: true })
+  Object.defineProperty(drop, 'dataTransfer', { value: { files: [file], types: ['Files'], getData: () => '' } })
+  vi.spyOn(editor!.view, 'posAtCoords').mockReturnValue({ pos: 1, inside: 0 })
+  editor!.view.dom.dispatchEvent(drop)
+  await nextTick()
+  expect(view.root.querySelector('.body-pic')).not.toBeNull()
+  expect(writeAttachment).not.toHaveBeenCalled()
+  view.save.click()
+  await view.flush()
+  const markdown = vi.mocked(saveNote).mock.calls[0][4].replace(/^---[\s\S]*?\n---\n/, '')
+  const note = parseNoteBody(markdown)
+  expect(note.images).toEqual([])
+  expect(note.attachments).toEqual([])
+  expect(note.body).toMatch(/^!\[插图\]\(.*附件\/.*\.png\)\n\n原始正文$/)
+})
+
+it('在正文里粘贴截图，图片插在光标处，保存后仍属于正文', async () => {
+  const file = new File(['image'], 'image.png', { type: 'image/png' })
+  vi.mocked(writeAttachment).mockImplementation(async (_root, _month, name) => `附件/2026-10/${name}`)
+  vi.mocked(saveNote).mockResolvedValue('为人处世/旧标题.md')
+  const view = await mount('原始正文')
+  view.editor.commands.setTextSelection(1)
+  const paste = new Event('paste', { bubbles: true, cancelable: true })
+  Object.defineProperty(paste, 'clipboardData', { value: { files: [file], getData: () => '' } })
+  editor!.view.dom.dispatchEvent(paste)
+  await nextTick()
+  expect(view.root.querySelector('.body-pic')).not.toBeNull()
+  view.save.click()
+  await view.flush()
+  const markdown = vi.mocked(saveNote).mock.calls[0][4].replace(/^---[\s\S]*?\n---\n/, '')
+  expect(parseNoteBody(markdown).body).toMatch(/^!\[image\]\(.*附件\/.*\.png\)\n\n原始正文$/)
+})
+
+it('新插入的正文图片调整大小后写成 <img width>，保存时图片文件照样写入附件', async () => {
+  const file = new File(['image'], 'image.png', { type: 'image/png' })
+  vi.mocked(writeAttachment).mockImplementation(async (_root, _month, name) => `附件/2026-10/${name}`)
+  vi.mocked(saveNote).mockResolvedValue('为人处世/旧标题.md')
+  const view = await mount('原始正文')
+  view.editor.commands.setTextSelection(1)
+  const paste = new Event('paste', { bubbles: true, cancelable: true })
+  Object.defineProperty(paste, 'clipboardData', { value: { files: [file], getData: () => '' } })
+  editor!.view.dom.dispatchEvent(paste)
+  await nextTick()
+  let pos = -1
+  editor!.state.doc.descendants((node, p) => {
+    if (node.type.name === 'image') pos = p
+  })
+  editor!.commands.command(({ tr }) => {
+    tr.setNodeMarkup(pos, undefined, editedImageAttrs(tr.doc.nodeAt(pos)!.attrs, { width: 180 }))
+    return true
+  })
+  view.save.click()
+  await view.flush()
+  expect(writeAttachment).toHaveBeenCalledOnce()
+  const markdown = vi.mocked(saveNote).mock.calls[0][4]
+  expect(markdown).toMatch(/<img src="[^"]*2026-10[^"]*" alt="image" width="180" \/>/)
+})
+
+it('从工具栏插图，失败时保留可恢复的图片，重试只留下成功写入的图片', async () => {
+  const file = new File(['image'], '插图.png', { type: 'image/png' })
+  vi.mocked(writeAttachment).mockImplementation(async (_root, _month, name) => `附件/2026-10/${name}`)
+  vi.mocked(saveNote).mockRejectedValueOnce(new Error('磁盘不可写')).mockResolvedValue('为人处世/旧标题.md')
+  const view = await mount()
+  const picker = view.root.querySelector<HTMLInputElement>('input[accept="image/*"]')!
+  const choose = vi.spyOn(picker, 'click')
+  view.root.querySelector<HTMLButtonElement>('[aria-label="插入图片"]')!.click()
+  expect(choose).toHaveBeenCalledOnce()
+  Object.defineProperty(picker, 'files', { value: [file] })
+  view.editor.commands.setTextSelection(1)
+  picker.dispatchEvent(new Event('change'))
+  await nextTick()
+  view.save.click()
+  await view.flush()
+  const failedPath = await vi.mocked(writeAttachment).mock.results[0].value
+  expect(removeAttachment).toHaveBeenCalledWith(expect.any(String), failedPath)
+  const [recovery, media] = vi.mocked(saveEditRecovery).mock.calls.at(-1)!
+  expect(recovery.draft.body).toContain('![插图]')
+  expect(media?.inlineImages?.[0].file).toBe(file)
+  app.unmount()
+
+  const reopened = await mount(
+    '原始正文',
+    true,
+    undefined,
+    recovery,
+    undefined,
+    '',
+    '原文精修',
+    '文字',
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    media,
+  )
+  await reopened.flush()
+  expect(reopened.root.querySelector<HTMLImageElement>('.body-pic img')?.src).toContain('blob:')
+  reopened.save.click()
+  await reopened.flush()
+  expect(saveNote).toHaveBeenCalledTimes(2)
+  expect(clearEditRecovery).toHaveBeenCalledWith(expect.any(String), recovery.path)
+  expect(reopened.save.disabled).toBe(true)
+})
 it('建议新领域复用新增入口，确认后更新领域列表和本笔记选择', async () => {
   const view = await mount('正文', false, undefined, undefined, '摄影技巧')
   const row = view.root.querySelector('.domain-suggestion')
@@ -301,6 +595,7 @@ it('持续输入也定期保留检查点，不会一直等待停止输入', asyn
     }
     expect(saveEditRecovery).toHaveBeenCalledWith(
       expect.objectContaining({ draft: expect.objectContaining({ title: '连续修改5' }) }),
+      { attachments: [], frames: [] },
     )
     expect(saveNote).not.toHaveBeenCalled()
   } finally {
@@ -332,6 +627,8 @@ it('恢复上次已保存裁剪后的“恢复原图”操作仍是待保存，�
   expect(vi.mocked(saveNote).mock.calls[0][4]).toContain('新裁剪.png')
 })
 async function cropFirst(root: HTMLElement) {
+  root.querySelector<HTMLButtonElement>('.pic-menu')?.click()
+  await nextTick()
   const button = root.querySelector<HTMLButtonElement>('.pic-tools button[aria-label="调整裁剪"]')
   if (!button) throw new Error('编辑页没有裁剪入口')
   button.click()
@@ -509,7 +806,7 @@ it('编辑页仅裁剪图片也触发待保存，另存附件并同步正文与�
   expect(cropForSave).toHaveBeenCalledWith(pictures.files[0].file, { x: 10, y: 0, w: 390, h: 300 })
   const content = vi.mocked(saveNote).mock.calls[0][4]
   expect(content).toContain('cover: "../附件/2026-10/新裁剪.png"')
-  expect(content).toContain('![原始说明](../附件/2026-10/新裁剪.png)')
+  expect(decodeURIComponent(content)).toContain('<img src="../附件/2026-10/新裁剪.png" alt="原始说明" width="234"')
   expect(content).toContain('正文不变')
   expect(pictures.saved[0].path).toBe('../附件/原图.png')
   expect(removeAttachment).not.toHaveBeenCalled()
@@ -538,7 +835,7 @@ it('前面的图片缺失时，裁剪后面的图片不替换错引用或说明'
   await view.flush()
   const content = vi.mocked(saveNote).mock.calls[0][4]
   expect(content).toContain('![缺失说明](../附件/缺失.png)')
-  expect(content).toContain('![原始说明](../附件/2026-10/新裁剪.png)')
+  expect(decodeURIComponent(content)).toContain('<img src="../附件/2026-10/新裁剪.png" alt="原始说明" width="234"')
 })
 it('裁剪保存期间的新正文继续待保存，后续只改文字不重复写图片', async () => {
   const view = await mount('原始正文', true, picture())
@@ -557,7 +854,9 @@ it('裁剪保存期间的新正文继续待保存，后续只改文字不重复�
   view.save.click()
   await view.flush()
   expect(writeAttachment).toHaveBeenCalledTimes(1)
-  expect(vi.mocked(saveNote).mock.calls[1][4]).toContain('![原始说明](../附件/2026-10/新裁剪.png)')
+  expect(decodeURIComponent(vi.mocked(saveNote).mock.calls[1][4])).toContain(
+    '<img src="../附件/2026-10/新裁剪.png" alt="原始说明" width="234"',
+  )
   expect(vi.mocked(saveNote).mock.calls[1][4]).toContain('保存期间新正文')
   expect(view.save.disabled).toBe(true)
 })
@@ -700,30 +999,102 @@ it('首次保存时暂时暂停表单且只发布提交快照', async () => {
   view.save.click()
   await nextTick()
   expect(view.root.querySelector('main')?.hasAttribute('inert')).toBe(true)
+  await vi.waitFor(() => expect(writeNote).toHaveBeenCalledOnce())
   finish('为人处世/旧标题.md')
   await view.flush()
   expect(view.saved).toHaveBeenCalledWith(expect.objectContaining({ title: '旧标题', text: '原始正文' }))
 })
-it.each(['正文里的 ![图片](../附件/a.png)', '<table><tr><td>内容</td></tr></table>'])(
-  '暂不支持格式进入可编辑源码，保存保留完整格式：%s',
-  async (body) => {
-    const view = await mount(body)
-    expect(view.editor.isEditable).toBe(false)
-    const source = view.root.querySelector<HTMLTextAreaElement>('textarea.body-raw')
-    if (!source) throw new Error('缺少源码编辑框')
-    expect(source.value).toBe(body)
-    source.value = `${body}\n\n新增正文`
-    source.dispatchEvent(new Event('input', { bubbles: true }))
-    await nextTick()
-    expect(view.dirty).toHaveBeenLastCalledWith(true)
-    expect(view.save.disabled).toBe(false)
-    vi.mocked(saveNote).mockResolvedValue('为人处世/旧标题.md')
-    view.save.click()
-    await view.flush()
-    expect(vi.mocked(saveNote).mock.calls[0][4]).toContain(`${body}\n\n新增正文`)
-    expect(view.dirty).toHaveBeenLastCalledWith(false)
-  },
-)
+
+it('其他文件夹缺失时，首次在收藏库根目录保存，图片链接从根目录读取', async () => {
+  const file = new File(['image'], '截图.png', { type: 'image/png' })
+  vi.mocked(noteDestination).mockResolvedValueOnce('')
+  vi.mocked(writeNote).mockResolvedValueOnce('旧标题.md')
+  const view = await mount('正文', false, { files: [{ file, crop: null }], saved: [] })
+  view.save.click()
+  await view.flush()
+  const [, destination, , , md] = vi.mocked(writeNote).mock.calls[0]
+  expect(destination).toBe('')
+  expect(md).toContain('附件/2026-10/新裁剪.png')
+  expect(md).not.toContain('../附件/')
+  expect(view.saved).toHaveBeenCalledWith(expect.objectContaining({ path: '旧标题.md' }))
+})
+it('已有笔记改存根目录时保留 Typora 图片的显示样式，正文中的附件仍可用', async () => {
+  const markup = '<img alt="截图" src="../附件/封面.png" style="zoom:25%;" />'
+  const body =
+    '正文 ![截图](../附件/a.png)。\n\n<img src="../附件/b.png" alt="界面" width="220" />\n\n`![示例](../附件/c.png)`'
+  vi.mocked(noteDestination).mockResolvedValueOnce('')
+  vi.mocked(saveNote).mockResolvedValueOnce('新标题.md')
+  const view = await mount(body, true, {
+    files: [],
+    saved: [{ path: '../附件/封面.png', caption: '截图', markup, zoom: 25 }],
+  })
+  await view.setTitle('新标题')
+  view.save.click()
+  await view.flush()
+  const md = vi
+    .mocked(saveNote)
+    .mock.calls[0][4].replace(/(?:%[\da-f]{2})+/gi, (encoded) => decodeURIComponent(encoded))
+  expect(md).toContain(markup.replace('../附件/', '附件/'))
+  expect(md).toContain(body.replace('../附件/a.png', '附件/a.png').replace('../附件/b.png', '附件/b.png'))
+})
+it.each(['<table><tr><td>内容</td></tr></table>'])('暂不支持格式进入可编辑源码，保存保留完整格式：%s', async (body) => {
+  const view = await mount(body)
+  expect(view.editor.isEditable).toBe(false)
+  const source = view.root.querySelector<HTMLTextAreaElement>('textarea.body-raw')
+  if (!source) throw new Error('缺少源码编辑框')
+  expect(source.value).toBe(body)
+  source.value = `${body}\n\n新增正文`
+  source.dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+  expect(view.dirty).toHaveBeenLastCalledWith(true)
+  expect(view.save.disabled).toBe(false)
+  vi.mocked(saveNote).mockResolvedValue('为人处世/旧标题.md')
+  view.save.click()
+  await view.flush()
+  expect(vi.mocked(saveNote).mock.calls[0][4]).toContain(`${body}\n\n新增正文`)
+  expect(view.dirty).toHaveBeenLastCalledWith(false)
+})
+
+it('正文内的 Markdown 和带宽度的图片正常展示，编辑其他段落后保留图片源', async () => {
+  vi.mocked(readCover).mockResolvedValue(new Blob(['image'], { type: 'image/png' }))
+  vi.mocked(saveNote).mockResolvedValue('为人处世/旧标题.md')
+  const body = '第一段 ![截图](../附件/a.png)。\n\n<img src="../附件/b.png" alt="界面" width="220" />\n\n最后一段'
+  const view = await mount(body)
+  await view.flush()
+  expect(view.root.querySelector('.body textarea')).toBeNull()
+  const images = [...view.root.querySelectorAll<HTMLImageElement>('.tiptap .body-pic img')]
+  expect(images.map((image) => image.alt)).toEqual(['截图', '界面'])
+  expect(images[1].closest<HTMLElement>('.body-pic')!.style.width).toContain('220px')
+  expect(readCover).toHaveBeenCalledWith('', '附件/a.png')
+  expect(readCover).toHaveBeenCalledWith('', '附件/b.png')
+  editor!.commands.insertContentAt(editor!.state.doc.content.size - 1, '已修改')
+  await nextTick()
+  expect(view.save.disabled).toBe(false)
+  view.save.click()
+  await view.flush()
+  const written = vi.mocked(saveNote).mock.calls[0][4]
+  expect(written).toContain('![截图](../附件/a.png)')
+  expect(written).toContain('width="220"')
+  expect(written).toContain('最后一段已修改')
+})
+
+it('保存图片宽度供其他 Markdown 编辑器读取，重开后照原宽度显示', async () => {
+  const file = new File(['image'], '界面截图.png', { type: 'image/png' })
+  vi.mocked(writeNote).mockResolvedValue('为人处世/旧标题.md')
+  const view = await mount('正文', false, { files: [{ file, crop: null }], saved: [] })
+  const image = view.root.querySelector<HTMLImageElement>('.pic img')!
+  Object.defineProperties(image, { naturalWidth: { value: 400 }, naturalHeight: { value: 800 } })
+  image.dispatchEvent(new Event('load'))
+  await nextTick()
+  view.save.click()
+  await view.flush()
+  const written = vi.mocked(writeNote).mock.calls[0][4]
+  expect(written).toContain('width="90"')
+  const saved = parseNoteBody(written.replace(/^---[\s\S]*?\n---\n/, '')).images[0]
+  expect(saved.width).toBe(90)
+  expect(written).not.toContain('contenttomd-default-width')
+  expect(saved.path).toBe('../附件/2026-10/新裁剪.png')
+})
 it.each([true, false])('表格与任务可直接编辑并保存，已有笔记=%s', async (edit) => {
   const body = '| 名称 | 数值 |\n| --- | --- |\n| 测试 | 42 |\n\n- [x] 已完成'
   const view = await mount(body, edit)
@@ -891,12 +1262,24 @@ it('外部修改冲突不清除本地待保存状态，也不更新文件基线'
   view.save.click()
   await view.flush()
   expect(view.dirty).toHaveBeenLastCalledWith(true)
-  expect(view.root.textContent).toContain('先复制')
-  const retry = [...view.root.querySelectorAll('button')].find((button) => button.textContent?.trim() === '重新保存')
-  if (!retry) throw new Error('缺少保存失败入口')
-  retry.click()
+  expect(view.fileConflict).toHaveBeenCalledOnce()
+  expect(view.root.querySelector('[role=alertdialog]')).toBeNull()
+  view.save.click()
   await view.flush()
   expect(vi.mocked(saveNote).mock.calls[1][5]).toBe('打开时完整文件')
+})
+
+it('已发现外部改动时仍可点击保存，需先处理冲突且不写入原文件', async () => {
+  const view = await mount()
+  await view.setTitle('本地修改')
+  view.fileState.blocked = true
+  await nextTick()
+  expect(view.save.disabled).toBe(false)
+  view.save.click()
+  await view.flush()
+  expect(view.fileConflict).toHaveBeenCalledOnce()
+  expect(saveNote).not.toHaveBeenCalled()
+  expect(view.dirty).toHaveBeenLastCalledWith(true)
 })
 
 it('显示宽度调整、保存和恢复默认不重写附件或改变封面', async () => {
@@ -919,7 +1302,7 @@ it('显示宽度调整、保存和恢复默认不重写附件或改变封面', a
   view.save.click()
   await view.flush()
   const content = vi.mocked(saveNote).mock.calls[0][4]
-  expect(content).toContain('![原始说明|330](../附件/原图.png)')
+  expect(decodeURIComponent(content)).toContain('<img src="../附件/原图.png" alt="原始说明" width="330"')
   expect(content).toContain('cover: "../附件/原图.png"')
   expect(writeAttachment).not.toHaveBeenCalled()
   expect(cropForSave).not.toHaveBeenCalled()
@@ -931,7 +1314,9 @@ it('显示宽度调整、保存和恢复默认不重写附件或改变封面', a
   await nextTick()
   view.save.click()
   await view.flush()
-  expect(vi.mocked(saveNote).mock.calls[1][4]).toContain('![原始说明](../附件/原图.png)')
+  expect(decodeURIComponent(vi.mocked(saveNote).mock.calls[1][4])).toContain(
+    '<img src="../附件/原图.png" alt="原始说明" width="240" />',
+  )
   expect(writeAttachment).not.toHaveBeenCalled()
 })
 
@@ -976,7 +1361,9 @@ it('新笔记拖动限制在正文宽度内，取消拖动还原，保存带上�
   vi.mocked(writeNote).mockResolvedValue('为人处世/旧标题.md')
   view.save.click()
   await view.flush()
-  expect(vi.mocked(writeNote).mock.calls[0][4]).toContain('![|400](../附件/2026-10/新裁剪.png)')
+  expect(decodeURIComponent(vi.mocked(writeNote).mock.calls[0][4])).toContain(
+    '<img src="../附件/2026-10/新裁剪.png" alt="" width="400"',
+  )
   expect(cropForSave).toHaveBeenCalledWith(pictures.files[0].file, null)
   expect(writeAttachment).toHaveBeenCalledTimes(1)
 })
@@ -986,9 +1373,9 @@ it('裁剪与尺寸都修改后只显示一个恢复入口，一次恢复两项'
   const view = await mount('正文', true, { ...pictures, files: [{ ...pictures.files[0], width: 160 }] })
   await cropFirst(view.root)
   const buttons = [...view.root.querySelectorAll<HTMLButtonElement>('.pic-tools button')]
-  expect(buttons.map((button) => button.textContent?.trim())).toEqual(['调整裁剪', '恢复'])
-  expect(buttons[1].title).toBe('恢复原图和默认尺寸')
-  buttons[1].click()
+  expect(buttons.map((button) => button.textContent?.trim())).toEqual(['复制', '裁剪', '恢复'])
+  expect(buttons[2].title).toBe('恢复原图和默认尺寸')
+  buttons[2].click()
   await nextTick()
   expect(view.job.images![0].crop).toBeNull()
   expect(view.job.images![0].width).toBeUndefined()
@@ -1033,7 +1420,9 @@ it('导入页调整尺寸后草稿恢复、笔记保存并重新打开均保留�
   vi.mocked(saveNote).mockResolvedValue('为人处世/只改标题.md')
   reopened.save.click()
   await reopened.flush()
-  expect(vi.mocked(saveNote).mock.calls[0][4]).toContain('![|330](../附件/2026-10/新裁剪.png)')
+  expect(decodeURIComponent(vi.mocked(saveNote).mock.calls[0][4])).toContain(
+    '<img src="../附件/2026-10/新裁剪.png" alt="" width="330"',
+  )
   expect(vi.mocked(saveNote).mock.calls[0][4]).toContain('cover: "../附件/2026-10/新裁剪.png"')
   expect(writeAttachment).toHaveBeenCalledTimes(1)
 })
@@ -1091,4 +1480,27 @@ it('保留原视频时使用原文件的扩展名', async () => {
     expect.stringMatching(/-原视频\.webm$/),
     video,
   )
+})
+it('无声视频的提示只在编辑区显示，保留原视频后可保存空正文', async () => {
+  const video = new File(['video'], '无声视频.mp4', { type: 'video/mp4' })
+  const notice = '没识别到视频里的说话内容。'
+  const view = await mount('', false, undefined, undefined, undefined, '', '视觉收藏', '视频', '', undefined, video)
+  const confirm = async (keep: boolean) => {
+    view.save.click()
+    await view.flush()
+    const dialog = document.querySelector('[role=alertdialog]')!
+    if (keep) dialog.querySelector<HTMLInputElement>('input[type=checkbox]')!.click()
+    ;[...dialog.querySelectorAll('button')].find((button) => button.textContent?.trim() === '保存')!.click()
+    await view.flush()
+  }
+  expect(view.root.querySelector('.video-panel')).not.toBeNull()
+  expect(view.root.textContent).toContain(notice)
+  await confirm(false)
+  expect(writeNote).not.toHaveBeenCalled()
+  vi.mocked(writeAttachment).mockResolvedValueOnce('附件/2026-10/原视频.mp4')
+  vi.mocked(writeNote).mockResolvedValueOnce('为人处世/旧标题.md')
+  await confirm(true)
+  const markdown = vi.mocked(writeNote).mock.calls[0][4]
+  expect(markdown).not.toContain(notice)
+  expect(markdown).not.toContain('没识别到视频里的文本内容。')
 })

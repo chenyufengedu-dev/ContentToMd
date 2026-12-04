@@ -14,7 +14,6 @@ import {
   Image as ImageIcon,
   Link2,
   Trash2,
-  ExternalLink,
   ChevronLeft,
   User,
   AudioLines,
@@ -23,15 +22,30 @@ import {
 import { type Config, addDomain, checkDomainName, OTHER_DOMAIN_ID, notesRoot, storeLabel } from '../core/config'
 import type { Job } from '../core/pipeline'
 import { resolveAttachment } from '../core/library'
-import { buildMarkdown, safeFileTitle, today, type NoteDraft, type NoteImage, type NoteMeta } from '../core/note'
-import { cropForSave, type Rect } from '../core/image'
+import {
+  buildMarkdown,
+  INLINE_IMAGE_FILE_PREFIX,
+  rebaseBodyAttachments,
+  safeFileTitle,
+  today,
+  type NoteDraft,
+  type NoteImage,
+  type NoteMeta,
+} from '../core/note'
+import { checkImages, cropForSave, type Rect } from '../core/image'
+import { imageFilePath, readImageHtml, rebaseImageHtml } from '../core/imageMarkup'
 import { saveFailure, type SaveFailure } from '../core/saveFailure'
 import { matchToSource } from '../core/sourceMatch'
 import {
   clearEditRecovery,
+  ensureSubfolder,
+  noteDestination,
+  readCover,
+  readNotePicture,
   readVideoAttachment,
   openLink,
   openNote,
+  revealNoteFile,
   saveEditRecovery,
   removeAttachment,
   saveConfig,
@@ -40,7 +54,8 @@ import {
   writeClipboard,
   writeNote,
 } from '../shell/tauri'
-import type { NoteRecovery } from '../core/noteRecovery'
+import type { NoteRecovery, RecoveryMedia } from '../core/noteRecovery'
+import FileHandler from '@tiptap/extension-file-handler'
 import { editorExtensions, fixCallouts } from '../editor/extensions'
 import { linkedBlockKey } from '../editor/linkedBlock'
 import InfoTip from '../components/InfoTip.vue'
@@ -50,6 +65,8 @@ import OriginalImagePanel from '../components/OriginalImagePanel.vue'
 import EditorToolbar from '../components/EditorToolbar.vue'
 import { Camera, Expand, Pause, Play, Plus, Volume, VolumeMute, X } from '../components/icons'
 import CropDialog from '../components/CropDialog.vue'
+import BodyImageView from '../editor/BodyImageView.vue'
+import ImagePreviewDialog from '../components/ImagePreviewDialog.vue'
 import NoticeDialog from '../components/NoticeDialog.vue'
 import { toast } from '../components/useToast'
 
@@ -58,6 +75,8 @@ export interface EditInfo {
   attachments?: string[]
   /** 打开时的完整文件，保存前用于检查外部修改 */
   originalText: string
+  fileId?: string | null
+  assetsRevision?: string | null
   /** 笔记相对存放文件夹的路径 */
   path: string
   /** 文件名（不含 .md） */
@@ -68,8 +87,6 @@ export interface EditInfo {
   images: NoteImage[]
   /** 读不到的图片数，在图片的位置提示“图片文件不存在” */
   missing: number
-  /** 连的是 Obsidian 仓库时才有“在 Obsidian 中打开” */
-  canOpen: boolean
 }
 
 const props = withDefaults(
@@ -81,8 +98,10 @@ const props = withDefaults(
     edit?: EditInfo
     active?: boolean
     recovery?: NoteRecovery
+    recoveryMedia?: RecoveryMedia
+    fileBlocked?: boolean
   }>(),
-  { active: true, edit: undefined, recovery: undefined, videoFile: undefined },
+  { active: true, edit: undefined, recovery: undefined, recoveryMedia: undefined, videoFile: undefined },
 )
 /** 保存成功页要用的：笔记相对收藏库的路径、没写进去的图片（比如“第 2 张”），以及左边预览框的文字 */
 export interface SavedNote {
@@ -99,10 +118,10 @@ const emit = defineEmits<{
   goSettings: []
   edited: [NoteDraft]
   configChanged: [Config]
-  updated: [string]
+  updated: [string, string]
+  fileConflict: []
   back: []
   remove: []
-  open: []
   dirty: [boolean]
 }>()
 
@@ -120,7 +139,11 @@ const created = props.edit?.meta.created || today()
 /** 内容来自语音转写（只有音频、视频）；文字、文档、图片不是 */
 const fromSpeech = props.job.type === '音频' || props.job.type === '视频'
 const attachmentPicker = ref<HTMLInputElement>()
-const savedAttachments = ref(props.edit?.attachments ?? [])
+const inlineImagePicker = ref<HTMLInputElement>()
+const inlineImages = new Map<string, { file: File; stored?: string }>(
+  props.recoveryMedia?.inlineImages?.map(({ src, file }) => [src, { file }]),
+)
+const savedAttachments = ref([...(props.edit?.attachments ?? [])])
 const pendingAttachments = ref<File[]>([])
 const attachmentToRemove = ref<{ index: number; pending: boolean } | null>(null)
 
@@ -145,7 +168,16 @@ async function openNoteAttachment(path: string) {
     if (!rel.startsWith('附件/')) throw new Error('附件路径不合法')
     await openNote(notesRoot(props.config), rel, false)
   } catch {
-    toast('无法打开附件。')
+    toast('无法打开附件。', { kind: 'error' })
+  }
+}
+
+async function revealMarkdown() {
+  if (!props.edit) return
+  try {
+    await revealNoteFile(notesRoot(props.config), props.edit.path)
+  } catch {
+    toast('无法在资源管理器中显示这篇笔记。', { kind: 'error' })
   }
 }
 
@@ -198,7 +230,8 @@ const missingImagesText = computed(() => {
 
 // ---------------- 图片（F29）----------------
 // 图片放在正文前面，按裁剪框显示；悬停时可以调整裁剪或恢复原图
-const videoPanel = ref(false)
+const videoWithoutText = props.job.type === '视频' && props.job.mode === '视觉收藏' && props.job.transcript === ''
+const videoPanel = ref(videoWithoutText && !!props.videoFile && !props.edit)
 const videoPlayer = ref<HTMLVideoElement>()
 const videoUrl = ref(props.videoFile ? URL.createObjectURL(props.videoFile) : '')
 const videoLoadError = ref(false)
@@ -210,6 +243,13 @@ const capturing = ref(false)
 const zoomFrame = ref('')
 const removedDraftPictures = ref<number[]>([])
 const frameToDelete = ref<{ saved: boolean; index: number; picture?: boolean } | null>(null)
+
+function addVideoFrame(frame: RecoveryMedia['frames'][number]) {
+  pics.push({ file: frame.file, noteImageIndex: -1, width: frame.displayWidth, crop: frame.crop ?? undefined })
+  picUrls.push(URL.createObjectURL(frame.file))
+  naturals.value.push({ w: frame.width, h: frame.height })
+  videoFrames.value.push(frame)
+}
 
 function askPictureDelete(index: number) {
   const picture = pics[index]
@@ -233,6 +273,12 @@ function confirmFrameDelete() {
 }
 const expandedVideo = ref<HTMLDialogElement>()
 const videoExpanded = ref(false)
+function closeExpandedVideo() {
+  videoExpanded.value = false
+}
+function videoToast(text: string, error = false) {
+  toast(text, { kind: error ? 'error' : 'ok' })
+}
 const muted = ref(false)
 const volume = ref(1)
 function expandVideo() {
@@ -276,11 +322,12 @@ function seekFromSlider(event: Event) {
 function togglePlayback() {
   const player = videoPlayer.value
   if (!player) return
-  if (player.paused) void player.play().catch(() => toast('无法播放视频。'))
+  if (player.paused) void player.play().catch(() => videoToast('无法播放视频。', true))
   else player.pause()
 }
 let disposed = false
 const videoLoading = new AbortController()
+let videoRead: Promise<Blob> | undefined
 
 function switchFromVideo(compare: boolean) {
   videoPanel.value = false
@@ -292,17 +339,30 @@ function confirmVideoSave() {
   void save(keepVideo.value)
 }
 
-async function showVideo() {
+async function showVideo(play = false) {
   setComparing(false)
   videoPanel.value = true
   const edit = props.edit
-  if (!edit?.meta.video || videoUrl.value || videoLoadError.value) return
-  try {
-    const path = resolveAttachment(edit.path, edit.meta.video)
-    const blob = await readVideoAttachment(notesRoot(props.config), path, videoLoading.signal)
-    if (!disposed && !videoUrl.value) videoUrl.value = URL.createObjectURL(blob)
-  } catch {
-    videoLoadError.value = true
+  if (edit?.meta.video && !videoUrl.value && !videoLoadError.value) {
+    try {
+      const path = resolveAttachment(edit.path, edit.meta.video)
+      videoRead ??= readVideoAttachment(notesRoot(props.config), path, videoLoading.signal)
+      const blob = await videoRead
+      if (!disposed && !videoUrl.value) videoUrl.value = URL.createObjectURL(blob)
+    } catch {
+      if (!disposed) videoLoadError.value = true
+    } finally {
+      videoRead = undefined
+    }
+  }
+  if (play) {
+    await nextTick()
+    const player = videoPlayer.value
+    if (!disposed && videoPanel.value && player?.paused) {
+      void player.play().catch(() => {
+        if (!disposed && videoPlayer.value === player) videoToast('点播放按钮开始播放。', true)
+      })
+    }
   }
 }
 
@@ -317,33 +377,31 @@ async function captureVideoFrame() {
       await new Promise((resolve) => setTimeout(resolve, 40))
     if (disposed || videoPlayer.value !== video) return
     if (video.seeking || video.readyState < 2 || !video.videoWidth) {
-      toast('视频还没定位完成，请重试。')
+      videoToast('视频还没定位完成，请重试。', true)
       return
     }
     const canvas = document.createElement('canvas')
     canvas.width = video.videoWidth
     canvas.height = video.videoHeight
     const context = canvas.getContext('2d')
-    if (!context) return
+    if (!context) throw new Error('未找到画布')
     const seconds = Math.floor(video.currentTime)
     const caption = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`
     context.drawImage(video, 0, 0)
     const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
-    if (blob && !disposed && videoPlayer.value === video) {
+    if (!blob) throw new Error('未生成画面')
+    if (!disposed && videoPlayer.value === video) {
       const file = new File([blob], '画面.png', { type: 'image/png' })
-      pics.push({ file, noteImageIndex: -1 })
-      picUrls.push(URL.createObjectURL(file))
-      naturals.value.push({ w: canvas.width, h: canvas.height })
-      videoFrames.value.push({
+      addVideoFrame({
         file,
         caption,
         width: canvas.width,
         height: canvas.height,
       })
-      toast(`已截取 ${caption}。`)
+      videoToast('截取成功。')
     }
   } catch {
-    toast('无法截取当前画面，请重试。')
+    if (!disposed) videoToast('无法截取当前画面，请重试。', true)
   } finally {
     capturing.value = false
   }
@@ -381,10 +439,16 @@ const savedFrameUrls = reactive(
   ),
 )
 const savedFrames = ref(savedImages)
+const frameCount = computed(() => savedFrames.value.length - removedFrames.value.length + videoFrames.value.length)
 const naturals = ref(pics.map(() => ({ w: 0, h: 0 })))
 function onPicLoad(i: number, e: Event) {
   const el = e.target as HTMLImageElement
   naturals.value[i] = { w: el.naturalWidth, h: el.naturalHeight }
+}
+const DEFAULT_PIC_WIDTH = 280
+const DEFAULT_PIC_HEIGHT = 180
+function defaultPicWidth({ w, h }: { w: number; h: number }): number | undefined {
+  return w > 0 && h > 0 ? Math.max(1, Math.round(Math.min(DEFAULT_PIC_WIDTH, (DEFAULT_PIC_HEIGHT * w) / h))) : undefined
 }
 /** 用定位把图片裁成框里的那一块：容器按框的比例，图片按“整张 / 框”放大并移位 */
 function cropView(i: number) {
@@ -394,9 +458,10 @@ function cropView(i: number) {
   return {
     box: { aspectRatio: `${c.w} / ${c.h}` },
     fig: {
-      width: pics[i].width
-        ? `min(100%, ${Math.max(MIN_PIC_WIDTH, pics[i].width)}px)`
-        : `min(100%, var(--pic-max-w), calc(var(--pic-max-h) * ${c.w / c.h}))`,
+      width:
+        'min(100%, ' +
+        (pics[i].zoom ? ((pics[i].width ?? c.w) * pics[i].zoom) / 100 : (pics[i].width ?? defaultPicWidth(c))) +
+        'px)',
     },
     img: {
       width: `${(n.w / c.w) * 100}%`,
@@ -409,12 +474,22 @@ function cropView(i: number) {
 // 拖动只改变排版宽度；pointer capture 保证移出图片后仍可结束，不注册全局监听。
 const MIN_PIC_WIDTH = 96
 let resize:
-  | { index: number; pointerId: number; x: number; y: number; ratio: number; width: number; original?: number }
+  | {
+      index: number
+      pointerId: number
+      x: number
+      y: number
+      ratio: number
+      width: number
+      original?: number
+      zoom?: number
+    }
   | undefined
 function setPicWidth(i: number, element: HTMLElement, width: number) {
   const max = element.parentElement?.clientWidth ?? 0
   if (!max) return
   pics[i].width = Math.round(Math.min(max, Math.max(Math.min(MIN_PIC_WIDTH, max), width)))
+  pics[i].zoom = undefined
   rememberEdits()
   void nextTick(updateLink)
 }
@@ -432,6 +507,7 @@ function startResize(i: number, event: PointerEvent) {
     ratio: (pics[i].crop?.w ?? naturals.value[i].w) / (pics[i].crop?.h ?? naturals.value[i].h) || 1,
     width: figure.getBoundingClientRect().width,
     original: pics[i].width,
+    zoom: pics[i].zoom,
   }
   button.setPointerCapture(event.pointerId)
 }
@@ -444,11 +520,12 @@ function moveResize(event: PointerEvent) {
 }
 function endResize(event: PointerEvent) {
   if (!resize || resize.pointerId !== event.pointerId) return
-  if (event.type === 'pointercancel') resetPicWidth(resize.index, resize.original)
+  if (event.type === 'pointercancel') resetPicWidth(resize.index, resize.original, resize.zoom)
   resize = undefined
 }
-function resetPicWidth(i: number, width?: number) {
+function resetPicWidth(i: number, width?: number, zoom?: number) {
   pics[i].width = width
+  pics[i].zoom = zoom
   rememberEdits()
   void nextTick(updateLink)
 }
@@ -463,7 +540,7 @@ function resizeKey(i: number, event: KeyboardEvent) {
   if (event.key === 'Escape' && resize) {
     event.preventDefault()
     event.stopPropagation()
-    resetPicWidth(resize.index, resize.original)
+    resetPicWidth(resize.index, resize.original, resize.zoom)
     resize = undefined
     return
   }
@@ -486,24 +563,165 @@ const cropNote = computed(() => {
 })
 const cropping = ref<number | null>(null)
 const pictureMenu = ref<number | null>(null)
+const copyingPicture = ref(false)
+function openPictureMenu(index: number, event: MouseEvent) {
+  if (!(event.currentTarget instanceof HTMLElement)) return
+  const figure = event.currentTarget
+  const trigger = figure.querySelector<HTMLButtonElement>('.pic-menu')
+  if (trigger && getComputedStyle(trigger).display !== 'none') trigger.focus({ preventScroll: true })
+  else figure.querySelector<HTMLButtonElement>('.pic-tools button')?.focus({ preventScroll: true })
+  pictureMenu.value = index
+}
+
+function leavePictureMenu(event: FocusEvent) {
+  if (!(event.currentTarget instanceof HTMLElement)) return
+  if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
+    pictureMenu.value = null
+  }
+}
+
+function closePictureMenu(event: Event) {
+  if (event.currentTarget instanceof HTMLElement) {
+    event.currentTarget.closest('.pic')?.querySelector<HTMLButtonElement>('.pic-menu')?.focus({ preventScroll: true })
+  }
+  pictureMenu.value = null
+}
+
+async function copyPicture(index: number) {
+  const { file, crop } = pics[index]
+  await copyImage(file, crop ?? null)
+}
+/** 顶部图片和正文图片共用的复制：按当前裁剪范围转成 PNG 放进剪贴板 */
+async function copyImage(source: Blob, crop: Rect | null) {
+  if (copyingPicture.value) return
+  copyingPicture.value = true
+  try {
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': cropForSave(source, crop, 'image/png') })])
+    if (!disposed) toast('图片已复制。')
+  } catch {
+    if (!disposed) toast('无法复制图片，请重试。', { kind: 'error' })
+  } finally {
+    copyingPicture.value = false
+  }
+}
+// 正文图片的裁剪：沿用同一个裁剪框；裁好的图当作新插入的正文图片，保存时写进附件
+const bodyCrop = ref<{ url: string; blob: Blob; resolve: (src: string | null) => void } | null>(null)
+function cropBodyImage(blob: Blob) {
+  return new Promise<string | null>((resolve) => {
+    bodyCrop.value = { url: URL.createObjectURL(blob), blob, resolve }
+  })
+}
+async function finishBodyCrop(rect: Rect | null) {
+  const current = bodyCrop.value
+  if (!current) return
+  bodyCrop.value = null
+  URL.revokeObjectURL(current.url)
+  if (!rect) return current.resolve(null)
+  try {
+    const type = current.blob.type || 'image/png'
+    const cropped = await cropForSave(current.blob, rect)
+    const ext = type === 'image/jpeg' ? '.jpg' : `.${type.split('/')[1] ?? 'png'}`
+    const src = `附件/${INLINE_IMAGE_FILE_PREFIX}${crypto.randomUUID()}${ext}`
+    inlineImages.set(src, { file: new File([cropped], `裁剪${ext}`, { type }) })
+    current.resolve(src)
+  } catch {
+    toast('无法裁剪这张图片，请重试。', { kind: 'error' })
+    current.resolve(null)
+  }
+}
+
 function onCropDone(crops: (Rect | null)[]) {
   crops.forEach((c, i) => (pics[i].crop = c))
   cropping.value = null
   rememberEdits()
 }
 
+async function loadInlineImage(src: string, wiki = false) {
+  const local = !wiki && inlineImages.get(src)
+  if (local) return local.file
+  if (!props.edit || /^[a-z][a-z0-9+.-]*:|^[/\\]/i.test(src)) return
+  const root = notesRoot(props.config)
+  const path = wiki ? src : resolveAttachment(props.edit.path, imageFilePath(src))
+  if (!wiki && path.startsWith('附件/')) return readCover(root, path)
+  return readNotePicture(root, props.edit.path, path, wiki)
+}
+
 const editor = useEditor({
-  extensions: editorExtensions(),
+  extensions: [
+    ...editorExtensions(loadInlineImage, {
+      view: BodyImageView,
+      open: (url) => (zoomFrame.value = url),
+      copy: (blob) => void copyImage(blob, null),
+      crop: cropBodyImage,
+    }),
+    // 官方文件处理扩展：拖入和粘贴的图片都插到对应位置。只有已有笔记能补图，新笔记不接管粘贴
+    ...(props.edit
+      ? [
+          FileHandler.configure({
+            consumePasteEvent: true,
+            onDrop: (_editor, files, pos) => insertInlineImages(files, pos),
+            onPaste: (_editor, files) => insertInlineImages(files),
+          }),
+        ]
+      : []),
+  ],
   content: start.body,
   contentType: 'markdown',
+  editorProps: {
+    handleDOMEvents: {
+      dragover: (_view, event) => {
+        if (!props.edit || !event.dataTransfer?.types.includes('Files')) return false
+        event.preventDefault()
+        event.dataTransfer.dropEffect = saving.value ? 'none' : 'copy'
+        return false
+      },
+    },
+  },
   onUpdate: () => {
     bodyTick.value++
     rememberEdits()
   },
 })
 
+function insertInlineImages(files: File[], position = editor.value?.state.selection.to) {
+  const current = editor.value
+  if (!props.edit || saving.value || !current?.isEditable || position === undefined || !files.length) return
+  const { accepted, rejected } = checkImages(0, files)
+  if (rejected.length) toast(`${rejected[0].name}：${rejected[0].reason}`, { kind: 'error' })
+  if (!accepted.length) return
+  const blocks = accepted.map((file) => {
+    const ext = /\.[a-z0-9]+$/i.exec(file.name)?.[0] ?? ''
+    const src = `附件/${INLINE_IMAGE_FILE_PREFIX}${crypto.randomUUID()}${ext}`
+    const alt = file.name.slice(0, file.name.length - ext.length).replace(/[[\]\\\r\n]/g, '')
+    inlineImages.set(src, { file })
+    return { type: 'paragraph', content: [{ type: 'image', attrs: { src, alt, source: `![${alt}](${src})` } }] }
+  })
+  if (!current.chain().insertContentAt(position, blocks).focus().run()) {
+    for (const block of blocks) inlineImages.delete(block.content[0].attrs.src)
+    toast('无法在此处插入图片。', { kind: 'error' })
+  }
+}
+
+function pickInlineImages(event: Event) {
+  if (!(event.currentTarget instanceof HTMLInputElement)) return
+  insertInlineImages(Array.from(event.currentTarget.files ?? []))
+  event.currentTarget.value = ''
+}
+
+function inlineImageLinks(body: string, linkFor: (path: string) => string) {
+  const prefix = props.edit?.path.includes('/') ? '../' : ''
+  return rebaseBodyAttachments(body, (path) => {
+    const stored = inlineImages.get(path)?.stored
+    return stored ? `${prefix}${stored}` : linkFor(path)
+  })
+}
+
 // ---------------- 打开已有笔记：有没有改动 ----------------
 const bodyTick = ref(0)
+const showNoSpeech = computed(() => {
+  void bodyTick.value
+  return videoWithoutText && !props.edit && editor.value?.isEmpty
+})
 const snapshotFields = (includePendingFrames = true, attachments = savedAttachments.value) => [
   form.title,
   form.domainId,
@@ -538,7 +756,7 @@ function needsSource(body: string) {
   let source = false
   const parser = editor.value?.markdown?.instance
   parser?.walkTokens(parser.lexer(body), (token) => {
-    if (['image', 'html'].includes(token.type)) source = true
+    if (token.type === 'html' && !readImageHtml(token.raw)) source = true
   })
   return source
 }
@@ -564,6 +782,11 @@ watch(
       const recovery = props.recovery
       const { title, domainId, tags, keywords, summary } = recovery.draft
       Object.assign(form, { title, domainId, tags: [...tags], keywords: [...keywords], summary })
+      if (recovery.sourceLink !== undefined) sourceLink.value = recovery.sourceLink
+      if (recovery.savedAttachments) savedAttachments.value = [...recovery.savedAttachments]
+      if (recovery.removedFrames) removedFrames.value = [...recovery.removedFrames]
+      pendingAttachments.value = [...(props.recoveryMedia?.attachments ?? [])]
+      for (const frame of props.recoveryMedia?.frames ?? []) addVideoFrame(frame)
       sourceMode.value = needsSource(recovery.draft.body)
       sourceBody.value = recovery.draft.body
       e.setEditable(!sourceMode.value, false)
@@ -590,7 +813,7 @@ const dirty = computed(
 watch(dirty, (v) => emit('dirty', v))
 
 const recoveryError = ref('')
-let recoveryPath = props.edit?.path ?? ''
+let recoveryPath = props.recovery?.path ?? props.edit?.path ?? ''
 let recoveryTimer: number | undefined
 let recoveryDiscarded = false
 let recoveryWrite: Promise<void> | undefined
@@ -600,24 +823,49 @@ function reportRecoveryError(error: unknown) {
 function persistRecovery(): Promise<void> {
   if (!props.edit || recoveryDiscarded || saving.value || baseline.value === null) return Promise.resolve()
   const root = notesRoot(props.config)
+  const pending: { src: string; file: File }[] = []
+  const body = inlineImageLinks(bodyToSave(), (src) => {
+    const image = inlineImages.get(src)
+    if (image && !pending.some((item) => item.src === src)) pending.push({ src, file: image.file })
+    return src
+  })
   const operation = dirty.value
-    ? saveEditRecovery({
-        version: 1,
-        root,
-        path: recoveryPath,
-        savedAt: Date.now(),
-        originalText: savedFileContent,
-        draft: { ...d, ...form, tags: [...form.tags], keywords: [...form.keywords], body: bodyToSave() },
-        images: pics.map((p, index) => ({
-          index: p.noteImageIndex ?? index,
-          source:
-            props.recovery?.images.find((entry) => entry.index === (p.noteImageIndex ?? index))?.source ??
-            props.edit?.images[p.noteImageIndex ?? index]?.path,
-          savedCrop: savedCrops[index] ? { ...savedCrops[index] } : null,
-          crop: p.crop ? { ...p.crop } : null,
-          width: p.width,
-        })),
-      })
+    ? saveEditRecovery(
+        {
+          version: 1,
+          root,
+          path: recoveryPath,
+          savedAt: Date.now(),
+          originalText: savedFileContent,
+          fileId: props.edit.fileId,
+          draft: { ...d, ...form, tags: [...form.tags], keywords: [...form.keywords], body },
+          domainName: domainName.value,
+          sourceLink: sourceLink.value,
+          savedAttachments: [...savedAttachments.value],
+          removedFrames: [...removedFrames.value],
+          images: pics.flatMap((p, index) => {
+            const originalIndex = p.noteImageIndex ?? index
+            if (originalIndex < 0) return []
+            return [
+              {
+                index: originalIndex,
+                source: savedImages[originalIndex]?.original ?? savedImages[originalIndex]?.path,
+                savedCrop: savedCrops[index] ? { ...savedCrops[index] } : null,
+                crop: p.crop ? { ...p.crop } : null,
+                width: p.width,
+              },
+            ]
+          }),
+        },
+        {
+          attachments: [...pendingAttachments.value],
+          ...(pending.length ? { inlineImages: pending } : {}),
+          frames: videoFrames.value.map((frame) => {
+            const pic = pics.find((picture) => picture.file === frame.file)
+            return { ...frame, crop: pic?.crop ? { ...pic.crop } : null, displayWidth: pic?.width }
+          }),
+        },
+      )
     : clearEditRecovery(root, recoveryPath)
   const write = operation.then(() => {
     recoveryError.value = ''
@@ -795,7 +1043,20 @@ function updateLink() {
 
 // ---------------- 保存 ----------------
 const saving = ref(false)
-defineExpose({ discardRecovery, saving })
+defineExpose({
+  discardRecovery,
+  saving,
+  saveCopy: (domainId?: number, onlyIfUnchanged = false) => {
+    if (domainId !== undefined && (!onlyIfUnchanged || form.domainId === start.domainId)) form.domainId = domainId
+    return save(undefined, true)
+  },
+  currentDomainId: () => form.domainId,
+  hasUnfinishedInput: () => sourceEdit.value !== null || cropping.value !== null || capturing.value,
+  scrollPosition: () => paperEl.value?.scrollTop ?? 0,
+  restoreScrollPosition: (top: number) => {
+    if (paperEl.value) paperEl.value.scrollTop = top
+  },
+})
 /** 保存失败：先弹提示框；关掉后按钮上方留一行提醒（设计稿 设计稿/确认页/定稿-保存失败*.webp） */
 const saveError = ref<SaveFailure | null>(null)
 const failDialog = ref(false)
@@ -823,6 +1084,7 @@ async function confirmNewDomain() {
   const r = addDomain(props.config, newDomain.name)
   if (typeof r === 'string') return (newDomain.error = r)
   try {
+    await ensureSubfolder(notesRoot(props.config), r.domain.name)
     await saveConfig(r.config)
   } catch (e) {
     return (newDomain.error = `领域保存失败：${String(e)}`)
@@ -853,7 +1115,13 @@ async function writeImage(title: string, root: string, picture: { file: File; cr
 async function writeImages(
   title: string,
   root: string,
-  pictures: { file: File; crop: Rect | null; width?: number; caption: string; retainOriginal?: boolean }[],
+  pictures: {
+    file: File
+    crop: Rect | null
+    width?: number
+    caption: string
+    retainOriginal?: boolean
+  }[],
 ): Promise<{ images: NoteImage[]; written: string[]; failed: string[] }> {
   const images: NoteImage[] = []
   const written: string[] = []
@@ -885,7 +1153,7 @@ async function writeImages(
 
 let savedTitle = start.title.trim()
 /** 打开已有笔记再保存：改原来的文件；领域或文件名变了，外壳会把它挪到新位置（不覆盖别的笔记） */
-async function saveEdit(e: EditInfo) {
+async function saveEdit(e: EditInfo, copy = false) {
   if (!editor.value) return
   const title = form.title.trim()
   const domain = domainName.value
@@ -909,6 +1177,8 @@ async function saveEdit(e: EditInfo) {
     file: p.file,
     crop: submittedCrops[i],
     width: p.width,
+    zoom: p.zoom,
+    fallbackWidth: defaultPicWidth(submittedCrops[i] ?? naturals.value[i]),
     index: p.noteImageIndex ?? i,
     changed: JSON.stringify(submittedCrops[i]) !== JSON.stringify(savedCrops[i]),
   }))
@@ -917,7 +1187,14 @@ async function saveEdit(e: EditInfo) {
   try {
     for (const p of pictures) {
       if (removedFrames.value.includes(p.index) || !images[p.index]) continue
-      images[p.index] = { ...images[p.index], width: p.width }
+      const original = images[p.index]
+      const sameSize = original.width === p.width && original.zoom === p.zoom
+      images[p.index] = {
+        ...original,
+        width: p.width ?? (p.zoom || (original.markup && sameSize) ? undefined : p.fallbackWidth),
+        zoom: p.zoom,
+        markup: sameSize && !p.changed ? original.markup : undefined,
+      }
       if (!p.changed) continue
       const previous = images[p.index]
       let path = !p.crop ? previous.original : undefined
@@ -926,12 +1203,14 @@ async function saveEdit(e: EditInfo) {
         written.push(rel)
         path = `../${rel}`
       }
-      const original = previous.original ?? (imageCompare.value && p.crop ? previous.path : undefined)
+      const originalPath = previous.original ?? (imageCompare.value && p.crop ? previous.path : undefined)
       images[p.index] = {
         ...previous,
         path,
-        original: p.crop ? original : undefined,
-        crop: original && p.crop ? p.crop : undefined,
+        wiki: undefined,
+        markup: undefined,
+        original: p.crop ? originalPath : undefined,
+        crop: originalPath && p.crop ? p.crop : undefined,
       }
       if (props.job.type === '视频') savedFrameUrls.set(path, picUrls[pictures.indexOf(p)])
       if (meta.cover === previous.path) meta.cover = path
@@ -940,7 +1219,7 @@ async function saveEdit(e: EditInfo) {
       if (meta.cover === images[index]?.path) meta.cover = ''
       images.splice(index, 1)
     }
-    if (!meta.cover) meta.cover = images[0]?.path ?? ''
+    if (!meta.cover && !images[0]?.wiki) meta.cover = images[0]?.path ?? ''
     if (props.job.type === '视频') {
       if (videoFrames.value.length) await appendVideoFrames(root, title, images, written)
       meta.cover = images[0]?.path ?? ''
@@ -951,11 +1230,55 @@ async function saveEdit(e: EditInfo) {
       written.push(rel)
       attachments.push(`../${rel}`)
     }
+    const fromRoot = !e.path.includes('/')
+    const destination = await noteDestination(root, domain, fromRoot && !copy)
+    if (fromRoot || !destination) {
+      // 从根目录另存或迁移时，软件管理的附件路径随笔记的目录层级调整。
+      const prefix = destination ? '../' : ''
+      const link = (relative: string) => {
+        if (inlineImages.has(relative)) return relative
+        const asset = resolveAttachment(e.path, relative)
+        return asset.startsWith('附件/') ? `${prefix}${asset}` : relative
+      }
+      meta.cover = link(meta.cover)
+      if (meta.video) meta.video = link(meta.video)
+      if (meta.transcript) meta.transcript = link(meta.transcript)
+      images.forEach((image) => {
+        if (!image.wiki) {
+          image.path = link(image.path)
+          if (image.markup) image.markup = rebaseImageHtml(image.markup, link)
+        }
+        if (image.original) image.original = link(image.original)
+      })
+      submitted.body = rebaseBodyAttachments(submitted.body, link)
+      attachments.forEach((path, index) => (attachments[index] = link(path)))
+    }
+    const newInlineImages = new Map<string, string>()
+    // 正文里实际还在用的新图（Markdown 图片和调整过大小写成 <img> 的都算）
+    const usedInBody = new Set<string>()
+    rebaseBodyAttachments(submitted.body, (path) => (usedInBody.add(path), path))
+    for (const [src, image] of inlineImages) {
+      if (image.stored || !usedInBody.has(src)) continue
+      const rel = await writeAttachment(root, today().slice(0, 7), src.slice('附件/'.length), image.file)
+      written.push(rel)
+      newInlineImages.set(src, rel)
+    }
+    submitted.body = rebaseBodyAttachments(submitted.body, (src) => {
+      const stored = inlineImages.get(src)?.stored ?? newInlineImages.get(src)
+      return stored ? `${destination ? '../' : ''}${stored}` : src
+    })
     const md = buildMarkdown(submitted, meta, images, attachments)
     // 文件名跟着标题走；标题没改过就不动文件名（笔记可能重名时加过日期，或在 Obsidian 里改过名）
     const stem = title === savedTitle ? e.stem : safeFileTitle(title)
     if (recoveryWrite) await recoveryWrite
-    const rel = await saveNote(root, e.path, domain, stem, md, savedFileContent)
+    const result = copy
+      ? await writeNote(root, destination, `${stem}（副本）`, today(), md)
+      : await saveNote(root, e.path, destination, stem, md, savedFileContent, e.fileId)
+    const rel = typeof result === 'string' ? result : result.path
+    for (const [src, stored] of newInlineImages) {
+      const image = inlineImages.get(src)
+      if (image) image.stored = stored
+    }
     savedFileContent = md
     const previousRecoveryPath = recoveryPath
     recoveryPath = rel
@@ -996,22 +1319,29 @@ async function saveEdit(e: EditInfo) {
     savedAttachments.value = attachments
     pendingAttachments.value = []
     baseline.value = JSON.stringify(submittedFields) + submittedEditorBody
-    originalBody = submittedBody
+    originalBody = submitted.body
     originalEditorBody = submittedEditorBody
     // 点完保存告诉用户结果：改了领域就说移到了哪里，改了文件名就说新名字
     toast(
-      rel.split('/')[0] !== e.path.split('/')[0]
-        ? `已保存，并移至“${domain}”。`
-        : stem !== e.stem
-          ? `已保存，文件名改为“${stem}”。`
-          : '已保存。',
+      typeof result !== 'string'
+        ? result.notice
+        : copy
+          ? '已另存一份。'
+          : rel.split('/')[0] !== e.path.split('/')[0]
+            ? `已保存，并移至“${domain}”。`
+            : stem !== e.stem
+              ? `已保存，文件名改为“${stem}”。`
+              : '已保存。',
     )
-    emit('updated', rel)
+    emit('updated', rel, md)
   } catch (err) {
     // 只清理本次新建的副本，旧附件可能还被其他笔记引用。
     for (const rel of written) await removeAttachment(root, rel).catch(() => {})
     saveError.value = saveFailure(String(err))
-    failDialog.value = true
+    if (!copy && !saveError.value.toSettings && /已被其他程序修改|可能已经被移走或删除/.test(String(err))) {
+      saveError.value = null
+      emit('fileConflict')
+    } else failDialog.value = true
   }
 }
 
@@ -1020,25 +1350,37 @@ async function appendVideoFrames(root: string, title: string, images: NoteImage[
     const picture = pics.find((pic) => pic.file === frame.file)
     const rel = await writeImage(title, root, { file: frame.file, crop: picture?.crop ?? null }, images.length)
     written.push(rel)
-    images.push({ path: `../${rel}`, caption: frame.caption, width: picture?.width })
+    images.push({
+      path: `../${rel}`,
+      caption: frame.caption,
+      width: picture?.width ?? defaultPicWidth(picture?.crop ?? { w: frame.width, h: frame.height }),
+    })
   }
 }
 
-async function save(videoChoice?: boolean) {
+async function save(videoChoice?: boolean, copy = false) {
   if (saving.value || capturing.value || titleMissing.value || !editor.value) return
+  if (props.edit && !dirty.value && !copy) return
+  if (props.fileBlocked && !copy) {
+    emit('fileConflict')
+    return
+  }
   if (!props.edit && props.videoFile && videoChoice === undefined) {
     keepVideo.value = false
     askKeepVideo.value = true
     return
   }
-  if (props.edit && !dirty.value) return
+  if (!props.edit && videoWithoutText && !videoChoice && !pics.length && !bodyToSave().trim()) {
+    toast('请至少保留原视频、截取一张画面，或填写正文。')
+    return
+  }
   saving.value = true
   saveError.value = null
   if (props.edit) {
     window.clearTimeout(recoveryTimer)
     recoveryTimer = undefined
     try {
-      await saveEdit(props.edit)
+      await saveEdit(props.edit, copy)
     } finally {
       saving.value = false
       if (dirty.value) void persistRecovery()
@@ -1066,7 +1408,7 @@ async function save(videoChoice?: boolean) {
           {
             file: p.file,
             crop: p.crop ? { ...p.crop } : null,
-            width: p.width,
+            width: p.width ?? defaultPicWidth(p.crop ?? naturals.value[i]),
             caption: d.image_captions[i] ?? '',
             retainOriginal: !!p.region || imageCompare.value,
           },
@@ -1098,6 +1440,16 @@ async function save(videoChoice?: boolean) {
       written.push(rel)
       video = `../${rel}`
     }
+    const destination = await noteDestination(root, domain)
+    if (!destination) {
+      const atRoot = (relative: string) => relative.replace(/^\.\.\//, '')
+      video = atRoot(video)
+      transcriptPath = atRoot(transcriptPath)
+      for (const img of images) {
+        img.path = atRoot(img.path)
+        if (img.original) img.original = atRoot(img.original)
+      }
+    }
     const md = buildMarkdown(
       submitted,
       {
@@ -1115,7 +1467,7 @@ async function save(videoChoice?: boolean) {
       },
       images,
     )
-    const rel = await writeNote(root, domain, safeFileTitle(title), created, md)
+    const rel = await writeNote(root, destination, safeFileTitle(title), created, md)
     emit('saved', {
       path: rel,
       failedImages: failed,
@@ -1166,7 +1518,14 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <main ref="confirmEl" class="confirm" :class="{ comparing }" :inert="saving && !edit" :aria-busy="saving">
+  <main
+    ref="confirmEl"
+    class="confirm"
+    :class="{ comparing }"
+    :data-highlight-color="config.highlightColor"
+    :inert="saving && !edit"
+    :aria-busy="saving"
+  >
     <article ref="paperEl" class="paper" @scroll="updateLink">
       <div class="paper-inner">
         <button v-if="edit" v-press class="back" @click="emit('back')">
@@ -1224,8 +1583,10 @@ onBeforeUnmount(() => {
             "
             :key="picUrls[i]"
             class="pic"
-            :class="{ 'pic-menu-open': pictureMenu === i }"
+            :class="{ 'pic-menu-open': pictureMenu === i, 'pic-sized': naturals[i].w }"
             :style="cropView(i).fig"
+            @contextmenu.prevent.stop="openPictureMenu(i, $event)"
+            @focusout="leavePictureMenu"
           >
             <button
               type="button"
@@ -1271,17 +1632,18 @@ onBeforeUnmount(() => {
               aria-label="图片操作"
               :aria-expanded="pictureMenu === i"
               @click.stop="pictureMenu = pictureMenu === i ? null : i"
-              @keydown.esc.stop="pictureMenu = null"
+              @keydown.esc.stop="closePictureMenu"
             >
               ⋯
             </button>
             <div
               class="pic-tools"
-              :class="{ 'menu-open': pictureMenu === i }"
-              @click="pictureMenu = null"
-              @keydown.esc.stop="pictureMenu = null"
+              :class="{ 'pic-tools-open': pictureMenu === i }"
+              @click="closePictureMenu"
+              @keydown.esc.stop="closePictureMenu"
             >
-              <button v-press aria-label="调整裁剪" title="调整裁剪" @click="cropping = i">调整裁剪</button>
+              <button v-press title="复制图片" :disabled="copyingPicture" @click="copyPicture(i)">复制</button>
+              <button v-press aria-label="调整裁剪" title="调整裁剪" @click="cropping = i">裁剪</button>
               <button
                 v-if="p.crop || p.width !== undefined"
                 v-press
@@ -1303,11 +1665,26 @@ onBeforeUnmount(() => {
 
         <p v-if="recoveryError" class="body-notice" role="alert">{{ recoveryError }}</p>
         <div class="toolbar-row">
-          <EditorToolbar v-if="editor && !sourceMode" :editor="editor" />
+          <EditorToolbar
+            v-if="editor && !sourceMode"
+            :editor="editor"
+            :can-insert-image="!!edit"
+            @insert-image="inlineImagePicker?.click()"
+          />
+          <input
+            v-if="edit"
+            ref="inlineImagePicker"
+            type="file"
+            accept="image/*"
+            multiple
+            hidden
+            @change="pickInlineImages"
+          />
         </div>
 
-        <p v-if="sourceMode" class="body-notice">正文含内嵌图片或 HTML，已使用 Markdown 源码编辑，可直接修改并保存。</p>
+        <p v-if="sourceMode" class="body-notice">正文含暂不支持的 HTML，可在下方编辑 Markdown 源码。</p>
         <div class="body-wrap" style="view-transition-name: note-body">
+          <p v-if="showNoSpeech" class="body-notice body-notice-video">没识别到视频里的说话内容。</p>
           <textarea
             v-if="sourceMode"
             v-model="sourceBody"
@@ -1357,7 +1734,7 @@ onBeforeUnmount(() => {
           role="tab"
           class="tab"
           :aria-selected="videoPanel"
-          @click="showVideo"
+          @click="showVideo()"
         >
           视频画面
         </button>
@@ -1372,11 +1749,19 @@ onBeforeUnmount(() => {
               ref="expandedVideo"
               class="expanded-video"
               aria-label="视频画面"
-              @close="videoExpanded = false"
+              @close="closeExpandedVideo"
             >
               <header class="expanded-video-header">
                 <strong>视频画面</strong>
-                <button class="link" type="button" aria-label="关闭放大视频" @click="expandedVideo?.close()">×</button>
+                <button
+                  v-press="'icon'"
+                  class="dialog-close"
+                  type="button"
+                  aria-label="关闭放大视频"
+                  @click="expandedVideo?.close()"
+                >
+                  <X :size="16" aria-hidden="true" />
+                </button>
               </header>
             </dialog>
             <Teleport defer to="#expanded-note-video" :disabled="!videoExpanded">
@@ -1464,6 +1849,7 @@ onBeforeUnmount(() => {
                   </button>
                 </div>
                 <div v-if="videoExpanded" class="video-capture">
+                  <span class="frame-count">已截取 {{ frameCount }} 张</span>
                   <button
                     v-press
                     class="btn btn-secondary video-capture-button"
@@ -1485,13 +1871,13 @@ onBeforeUnmount(() => {
                     : '未保留原视频，只可查看已截取的画面。'
               }}
             </p>
+            <p v-if="videoWithoutText && videoFile && !edit" class="video-status">
+              可以截取喜欢的画面，也可以保留原视频。
+            </p>
             <div class="video-heading-row">
               <h3 class="video-heading">
                 已截取画面
-                <span class="frame-count"
-                  ><span class="compact-frame-separator" aria-hidden="true">· </span
-                  >{{ savedFrames.length - removedFrames.length + videoFrames.length }} 张</span
-                >
+                <span class="frame-count">{{ frameCount }} 张</span>
               </h3>
               <button
                 v-if="videoUrl && !videoExpanded"
@@ -1594,6 +1980,7 @@ onBeforeUnmount(() => {
               :domains="config.domains"
               :existing-tags="existingTags"
               :domain-fallback="job.domainFallback"
+              :preserved-labels="edit?.meta.preservedLabels"
               :suggested-domain="suggestedDomain"
               @new-domain="startNewDomain"
             />
@@ -1623,7 +2010,7 @@ onBeforeUnmount(() => {
                   <dt><Clock :size="16" />时长</dt>
                   <dd>{{ duration }}</dd>
                 </div>
-                <div class="fact">
+                <div v-if="!edit?.meta.presentKeys || edit.meta.presentKeys.includes('mode')" class="fact">
                   <dt><FileText :size="16" />整理方式</dt>
                   <dd>{{ job.mode }}</dd>
                 </div>
@@ -1680,7 +2067,21 @@ onBeforeUnmount(() => {
                   </button>
                   <input ref="attachmentPicker" type="file" multiple hidden @change="pickAttachments" />
                 </div>
-                <ul v-if="savedAttachments.length || pendingAttachments.length" class="facts note-attachments">
+                <ul
+                  v-if="edit.meta.video || savedAttachments.length || pendingAttachments.length"
+                  class="facts note-attachments"
+                >
+                  <li v-if="edit.meta.video">
+                    <Video :size="16" aria-hidden="true" />
+                    <button
+                      class="attachment-name attachment-open"
+                      :title="edit.meta.video.split('/').pop()"
+                      @click="showVideo(true)"
+                    >
+                      {{ edit.meta.video.split('/').pop() }}
+                    </button>
+                    <span class="attachment-status">原视频</span>
+                  </li>
                   <li v-for="(path, i) in savedAttachments" :key="path">
                     <FileText :size="16" aria-hidden="true" />
                     <button
@@ -1713,11 +2114,15 @@ onBeforeUnmount(() => {
                     </button>
                   </li>
                 </ul>
+                <p v-else class="attachment-empty">无</p>
               </template>
             </div>
-            <button v-if="edit?.canOpen" v-press class="btn btn-secondary open-obsidian" @click="emit('open')">
-              <ExternalLink :size="14" aria-hidden="true" />在 Obsidian 中打开
-            </button>
+            <div v-if="edit" class="note-file-actions" role="group" aria-label="Markdown 源文件">
+              <h3>Markdown 源文件</h3>
+              <button v-press class="btn btn-secondary reveal-note" :disabled="saving" @click="revealMarkdown">
+                <Folder :size="14" aria-hidden="true" />在资源管理器中显示
+              </button>
+            </div>
           </div>
         </Transition>
         <Transition name="sidebar-tab">
@@ -1753,7 +2158,7 @@ onBeforeUnmount(() => {
       </div>
 
       <footer class="actions">
-        <p v-if="saveError && !failDialog" class="save-fail">
+        <p v-if="!fileBlocked && saveError && !failDialog" class="save-fail">
           <CircleAlert :size="14" aria-hidden="true" />
           <span><b>保存失败：</b>{{ saveError.reason }}</span>
           <template v-if="saveError.toSettings">
@@ -1767,7 +2172,12 @@ onBeforeUnmount(() => {
           <span class="save-domain">/ {{ domainName }}</span>
         </p>
         <div v-if="edit" class="action-row">
-          <button v-press="'tactile'" class="btn btn-secondary btn-delete" :disabled="saving" @click="emit('remove')">
+          <button
+            v-press="'tactile'"
+            class="btn btn-secondary btn-delete"
+            :disabled="saving || fileBlocked"
+            @click="emit('remove')"
+          >
             <Trash2 :size="16" aria-hidden="true" />删除
           </button>
           <button
@@ -1817,9 +2227,7 @@ onBeforeUnmount(() => {
     >
       <p>确定从这篇笔记移除附件吗？</p>
     </NoticeDialog>
-    <NoticeDialog v-if="zoomFrame" title="查看图片" cancel-text="关闭" @cancel="zoomFrame = ''">
-      <img :src="zoomFrame" alt="查看图片" class="image-preview" />
-    </NoticeDialog>
+    <ImagePreviewDialog v-if="zoomFrame" :key="zoomFrame" :src="zoomFrame" @close="zoomFrame = ''" />
     <NoticeDialog
       v-if="askKeepVideo && videoFile"
       title="保存视频笔记"
@@ -1882,6 +2290,13 @@ onBeforeUnmount(() => {
       @done="onCropDone"
       @cancel="cropping = null"
     />
+    <CropDialog
+      v-if="bodyCrop"
+      :images="[{ url: bodyCrop.url, crop: null }]"
+      :start="0"
+      @done="finishBodyCrop($event[0] ?? null)"
+      @cancel="finishBodyCrop(null)"
+    />
 
     <svg v-if="link" class="link-layer" aria-hidden="true">
       <path :d="link" />
@@ -1915,6 +2330,12 @@ onBeforeUnmount(() => {
 
 .body :deep(a) {
   color: var(--accent);
+}
+.body :deep(.inline-note-image img) {
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius-md);
+  vertical-align: middle;
 }
 .body :deep(.tableWrapper) {
   overflow-x: auto;
@@ -1974,6 +2395,11 @@ onBeforeUnmount(() => {
   margin: 0 0 var(--sp-4);
   color: var(--muted);
   font-size: var(--fs-sm);
+}
+.body-notice-video,
+.body-notice[role='status'],
+.body-notice[role='alert'] {
+  color: var(--warn);
 }
 
 /* ---------------- 左：纸面 ---------------- */
@@ -2108,8 +2534,6 @@ onBeforeUnmount(() => {
   background: var(--line);
 }
 .pics {
-  --pic-max-w: 280px;
-  --pic-max-h: 180px;
   margin-top: var(--sp-4);
   display: flex;
   flex-wrap: wrap;
@@ -2118,137 +2542,6 @@ onBeforeUnmount(() => {
 }
 .pic-note {
   width: 100%;
-}
-.pic {
-  container-type: inline-size;
-  position: relative;
-  margin: 0;
-  flex-shrink: 0;
-}
-.pic-menu-open {
-  z-index: 2;
-}
-.pic-crop {
-  display: block;
-  padding: 0;
-  border: 0;
-  cursor: zoom-in;
-  position: relative;
-  width: 100%;
-  height: auto;
-  overflow: hidden;
-  border-radius: var(--radius-md);
-  background: var(--card-muted);
-}
-.pic-crop img {
-  position: absolute;
-  max-width: none;
-  display: block;
-  pointer-events: none;
-  user-select: none;
-}
-/* 悬停或键盘聚焦时显示图片操作。 */
-.pic-tools {
-  position: absolute;
-  top: var(--sp-2);
-  right: var(--sp-5);
-  display: flex;
-  gap: var(--sp-1);
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  max-width: calc(100% - var(--sp-5) + var(--sp-2));
-  opacity: 0;
-  transition: opacity var(--ease);
-}
-.pic:hover .pic-tools,
-.pic:focus-within .pic-tools {
-  opacity: 1;
-}
-.pic-menu {
-  display: none;
-}
-@container (max-width: 200px) {
-  .pic button.pic-menu {
-    position: absolute;
-    top: var(--sp-1);
-    left: var(--sp-1);
-    display: block;
-    height: var(--h-xs);
-    padding-inline: var(--sp-2);
-  }
-  .pic .pic-tools {
-    display: none;
-  }
-  .pic .pic-tools.menu-open {
-    display: grid;
-    top: calc(var(--h-xs) + var(--sp-2));
-    left: var(--sp-1);
-    right: auto;
-    max-width: none;
-    padding: var(--sp-1);
-    background: var(--card);
-    border-radius: var(--radius-md);
-    box-shadow: var(--shadow-card);
-    z-index: 2;
-    opacity: 1;
-  }
-}
-.pic-tools button {
-  height: var(--h-xs);
-  max-width: 100%;
-  padding: 0 var(--sp-2);
-  white-space: nowrap;
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: var(--card);
-  box-shadow: var(--shadow-card);
-  font-size: var(--fs-sm);
-}
-.pic-resize {
-  position: absolute;
-  right: calc(var(--h-xs) / -2);
-  bottom: calc(var(--h-xs) / -2);
-  width: var(--h-xs);
-  height: var(--h-xs);
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-sm);
-  cursor: nwse-resize;
-  touch-action: none;
-  opacity: 0;
-}
-.pic-resize,
-.pic-resize:hover:not(:disabled),
-.pic-resize:active {
-  background: transparent;
-}
-/* 键盘焦点由整张图片的外圈标示，避免手柄出现按钮状方框。 */
-.pic-resize:focus-visible {
-  outline: 0;
-}
-.pic-resize span {
-  width: calc(var(--sp-2) + var(--sp-1) / 2);
-  height: calc(var(--sp-2) + var(--sp-1) / 2);
-  border: calc(var(--sp-1) / 4) solid var(--line-strong);
-  background: var(--card);
-  box-shadow: var(--shadow-card);
-  pointer-events: none;
-}
-.pic-resize:hover span,
-.pic-resize:focus-visible span,
-.pic-resize:active span {
-  border-color: var(--accent);
-}
-.pic:hover .pic-resize,
-.pic:focus-within .pic-resize {
-  opacity: 1;
-}
-.pic:hover .pic-crop,
-.pic:focus-within .pic-crop {
-  outline: calc(var(--sp-1) / 2) solid var(--accent);
-  outline-offset: calc(var(--sp-1) / 2);
 }
 .pic-note {
   margin: 0;
@@ -2419,7 +2712,9 @@ onBeforeUnmount(() => {
 }
 .video-capture {
   display: flex;
+  align-items: center;
   justify-content: flex-end;
+  gap: var(--sp-3);
   padding-top: var(--sp-2);
 }
 .video-unit {
@@ -2519,11 +2814,13 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: var(--sp-2);
 }
-.video-heading-row .frame-count {
-  margin-inline-start: var(--sp-1);
+.frame-count {
   color: var(--muted);
   font-size: var(--fs-sm);
   font-weight: normal;
+}
+.video-heading .frame-count {
+  margin-inline-start: var(--sp-1);
 }
 .video-heading {
   margin: 0;
@@ -2536,8 +2833,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: var(--sp-2);
 }
-.video-controls .video-capture-compact,
-.compact-frame-separator {
+.video-controls .video-capture-compact {
   display: none;
 }
 @container video-sidebar (max-width: 340px) {
@@ -2547,9 +2843,6 @@ onBeforeUnmount(() => {
   .video-controls .video-capture-compact {
     display: inline-grid;
     place-items: center;
-  }
-  .compact-frame-separator {
-    display: inline;
   }
   .video-controls {
     row-gap: var(--sp-1);
@@ -2567,13 +2860,6 @@ onBeforeUnmount(() => {
 .video-heading {
   margin: var(--sp-2) 0 0;
   font-size: inherit;
-}
-.image-preview {
-  display: block;
-  max-width: 100%;
-  max-height: 60vh;
-  margin-inline: auto;
-  object-fit: contain;
 }
 .keep-video-option {
   display: flex;
@@ -2644,8 +2930,7 @@ button.video-thumb {
 .video-frame button.frame-time:hover:not(:disabled) {
   background: var(--primary-hover);
 }
-.video-frame button.frame-remove,
-.pic button.frame-remove {
+.video-frame button.frame-remove {
   position: absolute;
   top: 0;
   right: 0;
@@ -2675,8 +2960,6 @@ button.video-thumb {
     transform: rotate(90deg);
   }
 }
-.pic:hover .frame-remove,
-.pic:focus-within .frame-remove,
 .video-frame:hover .frame-remove,
 .video-frame:focus-within .frame-remove {
   opacity: 1;
@@ -2899,6 +3182,11 @@ button.video-thumb {
 .note-attachments {
   margin-top: var(--sp-2);
   list-style: none;
+}
+.attachment-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--fs-sm);
 }
 .note-attachments li > svg {
   color: var(--faint);
@@ -3217,10 +3505,18 @@ button.video-thumb {
   color: var(--muted);
   font-size: var(--fs-sm);
 }
-.open-obsidian {
-  margin-top: var(--sp-5);
+.note-file-actions {
+  display: grid;
+  gap: var(--sp-2);
+  margin-top: var(--sp-4);
+  padding-top: var(--sp-4);
+  border-top: 1px solid var(--line);
 }
-.open-obsidian svg {
+.note-file-actions h3 {
+  margin: 0;
+  font-size: var(--fs-md);
+}
+.note-file-actions svg {
   margin-right: var(--sp-2);
 }
 .btn-delete {

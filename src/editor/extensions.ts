@@ -1,20 +1,43 @@
 // 确认页正文编辑器的扩展：所见即所得编辑，进出都是 Markdown（与笔记文件格式一致）
 import StarterKit from '@tiptap/starter-kit'
+import Paragraph from '@tiptap/extension-paragraph'
 import { Markdown } from '@tiptap/markdown'
 import { TableKit } from '@tiptap/extension-table'
 import { TaskItem, TaskList } from '@tiptap/extension-list'
 import { LinkedBlock } from './linkedBlock'
 import { Callout } from './callout'
+import { Highlight } from './highlight'
+import { InlineImage, type ImageActions } from './inlineImage'
 
-export const editorExtensions = () => [
+// 官方段落遇到“只有一张图”的段落会把图拆出来当独立块，那是给块级图片用的。
+// 这里的图片是行内节点，拆出来文档结构就不合法（图在最后一段时整篇正文显示空白），所以仍包在段落里
+const ImageParagraph = Paragraph.extend({
+  parseMarkdown(token, helpers) {
+    const tokens = token.tokens ?? []
+    if (tokens.length === 1 && tokens[0].type === 'image')
+      return helpers.createNode('paragraph', undefined, helpers.parseInline(tokens))
+    return this.parent?.(token, helpers) ?? []
+  },
+})
+
+export const editorExtensions = (loadImage?: ImageActions['load'], imageActions?: Omit<ImageActions, 'load'>) => [
   // 保留已有 Markdown 的代码和链接；链接在编辑区只编辑，不直接打开。
-  StarterKit.configure({ underline: false, link: { openOnClick: false } }),
+  StarterKit.configure({
+    underline: false,
+    paragraph: false,
+    link: { openOnClick: false },
+    // 拖图片、拖文字时，落点显示一条主题色的竖线（默认是看不清的细灰线）
+    dropcursor: { color: 'var(--accent)', width: 2, class: 'drop-cursor' },
+  }),
+  ImageParagraph,
   Markdown,
   TableKit.configure({ table: { renderWrapper: true } }),
   TaskList,
   TaskItem.configure({ nested: true }),
   LinkedBlock,
   Callout,
+  Highlight,
+  loadImage ? InlineImage.configure({ load: loadImage, ...imageActions }) : InlineImage,
 ]
 
 /**

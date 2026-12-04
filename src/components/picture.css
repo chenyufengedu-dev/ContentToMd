@@ -1,0 +1,155 @@
+/* 笔记图片的外框、放大、调大小手柄、操作按钮：顶部图片（ConfirmPage）和正文图片（BodyImageView）共用 */
+.pic {
+  position: relative;
+  margin: 0;
+  flex-shrink: 0;
+}
+.pic-menu-open {
+  z-index: 2;
+}
+.pic-sized {
+  container: picture / inline-size;
+}
+.pic-crop {
+  display: block;
+  padding: 0;
+  border: 0;
+  cursor: zoom-in;
+  position: relative;
+  width: 100%;
+  height: auto;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  background: var(--card-muted);
+}
+.pic-crop img {
+  position: absolute;
+  max-width: none;
+  display: block;
+  pointer-events: none;
+  user-select: none;
+}
+.pic-tools {
+  position: absolute;
+  top: calc(var(--h-xs) + var(--sp-2));
+  left: var(--sp-1);
+  display: grid;
+  padding: var(--sp-1);
+  background: var(--card);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-card);
+  z-index: 2;
+}
+.pic-tools:not(.pic-tools-open) {
+  display: none;
+}
+.pic button.pic-menu {
+  position: absolute;
+  top: var(--sp-1);
+  left: var(--sp-1);
+  height: var(--h-xs);
+  padding-inline: var(--sp-2);
+}
+.pic-tools button {
+  height: var(--h-xs);
+  max-width: 100%;
+  padding: 0 var(--sp-2);
+  white-space: nowrap;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font-size: var(--fs-sm);
+}
+@container picture (min-width: 11rem) {
+  .pic button.pic-menu {
+    display: none;
+  }
+  .pic-tools,
+  .pic-tools:not(.pic-tools-open) {
+    top: var(--sp-1);
+    display: flex;
+  }
+}
+.pic-resize {
+  position: absolute;
+  right: calc(var(--h-xs) / -2);
+  bottom: calc(var(--h-xs) / -2);
+  width: var(--h-xs);
+  height: var(--h-xs);
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  cursor: nwse-resize;
+  touch-action: none;
+  opacity: 0;
+}
+.pic-resize,
+.pic-resize:hover:not(:disabled),
+.pic-resize:active {
+  background: transparent;
+}
+/* 键盘焦点由整张图片的外圈标示，避免手柄出现按钮状方框。 */
+.pic-resize:focus-visible {
+  outline: 0;
+}
+.pic-resize span {
+  width: calc(var(--sp-2) + var(--sp-1) / 2);
+  height: calc(var(--sp-2) + var(--sp-1) / 2);
+  border: calc(var(--sp-1) / 4) solid var(--line-strong);
+  background: var(--card);
+  box-shadow: var(--shadow-card);
+  pointer-events: none;
+}
+.pic-resize:hover span,
+.pic-resize:focus-visible span,
+.pic-resize:active span {
+  border-color: var(--accent);
+}
+.pic:hover .pic-resize,
+.pic:focus-within .pic-resize {
+  opacity: 1;
+}
+.pic:hover .pic-crop,
+.pic:focus-within .pic-crop {
+  outline: calc(var(--sp-1) / 2) solid var(--accent);
+  outline-offset: calc(var(--sp-1) / 2);
+}
+
+/* 图片右上角的删除圆钮 */
+.pic button.frame-remove {
+  position: absolute;
+  top: 0;
+  right: 0;
+  transform: translate(35%, -35%);
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: var(--sp-5);
+  height: var(--sp-5);
+  padding: 0;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: var(--err);
+  color: #fff;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--ease);
+}
+.pic button.frame-remove:hover:not(:disabled) {
+  background: var(--err);
+}
+.pic .frame-remove svg {
+  transition: transform var(--ease);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .pic .frame-remove:hover:not(:disabled) svg {
+    transform: rotate(90deg);
+  }
+}
+.pic:hover .frame-remove,
+.pic:focus-within .frame-remove {
+  opacity: 1;
+  pointer-events: auto;
+}

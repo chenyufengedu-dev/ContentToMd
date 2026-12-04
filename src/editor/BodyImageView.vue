@@ -1,0 +1,261 @@
+<script setup lang="ts">
+// 正文里的图片：和顶部图片同一套外观和操作——点开放大、拖右下角调大小、复制、裁剪、恢复、删除。
+// 操作的实际处理（放大窗口、裁剪框、剪贴板）由确认页通过扩展选项提供
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { NodeViewWrapper, nodeViewProps } from '@tiptap/vue-3'
+import { X } from '../components/icons'
+import { vPress } from '../components/pressFeedback'
+import { editedImageAttrs, restoredImageAttrs, type ImageActions } from './inlineImage'
+
+const props = defineProps(nodeViewProps)
+const actions = computed(() => props.extension.options as ImageActions)
+const editable = computed(() => props.editor.isEditable)
+
+const MIN_WIDTH = 96
+const url = ref('')
+const blob = ref<Blob>()
+const natural = ref(0)
+const menu = ref(false)
+const dragWidth = ref<number | null>(null)
+let disposed = false
+
+watch(
+  () => [props.node.attrs.src, props.node.attrs.wiki] as const,
+  async ([src, wiki]) => {
+    const loaded = await actions.value.load(src, wiki).catch(() => undefined)
+    if (disposed || src !== props.node.attrs.src) return
+    if (url.value) URL.revokeObjectURL(url.value)
+    blob.value = loaded
+    url.value = loaded ? URL.createObjectURL(loaded) : ''
+  },
+  { immediate: true },
+)
+onBeforeUnmount(() => {
+  disposed = true
+  if (url.value) URL.revokeObjectURL(url.value)
+})
+
+// 拖动换位置时，跟着鼠标的是一张小缩略图，放在鼠标右下方，不挡住插入位置（Notion、Typora 的做法）。
+// 编辑器默认用整张原尺寸的图当拖动影像，会盖住落点；这里在事件冒泡到最外层时再设一次，覆盖默认值
+const handle = ref<HTMLElement>()
+// 拖动中原图留在原处但变淡（Notion 的做法）：不让下面的文字跳动，又看得出这张正在被拖走
+const dragging = ref(false)
+const endDrag = () => (dragging.value = false)
+const THUMB = 96
+const OFFSET = 14
+function dragPreview(event: DragEvent) {
+  const image = handle.value?.querySelector('img')
+  if (!event.dataTransfer || !image?.naturalWidth || !handle.value?.contains(event.target as Node)) return
+  dragging.value = true
+  const scale = Math.min(1, THUMB / Math.max(image.naturalWidth, image.naturalHeight))
+  const w = Math.round(image.naturalWidth * scale)
+  const h = Math.round(image.naturalHeight * scale)
+  const canvas = document.createElement('canvas')
+  canvas.width = w + OFFSET
+  canvas.height = h + OFFSET
+  const context = canvas.getContext('2d')
+  if (!context) return
+  context.globalAlpha = 0.85
+  context.drawImage(image, OFFSET, OFFSET, w, h)
+  // 拖动影像要在页面里才会被浏览器画出来；放到看不见的位置，拖动开始后就移除
+  canvas.style.cssText = 'position:fixed;top:-10000px;left:0'
+  document.body.append(canvas)
+  event.dataTransfer.setDragImage(canvas, 0, 0)
+  setTimeout(() => canvas.remove())
+}
+onMounted(() => {
+  document.addEventListener('dragstart', dragPreview)
+  document.addEventListener('dragend', endDrag)
+  document.addEventListener('drop', endDrag)
+})
+onBeforeUnmount(() => {
+  document.removeEventListener('dragstart', dragPreview)
+  document.removeEventListener('dragend', endDrag)
+  document.removeEventListener('drop', endDrag)
+})
+
+/** 显示宽度：拖动中 > 写进文件的宽度 > Typora 的缩放比例 > 原图宽度；都不超过正文宽度 */
+const width = computed(() => {
+  const w =
+    dragWidth.value ??
+    props.node.attrs.width ??
+    (props.node.attrs.zoom && natural.value ? (natural.value * props.node.attrs.zoom) / 100 : natural.value)
+  return w ? `min(100%, ${Math.round(w)}px)` : undefined
+})
+
+function maxWidth(el: HTMLElement) {
+  return (el.closest('.ProseMirror') as HTMLElement | null)?.clientWidth ?? Infinity
+}
+function commitWidth(w: number) {
+  props.updateAttributes(editedImageAttrs(props.node.attrs, { width: Math.round(w) }))
+}
+
+let drag: { pointerId: number; x: number; start: number; max: number } | null = null
+function startResize(event: PointerEvent) {
+  const figure = (event.currentTarget as HTMLElement).closest<HTMLElement>('.pic')
+  if (!figure) return
+  ;(event.currentTarget as HTMLElement).setPointerCapture(event.pointerId)
+  drag = {
+    pointerId: event.pointerId,
+    x: event.clientX,
+    start: figure.getBoundingClientRect().width,
+    max: maxWidth(figure),
+  }
+}
+function moveResize(event: PointerEvent) {
+  if (drag?.pointerId !== event.pointerId) return
+  dragWidth.value = Math.min(drag.max, Math.max(MIN_WIDTH, drag.start + event.clientX - drag.x))
+}
+function endResize() {
+  if (!drag) return
+  drag = null
+  if (dragWidth.value !== null) commitWidth(dragWidth.value)
+  dragWidth.value = null
+}
+function resizeKey(event: KeyboardEvent) {
+  const step = event.shiftKey ? 50 : 10
+  const delta = { ArrowRight: step, ArrowUp: step, ArrowLeft: -step, ArrowDown: -step }[event.key]
+  if (!delta) return
+  event.preventDefault()
+  const figure = (event.currentTarget as HTMLElement).closest<HTMLElement>('.pic')!
+  commitWidth(Math.min(maxWidth(figure), Math.max(MIN_WIDTH, figure.getBoundingClientRect().width + delta)))
+}
+
+function open() {
+  if (url.value) actions.value.open?.(url.value)
+}
+function copy() {
+  menu.value = false
+  if (blob.value) actions.value.copy?.(blob.value)
+}
+async function crop() {
+  menu.value = false
+  if (!blob.value || !actions.value.crop) return
+  const src = await actions.value.crop(blob.value)
+  if (src && !disposed) props.updateAttributes(editedImageAttrs(props.node.attrs, { src, wiki: false, zoom: null }))
+}
+function restore() {
+  menu.value = false
+  props.updateAttributes(restoredImageAttrs(props.node.attrs))
+}
+</script>
+
+<template>
+  <NodeViewWrapper
+    as="span"
+    class="pic pic-sized body-pic"
+    :class="{ 'pic-menu-open': menu, 'body-pic-selected': selected && !dragging, 'body-pic-dragging': dragging }"
+    :style="{ width }"
+    contenteditable="false"
+    @contextmenu.prevent.stop="menu = editable"
+    @focusout="(e: FocusEvent) => !(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node) && (menu = false)"
+  >
+    <!-- 单击由编辑器选中整张图（可拖动换位置、剪切、复制、粘贴、按删除键删掉），双击看大图 -->
+    <span
+      ref="handle"
+      class="pic-crop body-pic-handle"
+      data-drag-handle
+      draggable="true"
+      title="双击查看大图；按住拖动可移动位置"
+      @dblclick="open"
+    >
+      <img
+        v-if="url"
+        :src="url"
+        :alt="node.attrs.alt"
+        draggable="false"
+        @load="natural = ($event.target as HTMLImageElement).naturalWidth"
+      />
+      <span v-else class="body-pic-missing">{{ node.attrs.alt || '图片未加载' }}</span>
+    </span>
+    <template v-if="editable && actions.open">
+      <button
+        class="pic-resize"
+        aria-label="调整图片大小"
+        title="拖动调整大小；方向键微调，Shift 加速"
+        @pointerdown.stop.prevent="startResize"
+        @pointermove="moveResize"
+        @pointerup="endResize"
+        @pointercancel="endResize"
+        @lostpointercapture="endResize"
+        @keydown="resizeKey"
+      >
+        <span aria-hidden="true"></span>
+      </button>
+      <button type="button" class="frame-remove" aria-label="删除图片" title="删除图片" @click="deleteNode()">
+        <X :size="12" aria-hidden="true" data-ai-no-spin />
+      </button>
+      <button
+        v-press="'icon'"
+        type="button"
+        class="pic-menu"
+        aria-label="图片操作"
+        :aria-expanded="menu"
+        @click.stop="menu = !menu"
+        @keydown.esc.stop="menu = false"
+      >
+        ⋯
+      </button>
+      <span class="pic-tools" :class="{ 'pic-tools-open': menu }" @keydown.esc.stop="menu = false">
+        <button v-press type="button" title="复制图片" :disabled="!blob" @click="copy">复制</button>
+        <button v-press type="button" title="调整裁剪" :disabled="!blob" @click="crop">裁剪</button>
+        <button v-if="node.attrs.original" v-press type="button" title="恢复原图和原来的大小" @click="restore">
+          恢复
+        </button>
+      </span>
+    </template>
+  </NodeViewWrapper>
+</template>
+
+<style scoped>
+.body-pic {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: top;
+  margin-block: var(--sp-1);
+  line-height: 0;
+}
+/* 顶部图片要按裁剪范围摆放原图，正文图片直接按宽度显示 */
+.body-pic-dragging {
+  opacity: 0.3;
+}
+.body-pic-dragging .pic-tools,
+.body-pic-dragging .pic-menu,
+.body-pic-dragging .frame-remove,
+.body-pic-dragging .pic-resize {
+  display: none;
+}
+.body-pic.body-pic-dragging .pic-crop {
+  outline: none;
+}
+.body-pic-handle {
+  cursor: grab;
+}
+.body-pic-handle:active {
+  cursor: grabbing;
+}
+.body-pic .pic-crop img {
+  position: static;
+  width: 100%;
+  height: auto;
+}
+.body-pic-missing {
+  display: block;
+  padding: var(--sp-3);
+  color: var(--faint);
+  font-size: var(--fs-sm);
+  line-height: 1.6;
+}
+.body-pic-selected .pic-crop {
+  outline: calc(var(--sp-1) / 2) solid var(--accent);
+  outline-offset: calc(var(--sp-1) / 2);
+}
+.body-pic .pic-tools {
+  line-height: normal;
+}
+/* 正文里是阅读区：图片上的操作只在鼠标移上或键盘聚焦时出现，不常驻挡住图 */
+.body-pic:not(:hover, :focus-within, .pic-menu-open) .pic-tools,
+.body-pic:not(:hover, :focus-within) .pic-menu {
+  display: none;
+}
+</style>
