@@ -76,6 +76,9 @@
   --warn: #b25e09;
   --tag: #2b8577; /* 标签的颜色（青绿），领域用强调色 */
   --attention: #f59e0b; /* 提醒用的亮橙色小点（比如价格改了还没保存） */
+  --highlight-yellow: rgb(243 212 92 / 35%);
+  --highlight-green: rgb(123 194 154 / 33%);
+  --highlight-blue: rgb(109 175 224 / 31%);
   --warn-bg: #fff5e8;
   --shadow-pop: 0 8px 28px rgb(16 24 40 / 12%), 0 1px 3px rgb(16 24 40 / 6%); /* 下拉菜单、编辑栏、提示气泡 */
 
@@ -161,6 +164,17 @@
     --warn-bg: #33281a;
   }
 }
+[data-highlight-color='green'] {
+  --highlight-color: var(--highlight-green);
+}
+[data-highlight-color='blue'] {
+  --highlight-color: var(--highlight-blue);
+}
+.tiptap mark {
+  background: var(--highlight-color, var(--highlight-yellow));
+  color: inherit;
+  border-radius: var(--radius-sm);
+}
 body {
   margin: 0;
   background: var(--bg);
@@ -225,6 +239,20 @@ button.link {
 }
 button.link.danger {
   color: var(--err);
+}
+.dialog-close {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: var(--h-sm);
+  height: var(--h-sm);
+  padding: 0;
+  border: 0;
+  background: var(--hover);
+  color: var(--muted);
+}
+.dialog-close:hover:not(:disabled) {
+  background: var(--line);
 }
 /* 图标（lucide）：线条加粗一点、端点和拐角都是圆的，小尺寸下也显得圆润 */
 .lucide {
@@ -334,4 +362,31 @@ button.update-entry {
   transform: translate(50%, -20%);
   pointer-events: none;
   content: '';
+}
+
+/* 提示气泡：ⓘ 说明（InfoTip）和全软件的悬停提示（TooltipHost）共用。
+   用 popover 放到最上层时要清掉浏览器给 popover 的默认外边距、边框和居中定位 */
+.tooltip-bubble {
+  position: fixed;
+  inset: auto;
+  z-index: 100;
+  width: max-content;
+  max-width: 240px;
+  margin: 0;
+  padding: var(--sp-2) var(--sp-3);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--fg-strong);
+  color: var(--on-primary);
+  font-size: var(--fs-xs);
+  font-weight: 400;
+  line-height: 1.6;
+  white-space: normal;
+  overflow: visible;
+  box-shadow: var(--shadow-pop);
+  transform: translateY(-100%);
+  pointer-events: none;
+}
+.tooltip-bubble.below {
+  transform: none;
 }

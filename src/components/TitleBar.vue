@@ -8,11 +8,19 @@ import { useUpdate } from './useUpdate'
 import { vPress } from './pressFeedback'
 import { Minus, Square, X } from './icons'
 import { minimizeWindow, toggleMaximizeWindow, closeWindow } from '../shell/tauri'
+import { toast } from './useToast'
 
 /** onlySettings：第一次使用、还没配置完时只能停在设置页 */
 const props = defineProps<{ page: Page; onlySettings: boolean; hideNavigation?: boolean }>()
 const emit = defineEmits<{ navigate: [Page] }>()
 const updates = useUpdate()
+async function controlWindow(run: () => Promise<void>) {
+  try {
+    await run()
+  } catch {
+    toast('窗口操作失败，请重试。', { kind: 'error' })
+  }
+}
 const PAGES: { id: Page; label: string }[] = [
   { id: 'home', label: '新增' },
   { id: 'library', label: '收藏库' },
@@ -54,9 +62,13 @@ const PAGES: { id: Page; label: string }[] = [
       </button>
     </nav>
     <div class="window-controls">
-      <button v-press class="win" aria-label="最小化" @click="minimizeWindow"><Minus :size="16" /></button>
-      <button v-press class="win" aria-label="最大化" @click="toggleMaximizeWindow"><Square :size="13" /></button>
-      <button v-press class="win close" aria-label="关闭" @click="closeWindow">
+      <button v-press class="win" aria-label="最小化" @click="controlWindow(minimizeWindow)">
+        <Minus :size="16" />
+      </button>
+      <button v-press class="win" aria-label="最大化" @click="controlWindow(toggleMaximizeWindow)">
+        <Square :size="13" />
+      </button>
+      <button v-press class="win close" aria-label="关闭" @click="controlWindow(closeWindow)">
         <X :size="16" data-ai-no-spin />
       </button>
     </div>

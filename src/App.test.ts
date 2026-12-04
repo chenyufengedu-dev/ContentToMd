@@ -19,6 +19,8 @@ vi.mock('./shell/tauri', () => ({
   cleanupAttachmentParts: vi.fn().mockResolvedValue(undefined),
   restoreNote: vi.fn(),
   inspectCollection: vi.fn(async (config: ReturnType<typeof defaultConfig>) => ({ config, hasNotes: false })),
+  onCollectionChanged: vi.fn().mockResolvedValue(() => {}),
+  watchCollection: vi.fn().mockResolvedValue(undefined),
   saveConfig: vi.fn().mockResolvedValue(undefined),
 }))
 vi.mock('./pages/OnboardingPage.vue', () => ({
@@ -54,7 +56,7 @@ vi.mock('./pages/CollectPage.vue', () => ({
   },
 }))
 vi.mock('./pages/SettingsPage.vue', () => ({ default: { template: '<div />' } }))
-vi.mock('./pages/LibraryPage.vue', () => ({ default: { template: '<div />' } }))
+vi.mock('./pages/LibraryPage.vue', () => ({ default: { methods: { load: () => {} }, template: '<div />' } }))
 vi.mock('./pages/NotePage.vue', () => ({
   default: { props: ['path'], template: '<div data-test="note">{{ path }}</div>' },
 }))

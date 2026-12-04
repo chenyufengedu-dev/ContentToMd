@@ -13,6 +13,7 @@ const props = defineProps<{
   existingTags: string[]
   domainFallback?: boolean
   suggestedDomain?: string
+  preservedLabels?: ('tags' | 'keywords')[]
 }>()
 const domainId = defineModel<number>('domainId', { required: true })
 const emit = defineEmits<{ newDomain: [name?: string] }>()
@@ -23,7 +24,7 @@ const known = computed(() => new Set(props.existingTags))
 // 下拉最后一项“新增领域…”不是真的领域：选它时不改领域，交给确认页弹框新建（US4）
 const NEW_DOMAIN = -1
 const domainOptions = computed(() => [
-  ...props.domains.map((d) => ({ value: d.id, label: d.name })),
+  ...props.domains.filter((d) => !d.missing || d.id === domainId.value).map((d) => ({ value: d.id, label: d.name })),
   { value: NEW_DOMAIN, label: '新增领域…' },
 ])
 const domainChoice = computed({
@@ -86,7 +87,8 @@ const TIPS = {
         <span class="label">标签</span>
         <InfoTip :text="TIPS.tags" />
       </div>
-      <div class="chips">
+      <p v-if="preservedLabels?.includes('tags')" class="warn">按原文件保留，可在外部编辑器修改。</p>
+      <div v-else class="chips">
         <span v-for="t in tags" :key="t" class="chip">
           {{ t }}
           <button v-press="'icon'" class="chip-x" :aria-label="`删除标签 ${t}`" @click="removeTag(t)">
@@ -116,7 +118,8 @@ const TIPS = {
         <span class="label">关键词</span>
         <InfoTip :text="TIPS.keywords" />
       </div>
-      <div class="chips">
+      <p v-if="preservedLabels?.includes('keywords')" class="warn">按原文件保留，可在外部编辑器修改。</p>
+      <div v-else class="chips">
         <span v-for="k in keywords" :key="k" class="chip">
           {{ k }}
           <button v-press="'icon'" class="chip-x" :aria-label="`删除关键词 ${k}`" @click="removeKeyword(k)">

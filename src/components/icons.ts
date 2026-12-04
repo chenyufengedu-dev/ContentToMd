@@ -77,6 +77,10 @@ export const Bold = icon(
   'Bold',
   '<path class="soft" d="M5.75 3.5h4a2.5 2.5 0 0 1 0 5h-4z"/><path class="soft" d="M5.75 8.5h4.75a2.5 2.5 0 0 1 0 5H5.75z"/>',
 )
+export const Highlighter = icon(
+  'Highlighter',
+  '<path class="soft" d="m6.25 7.75 5-5a1.5 1.5 0 0 1 2.1 0l1.9 1.9a1.5 1.5 0 0 1 0 2.1l-5 5z"/><path d="m6.25 7.75-2 2v2.5h2.5l2-2M3.5 15h11"/>',
+)
 export const ListOrdered = icon(
   'ListOrdered',
   '<g transform="scale(.75)" style="stroke-width:2"><path d="M11 5h10"/><path d="M11 12h10"/><path d="M11 19h10"/><path d="M4 4h1v5"/><path d="M4 9h2"/><path d="M6.5 20H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02"/></g>',

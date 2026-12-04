@@ -3,7 +3,8 @@
 import { onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { coverPath, type LibraryNote } from '../core/library'
 import { makeThumbs } from '../core/thumbs'
-import { readCover } from '../shell/tauri'
+import { readWikiImage } from '../core/imageMarkup'
+import { readCover, readNotePicture } from '../shell/tauri'
 
 export function useCover(el: Ref<HTMLElement | undefined>, note: () => LibraryNote, root: () => string) {
   const thumbUrl = ref('')
@@ -18,7 +19,9 @@ export function useCover(el: Ref<HTMLElement | undefined>, note: () => LibraryNo
     controller?.abort()
     thumbUrl.value = ''
     blurredUrl.value = ''
-    const rel = coverPath(note())
+    const entry = note()
+    const wiki = readWikiImage(entry.cover ?? '')
+    const rel = wiki?.path ?? coverPath(entry)
     if (!rel) return
     const current = new AbortController()
     controller = current
@@ -29,7 +32,10 @@ export function useCover(el: Ref<HTMLElement | undefined>, note: () => LibraryNo
     }
     current.signal.addEventListener('abort', release, { once: true })
     try {
-      const blob = await readCover(root(), rel)
+      const blob =
+        !wiki && rel.startsWith('附件/')
+          ? await readCover(root(), rel)
+          : await readNotePicture(root(), entry.path, rel, !!wiki)
       if (current.signal.aborted) return
       const { thumb, blurred } = await makeThumbs(blob)
       if (current.signal.aborted) return

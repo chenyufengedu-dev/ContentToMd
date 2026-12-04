@@ -22,6 +22,7 @@ import {
   defaultCollectionFolder,
   ensureSubfolder,
   dirExists,
+  noteDestination,
   inspectCollection,
   saveConfig,
   saveOnboarding,
@@ -264,7 +265,14 @@ async function finish(skip = false) {
     const date = today()
     if (!collection.hasNotes) {
       try {
-        welcomePath = await writeNote(notesRoot(base), domain, WELCOME_TITLE, date, buildWelcomeNote(domain, date))
+        const root = notesRoot(base)
+        welcomePath = await writeNote(
+          root,
+          await noteDestination(root, domain),
+          WELCOME_TITLE,
+          date,
+          buildWelcomeNote(domain, date),
+        )
       } catch (error) {
         welcomeFailure = `配置已保存，但欢迎笔记写入失败：${String(error)}。`
       }

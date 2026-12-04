@@ -94,6 +94,7 @@ const fileType = ref<SourceType | null>(null)
 /** 音视频的本地地址（缩略图取第一帧）和时长 */
 const fileUrl = ref('')
 const duration = ref<number | null>(null)
+let videoHasPicture: Promise<boolean> | undefined
 /** 放入的 MD / TXT / PDF / Word：放入时就解出文字（F07、F15、F16），认不出的不加入 */
 const textFile = shallowRef<{
   name: string
@@ -234,6 +235,17 @@ function acceptFile(f: File, signal: AbortSignal) {
 function probeMedia(f: File, type: SourceType, signal: AbortSignal) {
   const el = document.createElement(type === '视频' ? 'video' : 'audio')
   el.preload = 'metadata'
+  if (type === '视频') {
+    videoHasPicture = new Promise((resolve) => {
+      const finish = (readable: boolean) => {
+        clearTimeout(timer)
+        resolve(readable)
+      }
+      const timer = window.setTimeout(() => finish(false), 3000)
+      el.addEventListener('loadedmetadata', () => finish((el as HTMLVideoElement).videoWidth > 0), { once: true })
+      el.addEventListener('error', () => finish(false), { once: true })
+    })
+  }
   el.onerror = () => {
     if (signal.aborted || file.value !== f) return // 用户已经移除或换了别的文件
     clearContent(true)
@@ -443,6 +455,7 @@ const itemInfo = computed(() =>
 
 // 开始前检查需要的服务（方案第 8 节“没有配置所需服务”）
 const missingService = computed<ServiceKind | null>(() => {
+  if (kind.value === '视频' && mode.value === '视觉收藏') return null
   const need: ServiceKind[] =
     kind.value === '图片' ? ['vision'] : kind.value === '文字' || kind.value === '文档' ? ['text'] : ['asr', 'text']
   return need.find((k) => !isServiceConfigured(props.config.services[k])) ?? null
@@ -562,6 +575,7 @@ async function run(useDefault = false) {
       existingTags: existingTags.value,
       fetch: httpFetch,
       readFile: () => f!.arrayBuffer(),
+      videoHasPicture: job.value.type === '视频' ? videoHasPicture : undefined,
       toAiUrl: toAiDataUrl,
       readPixels,
       cancel: abort.signal,
@@ -608,7 +622,7 @@ const confirmingDrop = ref(false)
 const draftLabel = computed(() => {
   if (!pendingDraft.value) return ''
   const r = fromDraft(pendingDraft.value.data, pendingDraft.value.files)
-  const state = r.atConfirm ? '整理完成，尚未保存' : r.needsFile ? '转写尚未完成' : '处理尚未完成'
+  const state = r.atConfirm ? '整理完成，尚未保存' : r.needsFile ? '需要重新导入原文件' : '处理尚未完成'
   return `${r.job.fileName} · ${state}`
 })
 
@@ -627,7 +641,7 @@ async function resumeDraft() {
       : null
   request.value = j.request ?? ''
   if (needsFile) {
-    errors.value.push(`「${j.fileName}」转写未完成，请重新导入原文件。`)
+    errors.value.push(`请重新导入「${j.fileName}」。`)
     dropDraft()
     return
   }

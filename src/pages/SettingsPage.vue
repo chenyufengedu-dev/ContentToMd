@@ -20,6 +20,7 @@ import {
   storeLabel,
   notesRoot,
   defaultConfig,
+  HIGHLIGHT_COLOR_OPTIONS,
 } from '../core/config'
 import { testService } from '../core/services'
 import CopyErrorButton from '../components/CopyErrorButton.vue'
@@ -684,13 +685,21 @@ function chooseObsidianVault(path: string) {
   }
 }
 async function pickObsidianFolder() {
-  const p = await pickFolder(draft.vaultPath)
+  const p = await selectVaultFolder()
   if (p) chooseObsidianVault(p)
 }
 
 async function chooseVault() {
-  const p = await pickFolder(draft.vaultPath)
+  const p = await selectVaultFolder()
   if (p) draft.vaultPath = p
+}
+
+async function selectVaultFolder() {
+  try {
+    return await pickFolder(draft.vaultPath)
+  } catch {
+    toast('无法打开文件夹选择窗口，请重试。', { kind: 'error' })
+  }
 }
 
 // ---- 服务 ----
@@ -777,8 +786,40 @@ async function addDomain() {
     name: newDomain.value.trim(),
   })
   const name = newDomain.value.trim()
+  const root = savedRoot()
+  domainBusy.value = true
+  try {
+    if (root) await ensureSubfolder(root, name)
+  } catch {
+    draft.domains = draft.domains.filter((item) => item.name !== name)
+    domainError.value = '无法创建领域文件夹。'
+    return
+  } finally {
+    domainBusy.value = false
+  }
   newDomain.value = ''
   if (await persistDomains()) toast(`已新增领域「${name}」。`)
+}
+
+async function recreateDomain(domain: Domain) {
+  if (domainBusy.value || saving.value) return
+  domainBusy.value = true
+  domainError.value = null
+  try {
+    await ensureSubfolder(savedRoot(), domain.name)
+    delete domain.missing
+    if (await persistDomains()) toast('已重建领域文件夹。')
+  } catch {
+    domainError.value = '无法重建领域文件夹。'
+  } finally {
+    domainBusy.value = false
+  }
+}
+
+async function forgetMissingDomain(id: number) {
+  if (domainBusy.value || saving.value) return
+  draft.domains = draft.domains.filter((item) => item.id !== id)
+  if (await persistDomains()) toast('已移除领域。')
 }
 
 function startRename(id: number, name: string) {
@@ -804,12 +845,13 @@ async function finishRename() {
   base.domains = base.domains.map((entry) => (entry.id === d.id ? { ...entry, name } : entry))
   domainBusy.value = true
   try {
-    await renameDomain(base.vaultPath ? notesRoot(base) : null, d.name, name, base)
+    const warnings = await renameDomain(base.vaultPath ? notesRoot(base) : null, d.name, name, base)
     d.name = name
     saved.value = JSON.stringify(base)
     editingId.value = null
     emit('saved', base)
     toast(`领域已改名为「${name}」。`)
+    if (warnings.length) domainError.value = '这些笔记的领域属性需要检查。' + warnings.join('；')
   } catch (e) {
     domainError.value = `领域改名失败：${String(e)}`
   } finally {
@@ -818,7 +860,12 @@ async function finishRename() {
 }
 
 /** 确认一次后文件夹进回收站、领域马上从列表里去掉，几秒内可以撤销 */
-const askRemove = ref<{ domain: Domain; notes: number } | null>(null)
+const askRemove = ref<{
+  domain: Domain
+  root: string
+  contents: Awaited<ReturnType<typeof countDomainNotes>>
+  changed?: boolean
+} | null>(null)
 async function removeDomain(id: number) {
   if (domainBusy.value || saving.value) return
   const d = draft.domains.find((x) => x.id === id)
@@ -826,8 +873,9 @@ async function removeDomain(id: number) {
   domainError.value = null
   domainBusy.value = true
   try {
-    const notes = (JSON.parse(saved.value) as Config).vaultPath ? await countDomainNotes(savedRoot(), d.name) : 0
-    askRemove.value = { domain: d, notes }
+    const root = savedRoot()
+    const contents = root ? await countDomainNotes(root, d.name) : { notes: 0, otherFiles: 0, revision: '' }
+    askRemove.value = { domain: d, root, contents }
   } catch (e) {
     domainError.value = `无法读取领域文件夹“${d.name}”：${String(e)}。`
   } finally {
@@ -844,19 +892,33 @@ async function confirmRemove() {
   const d = a.domain
   const at = draft.domains.findIndex((x) => x.id === d.id)
   if (at < 0) return
-  const root = savedRoot()
-  const hasRoot = !!(JSON.parse(saved.value) as Config).vaultPath
+  const root = a.root
+  if (root !== savedRoot()) {
+    domainError.value = '收藏库已切换，请重新确认删除范围。'
+    return
+  }
   domainBusy.value = true
   try {
     let images: string[] = []
     let deleted = false
+    let recycleIds: string[] | null = null
     try {
-      if (hasRoot) {
-        const result = await deleteDomain(root, d.name)
+      if (root) {
+        const result = await deleteDomain(root, d.name, a.contents.revision)
         images = result.images
         deleted = result.existed
+        recycleIds = result.recycleIds
       }
     } catch (e) {
+      if (String(e).includes('领域里的文件有变化')) {
+        try {
+          askRemove.value = { domain: d, root, contents: await countDomainNotes(root, d.name), changed: true }
+          return
+        } catch (error) {
+          domainError.value = `无法读取领域文件夹“${d.name}”：${String(error)}`
+          return
+        }
+      }
       domainError.value = `领域文件夹删除失败：${String(e)}。`
       return
     }
@@ -864,7 +926,8 @@ async function confirmRemove() {
     if (!(await persistDomains())) {
       if (deleted) {
         try {
-          await restoreDomain(root, d.name, images)
+          if (!recycleIds) throw new Error('无法确认本次删除的文件。')
+          await restoreDomain(root, d.name, images, recycleIds)
           domainError.value += ' 删除未生效，文件夹已恢复。'
         } catch (e) {
           domainError.value += ` 自动恢复失败。请从 Windows 回收站恢复“${d.name}”及相关图片。详情：${String(e)}`
@@ -874,38 +937,41 @@ async function confirmRemove() {
     }
     domainUndoToast = toast(
       deleted
-        ? `已删除领域“${d.name}”，${a.notes ? `文件夹及 ${a.notes} 篇笔记` : '文件夹'}已移入回收站。`
+        ? `已删除领域“${d.name}”，${a.contents.notes ? `文件夹及 ${a.contents.notes} 篇笔记` : '文件夹'}已移入回收站。`
         : `已删除领域“${d.name}”。`,
       {
-        action: {
-          label: '撤销',
-          run: async () => {
-            if (savedRoot() !== root) {
-              toast('收藏库已切换，请切回原收藏库后从回收站恢复。', { kind: 'error' })
-              return
-            }
-            if (domainBusy.value || saving.value) {
-              domainError.value = '设置正在保存，暂时无法撤销。'
-              return
-            }
-            domainBusy.value = true
-            try {
-              if (deleted) await restoreDomain(root, d.name, images)
-              if (!draft.domains.some((x) => x.id === d.id || x.name === d.name))
-                draft.domains.splice(Math.min(at, draft.domains.length), 0, d)
-              const restoredDomains = [...draft.domains]
-              if (await persistDomains()) toast(`已恢复领域「${d.name}」。`)
-              else {
-                draft.domains = restoredDomains
-                domainError.value += ' 文件已恢复。请点击“保存设置”更新领域列表。'
+        action:
+          !deleted || recycleIds
+            ? {
+                label: '撤销',
+                run: async () => {
+                  if (savedRoot() !== root) {
+                    toast('收藏库已切换，请切回原收藏库后从回收站恢复。', { kind: 'error' })
+                    return
+                  }
+                  if (domainBusy.value || saving.value) {
+                    domainError.value = '设置正在保存，暂时无法撤销。'
+                    return
+                  }
+                  domainBusy.value = true
+                  try {
+                    if (recycleIds) await restoreDomain(root, d.name, images, recycleIds)
+                    if (!draft.domains.some((x) => x.id === d.id || x.name === d.name))
+                      draft.domains.splice(Math.min(at, draft.domains.length), 0, d)
+                    const restoredDomains = [...draft.domains]
+                    if (await persistDomains()) toast(`已恢复领域「${d.name}」。`)
+                    else {
+                      draft.domains = restoredDomains
+                      domainError.value += ' 文件已恢复。请点击“保存设置”更新领域列表。'
+                    }
+                  } catch (e) {
+                    toast(`撤销失败：${String(e)}。`, { kind: 'error' })
+                  } finally {
+                    domainBusy.value = false
+                  }
+                },
               }
-            } catch (e) {
-              toast(`撤销失败：${String(e)}。`, { kind: 'error' })
-            } finally {
-              domainBusy.value = false
-            }
-          },
-        },
+            : undefined,
       },
     )
   } finally {
@@ -1255,8 +1321,14 @@ onMounted(() => {
             <button v-press class="link" @click="finishRename">确定</button>
             <button v-press class="link" @click="editingId = null">取消</button>
           </template>
+          <template v-else-if="d.missing">
+            <span>{{ d.name }}（文件夹已不存在）</span>
+            <button v-press class="link" @click="recreateDomain(d)">重建文件夹</button>
+            <button v-press class="link danger" @click="forgetMissingDomain(d.id)">从领域列表移除</button>
+          </template>
           <template v-else>
             <button class="chip-name" title="点击改名" @click="startRename(d.id, d.name)">{{ d.name }}</button>
+            <span v-if="d.folderIssue" :title="d.folderIssue" class="err">{{ d.folderIssue }}</span>
             <button
               v-if="d.id !== OTHER_DOMAIN_ID"
               v-press="'icon'"
@@ -1301,9 +1373,13 @@ onMounted(() => {
       @cancel="askRemove = null"
       @ok="confirmRemove"
     >
-      <template v-if="askRemove.notes > 0">
-        <p>领域文件夹、{{ askRemove.notes }} 篇笔记及仅由它们引用的图片将移入 Windows 回收站。</p>
-        <p>删除后可撤销，也可从回收站恢复。</p>
+      <p v-if="askRemove.changed" class="field-error">领域里的文件有变化，请重新确认。</p>
+      <template v-if="askRemove.contents.revision">
+        <p>
+          整个领域文件夹将移入 Windows 回收站，包含 {{ askRemove.contents.notes }} 篇笔记和
+          {{ askRemove.contents.otherFiles }} 个其他文件。
+        </p>
+        <p>仅由这些笔记引用的附件也会移入回收站。</p>
       </template>
       <template v-else>
         <p>将删除该领域设置；如有同名文件夹，也会移入 Windows 回收站。</p>
@@ -1440,7 +1516,7 @@ onMounted(() => {
     <SettingCard
       id="appearance"
       title="外观"
-      desc="更改界面字体。可选择 Windows 已安装的字体，也可导入字体文件。"
+      desc="更改界面字体和正文高亮底色。可选择本机字体，也可导入字体文件。"
       :open="open === 'appearance'"
       :closing="closing === 'appearance'"
       @activate="activate('appearance')"
@@ -1450,6 +1526,15 @@ onMounted(() => {
           <span>界面字体</span><span class="entry-value">{{ displayedFont }}</span
           ><ChevronRight :size="14" aria-hidden="true" />
         </button>
+        <div class="highlight-setting">
+          <span>高亮底色</span>
+          <SelectBox
+            v-model="draft.highlightColor"
+            :options="HIGHLIGHT_COLOR_OPTIONS"
+            aria-label="高亮底色"
+            size="sm"
+          />
+        </div>
       </div>
       <span v-else>{{
         draft.importedFonts?.find((font) => font.family === fontName)?.name || fontName || '思源黑体（默认）'
@@ -1580,6 +1665,13 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.highlight-setting {
+  display: grid;
+  grid-template-columns: 1fr minmax(0, 8rem);
+  align-items: center;
+  gap: var(--sp-2);
+  padding-inline: var(--sp-2);
+}
 .prompt-editor :deep(.dialog) {
   width: min(760px, 100%);
   max-height: calc(100vh - 2 * var(--sp-6));

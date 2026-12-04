@@ -3,6 +3,19 @@
 import { vPress } from './pressFeedback'
 import { Check, CircleAlert } from './icons'
 import { current, dismiss } from './useToast'
+import { ref, watch } from 'vue'
+
+const host = ref<HTMLElement>()
+watch(
+  current,
+  (item) => {
+    const element = host.value
+    if (!element?.showPopover) return
+    if (element.matches(':popover-open')) element.hidePopover()
+    if (item) element.showPopover()
+  },
+  { flush: 'post' },
+)
 
 function runAction(event: MouseEvent) {
   const id = Number((event.currentTarget as HTMLButtonElement).dataset.toastId)
@@ -14,28 +27,36 @@ function runAction(event: MouseEvent) {
 </script>
 
 <template>
-  <Transition name="toast">
-    <div v-if="current" :key="current.id" class="toast" role="status" aria-live="polite">
-      <component
-        :is="current.kind === 'error' ? CircleAlert : Check"
-        :class="{ error: current.kind === 'error' }"
-        :size="16"
-        aria-hidden="true"
-      />
-      <span>{{ current.text }}</span>
-      <button v-if="current.action" v-press class="action" :data-toast-id="current.id" @click="runAction">
-        {{ current.action.label }}
-      </button>
-    </div>
-  </Transition>
+  <div ref="host" class="toast-host" popover="manual">
+    <Transition name="toast">
+      <div v-if="current" :key="current.id" class="toast" role="status" aria-live="polite">
+        <component
+          :is="current.kind === 'error' ? CircleAlert : Check"
+          :class="{ error: current.kind === 'error' }"
+          :size="16"
+          aria-hidden="true"
+        />
+        <span>{{ current.text }}</span>
+        <button v-if="current.action" v-press class="action" :data-toast-id="current.id" @click="runAction">
+          {{ current.action.label }}
+        </button>
+      </div>
+    </Transition>
+  </div>
 </template>
 
 <style scoped>
-.toast {
+.toast-host {
   position: fixed;
-  top: calc(var(--titlebar-h) + var(--sp-4));
-  left: 50%;
-  z-index: 49;
+  inset: calc(var(--titlebar-h) + var(--sp-4)) auto auto 50%;
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  overflow: visible;
+  transform: translateX(-50%);
+}
+.toast {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
@@ -47,7 +68,6 @@ function runAction(event: MouseEvent) {
   color: var(--fg-strong);
   font-size: var(--fs-md);
   line-height: 1.4;
-  transform: translateX(-50%);
 }
 .toast svg {
   flex: none;

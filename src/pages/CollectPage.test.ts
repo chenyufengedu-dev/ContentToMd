@@ -22,6 +22,7 @@ vi.mock('../shell/tauri', () => ({
   destroyWindow: vi.fn(),
   writeAttachment: vi.fn().mockResolvedValue('附件/2026-11/测试-原文.txt'),
   writeNote: vi.fn().mockResolvedValue('为人处世/测试.md'),
+  noteDestination: vi.fn(async (_root: string, domain: string) => domain),
 }))
 vi.mock('../core/docText', async (original) => ({
   ...(await original<typeof DocText>()),

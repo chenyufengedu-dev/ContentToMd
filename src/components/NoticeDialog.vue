@@ -4,7 +4,7 @@
 import { vPress } from './pressFeedback'
 import { ref, useId } from 'vue'
 import { useModal } from './useModal'
-import { CircleAlert, Info } from './icons'
+import { CircleAlert, Info, X } from './icons'
 
 /** danger：确认的是删除这类不可恢复的操作，确认按钮用红色 */
 /** neutralText：多一个放在最左边的“取消”（比如保存 / 放弃更改 / 取消 三选一），Esc 和点框外算它，不算“放弃” */
@@ -19,6 +19,7 @@ const props = defineProps<{
   neutralText?: string
   /** Esc和遮罩仍走保留内容的neutral回调，不要求显示第三个按钮。 */
   dismissToNeutral?: boolean
+  closeInHeader?: boolean
 }>()
 const emit = defineEmits<{ cancel: []; ok: []; neutral: [] }>()
 const dismiss = () => {
@@ -36,11 +37,24 @@ useModal(dialog, dismiss)
 <template>
   <div class="mask" @click.self="dismiss">
     <section ref="dialog" class="dialog" role="alertdialog" aria-modal="true" :aria-labelledby="titleId" tabindex="-1">
-      <h2 :id="titleId" :class="tone ?? 'info'">
-        <component :is="tone === 'error' ? CircleAlert : Info" :size="20" aria-hidden="true" />{{ title }}
-      </h2>
+      <header>
+        <h2 :id="titleId" :class="tone ?? 'info'">
+          <component :is="tone === 'error' ? CircleAlert : Info" :size="20" aria-hidden="true" />{{ title }}
+        </h2>
+        <button
+          v-if="closeInHeader"
+          v-press="'icon'"
+          class="dialog-close"
+          type="button"
+          :aria-label="cancelText"
+          :disabled="busy"
+          @click="dismiss"
+        >
+          <X :size="16" aria-hidden="true" />
+        </button>
+      </header>
       <div class="body"><slot /></div>
-      <div class="buttons">
+      <div v-if="!closeInHeader || okText || neutralText" class="buttons">
         <button v-if="neutralText" v-press class="neutral" :disabled="busy" @click="emit('neutral')">
           {{ neutralText }}
         </button>
@@ -76,11 +90,18 @@ useModal(dialog, dismiss)
   border-radius: var(--panel-radius);
   box-shadow: var(--shadow-pop);
 }
+.dialog header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-3);
+}
 h2 {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  margin: 0 0 var(--sp-3);
+  margin: 0;
   font-size: var(--fs-lg);
   font-weight: var(--fw-heading);
   color: var(--fg-strong);

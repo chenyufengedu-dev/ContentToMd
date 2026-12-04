@@ -18,26 +18,33 @@ const notes = ref<LibraryNote[]>([])
 const failed = ref<string[]>([])
 const loading = ref(true)
 const loadError = ref('')
+const refreshFailed = ref(false)
 let loadRequest = 0
 
-async function load() {
+async function load(quiet = false) {
   const request = ++loadRequest
   const location = root.value
-  loading.value = true
+  if (!quiet) loading.value = true
   loadError.value = ''
   try {
     const r = await listNotes(location)
     if (request !== loadRequest) return
     notes.value = r.notes
     failed.value = r.failed
+    refreshFailed.value = false
+    const available = new Set(tagList.value.map((tag) => tag.name))
+    tags.value = tags.value.filter((tag) => available.has(tag))
   } catch {
-    if (request === loadRequest) loadError.value = `找不到收藏库：${location}。`
+    if (request === loadRequest) {
+      refreshFailed.value = quiet
+      if (!quiet) loadError.value = `暂时无法读取收藏库：${location}。`
+    }
   } finally {
     if (request === loadRequest) loading.value = false
   }
 }
 onMounted(load)
-watch(root, load)
+watch(root, () => void load())
 
 // ---- 筛选 ----
 const domain = ref<string | null>(null)
@@ -127,7 +134,7 @@ defineExpose({ load })
         </li>
         <li v-for="d in domains" :key="d.name">
           <button v-press class="domain" :aria-pressed="domain === d.name" @click="chooseDomain(d.name)">
-            <span>{{ d.name }}</span
+            <span :title="config.domains.find((item) => item.name === d.name)?.folderIssue">{{ d.name }}</span
             ><span class="count">{{ d.count }}</span>
           </button>
         </li>
@@ -215,6 +222,10 @@ defineExpose({ load })
         <span class="total">共 {{ shown.length }} 条</span>
       </div>
 
+      <p v-if="refreshFailed && !loading" class="hint" role="status">
+        收藏库暂未刷新，当前显示上次的结果。
+        <button v-press class="link-quiet" @click="load(true)">重新检查</button>
+      </p>
       <p v-if="loading" class="hint">正在加载笔记…</p>
       <div v-else-if="loadError" class="empty">
         <CircleAlert :size="40" aria-hidden="true" />
@@ -230,6 +241,7 @@ defineExpose({ load })
         <p v-if="query">没有找到匹配“{{ query }}”的笔记</p>
         <p v-else>当前筛选下没有笔记</p>
         <button v-if="query" v-press class="link-quiet" @click="query = ''">清除搜索</button>
+        <button v-if="domain !== null || tags.length" v-press class="link-quiet" @click="clearFilters">清除筛选</button>
       </div>
       <template v-else>
         <div v-if="view === 'list'" class="list">

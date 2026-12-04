@@ -19,6 +19,7 @@ vi.mock('../shell/tauri', () => ({
   saveConfig: vi.fn().mockResolvedValue(undefined),
   saveOnboarding: vi.fn().mockResolvedValue(undefined),
   writeNote: vi.fn().mockResolvedValue('其他/欢迎使用 ContentToMd.md'),
+  noteDestination: vi.fn(async (_root: string, domain: string) => domain),
   httpFetch: vi.fn(),
   openLink: vi.fn(),
   guardClose: vi.fn().mockResolvedValue(() => {}),

@@ -22,6 +22,8 @@ vi.mock('../core/services', () => ({ testService: vi.fn() }))
 vi.mock('../components/useToast', () => ({ toast: vi.fn() }))
 
 vi.mock('../shell/tauri', () => ({
+  appVersion: vi.fn().mockResolvedValue('1.1.1'),
+  openLink: vi.fn().mockResolvedValue(undefined),
   saveConfig: vi.fn().mockResolvedValue(undefined),
   readUsage: vi.fn().mockResolvedValue([]),
   listObsidianVaults: vi.fn().mockResolvedValue([]),
@@ -32,7 +34,7 @@ vi.mock('../shell/tauri', () => ({
   pickFolder: vi.fn(),
   writeClipboard: vi.fn(),
   countDomainNotes: vi.fn(),
-  renameDomain: vi.fn().mockResolvedValue(undefined),
+  renameDomain: vi.fn().mockResolvedValue([]),
   deleteDomain: vi.fn(),
   restoreDomain: vi.fn(),
   httpFetch: vi.fn(),
@@ -112,9 +114,30 @@ it.each([0, 1, 2])('服务%s重新输入同一密钥不提示待保存，真正�
   expect(view.pending).toHaveBeenLastCalledWith(true)
   expect(saveConfig).not.toHaveBeenCalled()
 })
+it('从领域列表移除缺失目录时显示删除色且只修改设置', async () => {
+  const view = await mount(undefined, (config) => {
+    config.domains[0].missing = true
+  })
+  const remove = [...view.root.querySelectorAll('button')].find((button) => button.textContent === '从领域列表移除')!
+  expect(remove.classList.contains('danger')).toBe(true)
+  remove.click()
+  await vi.waitFor(() => expect(view.saved).toHaveBeenCalled())
+  expect(view.root.textContent).not.toContain('文件夹已不存在')
+  expect(deleteDomain).not.toHaveBeenCalled()
+})
+
 async function deleteFirstDomain(root: HTMLElement, existed = true) {
-  vi.mocked(countDomainNotes).mockResolvedValue(existed ? 1 : 0)
-  vi.mocked(deleteDomain).mockResolvedValue({ notes: existed ? 1 : 0, images: existed ? ['附件/a.png'] : [], existed })
+  vi.mocked(countDomainNotes).mockResolvedValue({
+    notes: existed ? 1 : 0,
+    otherFiles: 0,
+    revision: existed ? 'revision-1' : '',
+  })
+  vi.mocked(deleteDomain).mockResolvedValue({
+    notes: existed ? 1 : 0,
+    images: existed ? ['附件/a.png'] : [],
+    existed,
+    recycleIds: existed ? ['folder-1', 'image-1'] : null,
+  })
   const button = root.querySelector<HTMLButtonElement>('[aria-label="删除领域 为人处世"]')
   if (!button) throw new Error('缺少领域删除入口')
   button.click()
@@ -171,6 +194,20 @@ it('隐私说明使用三句简明说明', async () => {
     '软件没有自己的服务器，不收集任何使用数据。',
     '密钥只保存在本机的 Windows 凭据管理器里。',
   ])
+})
+
+it('选择收藏库时文件选择器失败会提示，取消选择无提示', async () => {
+  const { root } = await mount()
+  app.config.errorHandler = vi.fn()
+  vi.mocked(pickFolder).mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('picker'))
+  const choose = [...root.querySelectorAll('button')].find((button) => button.textContent === '选择文件夹')!
+  choose.click()
+  await nextTick()
+  expect(toast).not.toHaveBeenCalled()
+  choose.click()
+  await nextTick()
+  await nextTick()
+  expect(toast).toHaveBeenCalledWith('无法打开文件夹选择窗口，请重试。', { kind: 'error' })
 })
 
 it('切换到已有收藏库时，重建领域后保存，不沿用旧库领域', async () => {
@@ -231,9 +268,23 @@ it('删除领域后配置保存失败，按已保存的位置恢复文件夹，�
   vi.mocked(saveConfig).mockRejectedValueOnce(new Error('磁盘写入失败'))
   vi.mocked(restoreDomain).mockResolvedValue(undefined)
   await deleteFirstDomain(root)
-  expect(restoreDomain).toHaveBeenCalledWith('隔离收藏库', '为人处世', ['附件/a.png'])
+  expect(restoreDomain).toHaveBeenCalledWith('隔离收藏库', '为人处世', ['附件/a.png'], ['folder-1', 'image-1'])
   expect(root.querySelector('[aria-label="删除领域 为人处世"]')).not.toBeNull()
   expect(root.textContent).toContain('文件夹已恢复')
+})
+it('确认期间领域内容发生变化，显示新的删除范围，等待再次确认', async () => {
+  const { root } = await mount(undefined, (config) => (config.vaultPath = '隔离收藏库'))
+  vi.mocked(countDomainNotes)
+    .mockResolvedValueOnce({ notes: 1, otherFiles: 0, revision: 'first' })
+    .mockResolvedValueOnce({ notes: 2, otherFiles: 1, revision: 'second' })
+  vi.mocked(deleteDomain).mockRejectedValueOnce('领域里的文件有变化，请重新确认。')
+  root.querySelector<HTMLButtonElement>('[aria-label="删除领域 为人处世"]')?.click()
+  await vi.waitFor(() => expect(root.querySelector('.dialog')?.textContent).toContain('1 篇笔记'))
+  root.querySelector<HTMLButtonElement>('.dialog button.danger')?.click()
+  await vi.waitFor(() => expect(root.querySelector('.dialog')?.textContent).toContain('2 篇笔记和 1 个其他文件'))
+  expect(deleteDomain).toHaveBeenCalledExactlyOnceWith('隔离收藏库', '为人处世', 'first')
+  expect(saveConfig).not.toHaveBeenCalled()
+  expect(root.querySelector('[aria-label="删除领域 为人处世"]')).not.toBeNull()
 })
 it('配置和恢复都失败时，明确提示从回收站恢复，不能显示删除成功', async () => {
   const { root } = await mount(undefined, (config) => (config.vaultPath = '隔离收藏库'))
@@ -260,7 +311,7 @@ it('撤销时文件恢复但配置写入失败，领域保留为待保存，能�
   vi.mocked(saveConfig).mockRejectedValueOnce(new Error('撤销配置写入失败'))
   await action.run()
   await nextTick()
-  expect(restoreDomain).toHaveBeenCalledWith('隔离收藏库', '为人处世', ['附件/a.png'])
+  expect(restoreDomain).toHaveBeenCalledWith('隔离收藏库', '为人处世', ['附件/a.png'], ['folder-1', 'image-1'])
   expect(root.textContent).toContain('文件已恢复')
   expect(root.querySelector('[aria-label="删除领域 为人处世"]')).not.toBeNull()
   expect(pending).toHaveBeenLastCalledWith(true)
@@ -502,6 +553,39 @@ it.each([undefined, 'Arial'])('撤销字体修改后恢复已保存的字体 %s'
   await nextTick()
   expect(pending).toHaveBeenLastCalledWith(false)
   expect(root.querySelector('[data-card=appearance] .entry-value')?.textContent).toBe(original ?? '思源黑体（默认）')
+})
+
+it('高亮底色可以撤销，保存后写入外观设置', async () => {
+  const { root, vm } = await mount()
+  root.querySelector<HTMLElement>('[data-card=appearance]')!.click()
+  await nextTick()
+  const trigger = root.querySelector<HTMLButtonElement>('[role=combobox][aria-label=高亮底色]')!
+  Object.defineProperty(Element.prototype, 'scrollIntoView', { value: vi.fn(), configurable: true })
+  async function choose(label: string) {
+    trigger.click()
+    await nextTick()
+    const option = [...document.querySelectorAll<HTMLElement>('[role=option]')].find(
+      (item) => item.textContent?.trim() === label,
+    )!
+    option.click()
+    await nextTick()
+  }
+  try {
+    expect(trigger.textContent?.trim()).toBe('浅黄')
+    await choose('浅蓝')
+    const undo = [...root.querySelectorAll<HTMLButtonElement>('.save-bar button')].find(
+      (button) => button.textContent?.trim() === '撤销',
+    )!
+    undo.click()
+    await nextTick()
+    expect(trigger.textContent?.trim()).toBe('浅黄')
+    expect(saveConfig).not.toHaveBeenCalled()
+    await choose('浅绿')
+    expect(await vm.save()).toBe(true)
+    expect(saveConfig).toHaveBeenCalledWith(expect.objectContaining({ highlightColor: 'green' }))
+  } finally {
+    Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+  }
 })
 
 it('领域改名失败保留旧配置，成功后才更新名称', async () => {

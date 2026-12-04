@@ -11,14 +11,15 @@ export interface ToastAction {
   run: () => void
 }
 
-export const current = ref<{ text: string; id: number; action?: ToastAction; kind: 'ok' | 'error' } | null>(null)
+type ToastOptions = { action?: ToastAction; kind?: 'ok' | 'error' }
+export const current = ref<(ToastOptions & { text: string; id: number; kind: 'ok' | 'error' }) | null>(null)
 let timer: ReturnType<typeof setTimeout> | undefined
 let seq = 0
 
 /** 显示一条提示（句子带句号）；接连来的后一条顶替前一条并重新计时 */
-export function toast(text: string, opts: { action?: ToastAction; kind?: 'ok' | 'error' } = {}) {
+export function toast(text: string, opts: ToastOptions = {}) {
   clearTimeout(timer)
-  current.value = { text, id: ++seq, action: opts.action, kind: opts.kind ?? 'ok' }
+  current.value = { ...opts, text, id: ++seq, kind: opts.kind ?? 'ok' }
   timer = setTimeout(() => (current.value = null), opts.action ? TOAST_ACTION_MS : TOAST_MS)
   return seq
 }

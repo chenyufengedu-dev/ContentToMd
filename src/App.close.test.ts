@@ -11,6 +11,8 @@ vi.mock('./shell/tauri', () => ({
   loadOnboarding: async () => ({ finished: true, celebrated: true }),
   ensurePrompts: async () => DEFAULT_PROMPTS,
   dirExists: async () => true,
+  onCollectionChanged: async () => () => {},
+  watchCollection: async () => {},
   listEditRecoveries: async () => [],
   loadDraft: async () => null,
   guardClose: async (shouldAsk: () => boolean, ask: () => void) => {

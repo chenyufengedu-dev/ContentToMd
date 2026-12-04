@@ -40,7 +40,7 @@ const hide = () => (pos.value = null)
       <Transition name="bubble">
         <span
           v-if="pos"
-          class="bubble"
+          class="tooltip-bubble bubble"
           :class="{ below: pos.below }"
           role="tooltip"
           :style="{ left: `${pos.left}px`, top: `${pos.top}px` }"
@@ -70,26 +70,6 @@ const hide = () => (pos.value = null)
 .tip-btn:hover:not(:disabled) {
   background: none;
   color: var(--muted);
-}
-.bubble {
-  position: fixed;
-  z-index: 100;
-  width: max-content;
-  max-width: 240px;
-  padding: var(--sp-2) var(--sp-3);
-  border-radius: var(--radius-sm);
-  background: var(--fg-strong);
-  color: var(--on-primary);
-  font-size: var(--fs-xs);
-  font-weight: 400;
-  line-height: 1.6;
-  white-space: normal;
-  box-shadow: var(--shadow-pop);
-  transform: translateY(-100%);
-  pointer-events: none;
-}
-.bubble.below {
-  transform: none;
 }
 .bubble-enter-active,
 .bubble-leave-active {

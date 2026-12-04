@@ -15,7 +15,9 @@ import {
   loadOnboarding,
   saveOnboarding,
   inspectCollection,
+  onCollectionChanged,
   saveConfig,
+  watchCollection,
 } from './shell/tauri'
 import type { Prompts } from './core/note'
 import { loadImportedFont } from './core/importedFont'
@@ -34,6 +36,7 @@ import { createUpdateCheck, updateKey } from './components/useUpdate'
 import { openLink as openUpdateLink } from './shell/tauri'
 import UnsavedDialog from './components/UnsavedDialog.vue'
 import ToastHost from './components/ToastHost.vue'
+import TooltipHost from './components/TooltipHost.vue'
 import { toast } from './components/useToast'
 
 const config = ref<Config | null>(null)
@@ -84,12 +87,12 @@ let scanningConfig: Config | null = null
 /** 外部新增目录同步到当前会话。正常保存设置或重启时再走既有配置写入。 */
 async function syncLibraryDomains() {
   const current = config.value
-  if (page.value !== 'library' || !current?.vaultPath || scanningConfig === current) return
+  if (!current?.vaultPath || scanningConfig === current) return
   scanningConfig = current
   try {
     const result = await inspectCollection(current)
     // 扫描期间可能已切换库或在别处改了配置。
-    if (page.value === 'library' && config.value === current && result.config !== current) {
+    if (config.value === current && result.config !== current) {
       config.value = result.config
     }
   } catch {
@@ -172,32 +175,66 @@ async function downloadUpdate() {
   }
 }
 
-onMounted(() => window.addEventListener('focus', syncLibraryDomains))
-onBeforeUnmount(() => window.removeEventListener('focus', syncLibraryDomains))
+function refreshLibraryOnFocus() {
+  void syncLibraryDomains()
+  if (page.value === 'library' && !notePath.value) void library.value?.load(true)
+}
+onMounted(() => window.addEventListener('focus', refreshLibraryOnFocus))
+onBeforeUnmount(() => window.removeEventListener('focus', refreshLibraryOnFocus))
+
+const watchedRoot = computed(() => (config.value?.vaultPath && !vaultMissing.value ? notesRoot(config.value) : ''))
+watch(watchedRoot, (root, _old, cleanup) => {
+  let active = true
+  let stop: (() => void) | undefined
+  cleanup(() => {
+    active = false
+    stop?.()
+  })
+  if (!root) {
+    void watchCollection('').catch(() => {})
+    return
+  }
+  void onCollectionChanged((location) => {
+    if (!active || location !== root) return
+    refreshLibraryOnFocus()
+    void notePage.value?.refreshFile()
+  })
+    .then((release) => {
+      if (!active) return release()
+      stop = release
+      return watchCollection(root)
+    })
+    .catch(() => {
+      // 文件监听不可用时继续使用窗口回到前台的检查。
+    })
+})
 
 function closeNote(changed: boolean) {
   notePath.value = null
   noteDirty.value = false
-  if (changed) void library.value?.load()
+  void library.value?.load(!changed)
 }
 /** 笔记删除了：回到收藏库，提示条上给「撤销」（从回收站还原笔记和图片） */
-function onNoteDeleted(info: { root: string; path: string; images: string[] }) {
+function onNoteDeleted(info: { root: string; path: string; images: string[]; recycleIds: string[] | null }) {
   closeNote(true)
   const n = info.images.length
+  const ids = info.recycleIds
   toast(`已移入回收站：笔记${n ? `及 ${n} 张图片` : ''}。`, {
-    action: {
-      label: '撤销',
-      run: async () => {
-        try {
-          await restoreNote(info.root, info.path, info.images)
-          toast('笔记已恢复。')
-          void library.value?.load()
-        } catch (e) {
-          const msg = String(e)
-          toast(`撤销失败：${msg.endsWith('。') ? msg : `${msg}。`}`, { kind: 'error' })
+    action: ids
+      ? {
+          label: '撤销',
+          run: async () => {
+            try {
+              await restoreNote(info.root, info.path, info.images, ids)
+              toast('笔记已恢复。')
+              void library.value?.load()
+            } catch (e) {
+              const msg = String(e)
+              toast(`撤销失败：${msg.endsWith('。') ? msg : `${msg}。`}`, { kind: 'error' })
+            }
+          },
         }
-      },
-    },
+      : undefined,
   })
 }
 /** 保存成功页的「打开文档」：进收藏库里这条笔记的笔记页 */
@@ -393,6 +430,7 @@ async function markCelebrated() {
       @finished="celebrationPending = false"
     />
     <ToastHost />
+    <TooltipHost />
     <UnsavedDialog
       v-if="askSettings"
       :busy="savingSettings"
