@@ -1,7 +1,7 @@
 // 一条内容的处理流程。音视频：提取声音 → 转写 → 整理；图片：读取图片 → 看图整理（整理完顺便算出自动裁剪框）。
 // 每一步的结果都留在 job 里，重试时从失败的那一步继续，已经付过费的步骤不再重复（方案第 6.2 节）
 
-import { OTHER_DOMAIN_ID, type Config, type ServiceKind } from './config'
+import { isServiceConfigured, OTHER_DOMAIN_ID, type Config, type ServiceKind } from './config'
 import { decodeTo16kMono, splitChunks, toWav, cleanTranscript, effectiveLength, wavSeconds } from './audio'
 import { transcribe, chatJson, type Fetch } from './services'
 import { AppError, isAppError } from './errors'
@@ -45,6 +45,7 @@ export interface JobImage {
   noteImageIndex?: number
   /** 正文显示宽度，不参与裁剪或发给模型。 */
   width?: number
+  zoom?: number
   aiUrl?: string
   autoCrop?: Rect | null
   crop?: Rect | null
@@ -83,6 +84,7 @@ export interface Job {
   /** 长文分块精修时已经精修好的块（按块号），失败重试时只补没做完的；整理完成后清掉 */
   chunkResults?: Record<number, { draft: NoteDraft; domainFallback: boolean } | 'skip'>
   chunkTotal?: number
+  organizePrompt?: string
 }
 
 export function newJob(fileName: string, type: SourceType, mode: Mode): Job {
@@ -107,12 +109,17 @@ export function newImageJob(files: (File | { file: File; region?: Rect | null })
   }
 }
 
+const VIDEO_SPEECH_INTRO = '以下文字根据视频里的说话内容整理。'
+
+const isVisualVideo = (job: Job) => job.type === '视频' && job.mode === '视觉收藏'
+
 export interface RunContext {
   config: Config
   prompts: Prompts
   existingTags: string[]
   fetch: Fetch
   readFile: () => Promise<ArrayBuffer>
+  videoHasPicture?: Promise<boolean>
   /** 图片压缩成发给看图服务的 data URL（可只取一个识别范围）、读出像素：要用 WebView 的画布，由界面注入（见 image.ts） */
   toAiUrl: (b: Blob, crop?: Rect | null) => Promise<string>
   readPixels: (b: Blob) => Promise<Pixels>
@@ -169,6 +176,14 @@ function call<T>(fn: () => Promise<T>, ctx: RunContext, step: StepState): Promis
 
 /** 从第一个没完成的步骤开始跑到底；出错时把该步标为失败并抛出 */
 export async function runJob(job: Job, ctx: RunContext): Promise<void> {
+  const system = buildSystemPrompt(ctx.prompts, job.mode, ctx.config.domains, ctx.existingTags)
+  if (job.organizePrompt !== system && (job.organizePrompt !== undefined || job.chunkResults !== undefined)) {
+    const old = job.steps.find((step) => step.id === 'organize')
+    if (old) old.status = 'pending'
+    job.chunkResults = job.chunkTotal = undefined
+    job.draft = job.edits = job.preview = job.domainFallback = undefined
+  }
+  job.organizePrompt = system
   for (const step of job.steps) {
     if (step.status === 'done') continue
     step.status = 'running'
@@ -191,13 +206,25 @@ export async function runJob(job: Job, ctx: RunContext): Promise<void> {
 
 const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState) => Promise<void>> = {
   async extract(job, ctx) {
-    const { samples, duration } = await decodeTo16kMono(await ctx.readFile())
-    job.wavChunks = splitChunks(samples).map(toWav)
-    job.duration = duration
+    const bytes = await ctx.readFile()
+    try {
+      const { samples, duration } = await decodeTo16kMono(bytes)
+      job.wavChunks =
+        isVisualVideo(job) && !samples.some((sample) => Math.abs(sample) >= 1 / 32768)
+          ? []
+          : splitChunks(samples).map(toWav)
+      job.duration = duration
+    } catch (error) {
+      if (!isVisualVideo(job) || !isAppError(error, 'decode') || !(await ctx.videoHasPicture)) throw error
+      // A playable video can have no readable audio track.
+      job.wavChunks = []
+    }
   },
 
   async transcribe(job, ctx, step) {
     const chunks = job.wavChunks!
+    if (isVisualVideo(job) && chunks.length && !isServiceConfigured(ctx.config.services.asr))
+      throw new AppError('auth', '请先在设置中配置语音转写服务。')
     const texts = (job.transcribedChunks ??= [])
     for (let i = texts.length; i < chunks.length; i++) {
       if (chunks.length > 1) {
@@ -209,8 +236,12 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState) => Prom
       await recordUsage(job, ctx, 'asr', undefined, wavSeconds(chunks[i]))
     }
     const text = texts.join('\n')
-    if (effectiveLength(text) < 20) throw new AppError('no_speech', '未识别到语音，可改用截图整理。')
-    job.transcript = text
+    if (!isVisualVideo(job) && effectiveLength(text) < 20)
+      throw new AppError(
+        'no_speech',
+        job.type === '视频' ? '未识别到语音。如需收藏视频画面，请返回选择「视觉收藏」。' : '未识别到语音。',
+      )
+    job.transcript = isVisualVideo(job) && effectiveLength(text) === 0 ? '' : text
     job.transcribedChunks = undefined
     job.wavChunks = undefined // 音频用完就丢掉，不长期保存（方案第 10.5 节）
   },
@@ -221,6 +252,21 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState) => Prom
 
   async organize(job, ctx, step) {
     const images = job.images
+    if (isVisualVideo(job)) {
+      if (job.transcript === '') {
+        job.draft = {
+          title: titleFromText('', job.fileName),
+          domainId: OTHER_DOMAIN_ID,
+          tags: [],
+          keywords: [],
+          summary: '',
+          body: '',
+          image_captions: [],
+        }
+        return
+      }
+      if (!isServiceConfigured(ctx.config.services.text)) throw new AppError('auth', '请先在设置中配置文字整理服务。')
+    }
     // 视频/音频的提取内容只要口播稿，不再花一次文字整理的钱
     if (job.mode === '提取内容' && !images) {
       const text = (job.transcript ?? '').trim()
@@ -239,7 +285,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState) => Prom
       }
       return
     }
-    const system = buildSystemPrompt(ctx.prompts, job.mode, ctx.config.domains, ctx.existingTags)
+    const system = job.organizePrompt!
     const kind = images ? 'vision' : 'text'
     const extra = { shareText: job.shareText, request: job.request }
     const onText = (soFar: string) => {
@@ -283,7 +329,9 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState) => Prom
           job.domainFallback = parsed.domainFallback
           return
         }
-        job.draft = parsed.draft
+        job.draft = isVisualVideo(job)
+          ? { ...parsed.draft, body: `> ${VIDEO_SPEECH_INTRO}\n\n${parsed.draft.body}` }
+          : parsed.draft
         job.domainFallback = parsed.domainFallback
         if (images) await cropAll(images, parsed.imageRegions, ctx)
         return

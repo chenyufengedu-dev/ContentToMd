@@ -68,6 +68,6 @@ export function fromDraft(
   const media = job.type === '音频' || job.type === '视频'
   const transcribed = job.steps.find((s) => s.id === 'transcribe')?.status === 'done'
   if (media && !transcribed) job.steps.forEach((s) => (s.status = 'pending'))
-  const needsFile = media && !transcribed
-  return { job, needsFile, atConfirm: organized }
+  const needsFile = media && (!transcribed || (job.type === '视频' && job.mode === '视觉收藏' && job.transcript === ''))
+  return { job, needsFile, atConfirm: organized && !needsFile }
 }

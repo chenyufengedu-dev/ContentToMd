@@ -3,6 +3,7 @@ import { defaultConfig, OTHER_DOMAIN_ID } from './config'
 import {
   buildImageExtractionBody,
   buildMarkdown,
+  frontmatterKeys,
   buildSystemPrompt,
   buildUserMessage,
   parseAiResult,
@@ -31,6 +32,22 @@ const aiResult = {
 }
 
 describe('parseAiResult', () => {
+  it('修复正文和列表中无效的加粗边界，代码和已正确的加粗保持原样', () => {
+    const body = [
+      '问候时，**先说来意。 **再说细节。',
+      '',
+      '- 第一句 **说清楚。**下一句继续。',
+      '- **正确格式**继续，行内代码是 `**不动。 **不要删`。',
+      '',
+      '```markdown',
+      '**不动。 **不要删',
+      '```',
+    ].join('\n')
+    expect(parseAiResult({ ...aiResult, body }, domains)?.draft.body).toBe(
+      body.replace('**先说来意。 **', '**先说来意。** ').replace('**说清楚。**下一句', '**说清楚**。下一句'),
+    )
+  })
+
   it('仅归入其他时保留合规的新领域建议，重名或不合规的建议丢弃', () => {
     expect(
       parseAiResult({ ...aiResult, domain_id: 99, suggested_domain: ' 摄影技巧 ' }, domains)?.draft.suggestedDomain,
@@ -113,6 +130,7 @@ describe('指令拼装', () => {
     expect(p).not.toContain('{{')
     expect(p).toContain('## 整理方式：要点提炼')
     expect(p).not.toContain('## 整理方式：原文精修')
+    expect(p).toContain('加粗时，把句末标点放在加粗范围外')
   })
 
   it('原文放在分隔标记里', () => {
@@ -146,6 +164,24 @@ describe('提取内容', () => {
 })
 
 describe('buildMarkdown', () => {
+  it('视觉收藏的视频写回已经确认的正文说明，避免重复补入口播说明', () => {
+    const draft = parseAiResult(aiResult, domains)!.draft
+    const body = '没识别到视频里的文本内容。'
+    const markdown = buildMarkdown(
+      { ...draft, summary: '', body },
+      {
+        domain: '为人处世',
+        type: '视频',
+        mode: '视觉收藏',
+        source: '',
+        platform: '',
+        author: '',
+        created: '2026-12-02',
+        cover: '',
+      },
+    )
+    expect(markdown.split('\n---\n')[1].trim()).toBe(body)
+  })
   const draft = parseAiResult(aiResult, domains)!.draft
   const meta = {
     domain: '为人处世',
@@ -157,6 +193,10 @@ describe('buildMarkdown', () => {
     created: '2026-10-20',
     cover: '',
   }
+
+  it('外部笔记没有日期时不写入空日期字段', () => {
+    expect(buildMarkdown(draft, { ...meta, created: '' })).not.toMatch(/^created:/m)
+  })
 
   it('按方案第 10.3 节的格式生成', () => {
     expect(buildMarkdown(draft, meta)).toBe(
@@ -335,6 +375,31 @@ describe('buildMarkdown 保留别的程序加的属性', () => {
     )
     expect(md).toContain('schema: 1\naliases:\n  - 别名\n---')
   })
+
+  it('外部写的笔记保存时不补软件猜的属性，只写原有的和有值的', () => {
+    const original = '---\ntitle: "外部"\ntags: 读书\n---\n\n正文'
+    const md = buildMarkdown(
+      { title: '外部', domainId: 1, tags: ['读书'], keywords: [], summary: '', body: '正文', image_captions: [] },
+      {
+        domain: '设计',
+        type: '文字',
+        mode: '要点提炼',
+        source: '',
+        platform: '',
+        author: '',
+        created: '',
+        cover: '',
+        presentKeys: frontmatterKeys(original),
+      },
+    )
+    expect(md).toBe('---\ntitle: "外部"\ndomain: "设计"\ntags: ["读书"]\n---\n\n正文\n')
+  })
+
+  it('读出属性区里有哪些键，读不出来时返回 undefined', () => {
+    expect(frontmatterKeys('---\ntitle: a\ntags:\n  - x\n"mode": b\n---\n正文')).toEqual(['title', 'tags', 'mode'])
+    expect(frontmatterKeys('没有属性区')).toEqual([])
+    expect(frontmatterKeys('---\n{"title":"a"}\n---\n')).toBeUndefined()
+  })
 })
 
 describe('parseNoteFile', () => {
@@ -390,4 +455,41 @@ it('图片显示宽度能从 Markdown 读回，说明和附件路径保持独立
     body: '正文',
   })
   expect(parseNoteBody('![说明|abc](a.png)').images).toEqual([{ caption: '说明|abc', path: 'a.png' }])
+})
+
+it('旧的默认宽度图片按文件里的宽度显示，保存不再写标记', () => {
+  const old = '<img src="附件/图.png" alt="图" width="280" /> <!-- contenttomd-default-width -->'
+  const { images } = parseNoteBody(old)
+  expect(images).toEqual([{ path: '附件/图.png', caption: '图', width: 280 }])
+})
+
+it('Typora 的缩放写法和原图裁剪信息可以从图片块读回', () => {
+  const tag = '<img src="../附件/图.png" alt="图" style="zoom:25%;" />'
+  const { images, body } = parseNoteBody(tag + ' <!-- contenttomd-crop 1,2,3,4 [原图](<../附件/original.png>) -->')
+  expect(body).toBe('')
+  expect(images).toEqual([
+    {
+      path: '../附件/图.png',
+      caption: '图',
+      zoom: 25,
+      markup: tag,
+      original: '../附件/original.png',
+      crop: { x: 1, y: 2, w: 3, h: 4 },
+    },
+  ])
+})
+
+it('Obsidian 的粘贴图片和宽度保持原样', () => {
+  const tag = '![[相册/Pasted image 20261202.png|280]]'
+  const { images, body } = parseNoteBody(tag + '\n\n正文')
+  expect(body).toBe('正文')
+  expect(images).toEqual([{ path: '相册/Pasted image 20261202.png', caption: '', width: 280, markup: tag, wiki: true }])
+})
+
+it('生成的加粗句末标点移到引号、括号或书名号之前的粗体外', () => {
+  const raw = '**其实闲谈是关系破冰的入门槛。**”接着看。\n\n**提示。**（补充）\n\n**来源。**《说明》'
+  const draft = parseAiResult({ ...aiResult, body: raw }, domains)
+  expect(draft?.draft.body).toBe(
+    '**其实闲谈是关系破冰的入门槛**。”接着看。\n\n**提示**。（补充）\n\n**来源**。《说明》',
+  )
 })

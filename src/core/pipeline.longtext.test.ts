@@ -76,6 +76,23 @@ describe('长文的整理', () => {
     expect(job.draft?.body).not.toContain('只有摘要')
   })
 
+  it('改用默认指令时，已完成的分段也要按默认指令重做', async () => {
+    const job = newTextJob('长文.pdf', LONG, '原文精修', '文档')
+    const custom = ctx(async (_url, init) => {
+      const { messages } = JSON.parse(String(init?.body))
+      if (messages[1].content.includes('第 1/3 段')) return reply({ ...AI_RESULT, body: filler(1) })
+      await new Promise((resolve) => setTimeout(resolve, 5))
+      return reply({})
+    })
+    custom.prompts = { ...DEFAULT_PROMPTS, 原文精修: '自定义指令' }
+    await expect(runJob(job, custom)).rejects.toMatchObject({ code: 'format' })
+    expect(job.chunkResults?.[0]).toMatchObject({ draft: { body: filler(1) } })
+    const { fetch, seen } = chunkFetch((n) => '默认' + filler(n))
+    await runJob(job, ctx(fetch))
+    expect([...seen].sort()).toEqual([1, 2, 3])
+    expect(job.draft?.body).toContain('默认正文1')
+  })
+
   it('限定范围时跳过无关段，按顺序保留正文并基于保留内容生成标题摘要', async () => {
     const job = newTextJob('长文.pdf', LONG, '原文精修', '文档')
     job.request = '只保留用法，历史不用写。'

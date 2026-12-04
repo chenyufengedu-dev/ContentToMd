@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { defaultConfig, parseConfig } from './config'
 import { DEFAULT_PROMPTS, resolvePrompts } from './defaultPrompts'
 import { AppError } from './errors'
@@ -376,3 +376,48 @@ it('分段转写失败后只重试未完成的音频段', async () => {
   expect(calls).toEqual([1, 2, 2])
   expect(job.transcript).toBe(CLEANED + '\n这是转写得到的第二部分。')
 })
+describe('视频视觉收藏', () => {
+  it('视频有画面但读不到音轨时，不调用服务，直接生成可编辑的说明', async () => {
+    const job = newJob('网页动效.mp4', '视频', '视觉收藏')
+    const { fetch, calls } = fakeServices([])
+    vi.stubGlobal(
+      'AudioContext',
+      class {
+        decodeAudioData = vi.fn().mockRejectedValue(new Error('no audio track'))
+        close = vi.fn().mockResolvedValue(undefined)
+      },
+    )
+    try {
+      await runJob(job, { ...ctx(fetch), videoHasPicture: Promise.resolve(true) })
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    expect(job.steps.every((step) => step.status === 'done')).toBe(true)
+    expect(job.draft).toMatchObject({ title: '网页动效', body: '' })
+    expect(calls.asr + calls.chat).toBe(0)
+  })
+
+  it.each(['有说话内容', '没识别到说话', '转写服务出错'] as const)(
+    '%s 时按实际结果进入笔记或报错',
+    async (scenario) => {
+      const job = jobAfterExtract()
+      job.mode = '视觉收藏'
+      const { fetch, calls } = fakeServices([chatOk(AI_RESULT)], scenario === '有说话内容' ? TRANSCRIPT : '🎼')
+      const context = ctx(scenario === '转写服务出错' ? chatStatusFetch : fetch)
+      context.config.services.asr.apiKey = 'test'
+      context.config.services.text.apiKey = 'test'
+      if (scenario === '转写服务出错') {
+        await expect(runJob(job, context)).rejects.toMatchObject({ code: 'unavailable' })
+        expect(job.draft).toBeUndefined()
+      } else {
+        await runJob(job, context)
+        expect(job.draft?.body).toBe(
+          scenario === '有说话内容' ? '> 以下文字根据视频里的说话内容整理。\n\n' + AI_RESULT.body : '',
+        )
+        expect(calls.chat).toBe(scenario === '有说话内容' ? 1 : 0)
+      }
+    },
+  )
+})
+
+const chatStatusFetch: Fetch = async () => chatStatus(503)()

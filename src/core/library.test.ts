@@ -119,6 +119,16 @@ describe('卡片显示', () => {
     expect(previewLines(body, 4)).toEqual(['三个重点', '记录问题', '摘录原句要页码', '记录观点要问题'])
   })
 
+  it('卡片摘要不露出高亮、加粗、Obsidian 图片和 HTML 图片的写法', () => {
+    const body = [
+      '==第二段正文==，用来**测试**高亮。',
+      '![[粘贴图.png|200]]',
+      '<img src="附件/a.png" width="300" />',
+      '文字中间 ![[b.png]] 的图',
+    ].join('\n')
+    expect(previewLines(body, 4)).toEqual(['第二段正文，用来测试高亮。', '文字中间 的图'])
+  })
+
   it('封面路径相对笔记所在文件夹，换算成相对存放文件夹', () => {
     const n = note({ path: '其他/小河马.md', cover: '../附件/2026-10/2026-10-21-小河马-1.png' })
     expect(coverPath(n)).toBe('附件/2026-10/2026-10-21-小河马-1.png')

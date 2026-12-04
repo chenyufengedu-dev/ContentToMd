@@ -98,8 +98,8 @@ export function checkImages<T extends { name: string; size: number; type: string
 // ---------------- 以下要用 WebView 的画布，不做单元测试 ----------------
 
 /** 读出图片的像素 */
-export async function readPixels(blob: Blob): Promise<Pixels> {
-  const bmp = await createImageBitmap(blob)
+export async function readPixels(blob: Blob, crop?: Rect | null): Promise<Pixels> {
+  const bmp = crop ? await createImageBitmap(blob, crop.x, crop.y, crop.w, crop.h) : await createImageBitmap(blob)
   const canvas = new OffscreenCanvas(bmp.width, bmp.height)
   const g = canvas.getContext('2d')!
   g.drawImage(bmp, 0, 0)
@@ -128,14 +128,14 @@ export async function toAiDataUrl(blob: Blob, crop?: Rect | null): Promise<strin
 }
 
 /** 按裁剪框导出要保存的图片；没有裁剪时原样返回，不重新编码（方案第 10.4 节：不压缩） */
-export async function cropForSave(blob: Blob, crop: Rect | null): Promise<Blob> {
-  if (!crop) return blob
-  const bmp = await createImageBitmap(blob, crop.x, crop.y, crop.w, crop.h)
-  const canvas = new OffscreenCanvas(crop.w, crop.h)
+export async function cropForSave(blob: Blob, crop: Rect | null, format?: 'image/png'): Promise<Blob> {
+  if (!crop && !format) return blob
+  const bmp = crop ? await createImageBitmap(blob, crop.x, crop.y, crop.w, crop.h) : await createImageBitmap(blob)
+  const canvas = new OffscreenCanvas(bmp.width, bmp.height)
   canvas.getContext('2d')!.drawImage(bmp, 0, 0)
   bmp.close()
   // 照片保持 JPEG（高质量），其他一律 PNG，不丢细节
-  return blob.type === 'image/jpeg'
+  return !format && blob.type === 'image/jpeg'
     ? canvas.convertToBlob({ type: 'image/jpeg', quality: 0.95 })
     : canvas.convertToBlob({ type: 'image/png' })
 }

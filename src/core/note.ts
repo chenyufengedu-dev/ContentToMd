@@ -2,6 +2,16 @@ import type { Rect } from './image'
 // 整理指令的拼装、AI 结果的校验、笔记 Markdown 的生成（方案第 9.7、10.3、10.4 节）
 
 import { z } from 'zod'
+import { fromMarkdown } from 'mdast-util-from-markdown'
+import type { Nodes } from 'mdast'
+import {
+  imageFilePath,
+  markdownImageAlt,
+  readImageHtml,
+  readWikiImage,
+  rebaseImageHtml,
+  sizedImageHtml,
+} from './imageMarkup'
 import type { Domain } from './config'
 import { OTHER_DOMAIN_ID, checkDomainName } from './config'
 import domainSuggestion from '../prompts/_领域建议.md?raw'
@@ -20,8 +30,13 @@ export function preselectMode(type: SourceType): Mode {
 /** 指令文件：_通用.md + 每种整理方式一个 */
 export type Prompts = Record<'_通用' | Mode, string>
 
+const aiDomain = (domain: Domain) => !domain.missing && !domain.folderIssue
+
 export function buildSystemPrompt(prompts: Prompts, mode: Mode, domains: Domain[], existingTags: string[]): string {
-  const domainList = domains.map((d) => `${d.id} ${d.name}`).join('，')
+  const domainList = domains
+    .filter(aiDomain)
+    .map((d) => `${d.id} ${d.name}`)
+    .join('，')
   // 已有标签只附最常用的一部分，避免指令过长
   const tags = existingTags.length ? existingTags.slice(0, 200).join('、') : '（还没有）'
   const common = prompts._通用.includes('suggested_domain')
@@ -91,6 +106,105 @@ export const NoteDraftSchema = z.object({
 })
 export type NoteDraft = z.infer<typeof NoteDraftSchema>
 
+function repairGeneratedBold(body: string): string {
+  if (!body.includes('**')) return body
+  const parts: string[] = []
+  let copied = 0
+  // CommonMark §6.2：结束星号必须是右侧定界符；前面的标点和后面紧跟的字会改变判定。
+  const beforeNextPhrase = /^[\p{L}\p{N}"“”‘’'()（）【】［］《》〈〉「」『』]/u
+  const sentenceEnd = /[，。！？；：、…]+$/u
+  function record(start: number, end: number, fixed: string) {
+    parts.push(body.slice(copied, start), fixed)
+    copied = end
+  }
+  function visit(node: Nodes) {
+    if (node.type === 'strong' && node.children.length === 1 && node.children[0].type === 'text') {
+      const first = node.position?.start.offset
+      const end = node.position?.end.offset
+      if (first === undefined || end === undefined || !beforeNextPhrase.test(body.slice(end, end + 2))) return
+      const raw = body.slice(first, end)
+      const mark = /^\*\*([^*\n]+)\*\*$/.exec(raw)?.[1]
+      const punctuation = mark && sentenceEnd.exec(mark)?.[0]
+      if (mark && punctuation && mark.length > punctuation.length && !mark.endsWith('\\' + punctuation))
+        record(first, end, '**' + mark.slice(0, -punctuation.length) + '**' + punctuation)
+      return
+    }
+    if (node.type === 'text' && node.position) {
+      const { start, end } = node.position
+      if (start.offset === undefined || end.offset === undefined) return
+      const first = start.offset
+      const raw = body.slice(first, end.offset)
+      const fixed = raw.replace(
+        /(?<![\\*])\*\*([^*\n]+?)(?<!\\)\*\*(?!\*)/gu,
+        (match, inner: string, offset: number) => {
+          const content = inner.trim()
+          if (!content) return match
+          const leading = inner.slice(0, inner.length - inner.trimStart().length)
+          const trailing = inner.slice(inner.trimEnd().length)
+          const after = body.slice(first + offset + match.length, first + offset + match.length + 2)
+          const punctuation = !trailing && beforeNextPhrase.test(after) ? sentenceEnd.exec(content)?.[0] : ''
+          if (!leading && !trailing && !punctuation) return match
+          const bold = punctuation ? content.slice(0, -punctuation.length) : content
+          return bold ? `${leading}**${bold}**${punctuation ?? ''}${trailing}` : match
+        },
+      )
+      if (fixed !== raw) record(first, end.offset, fixed)
+    } else if ('children' in node && node.type !== 'link' && node.type !== 'linkReference') {
+      if (
+        (node.type === 'paragraph' || node.type === 'heading') &&
+        node.children.some((child) => child.type === 'html')
+      )
+        return
+      node.children.forEach(visit)
+    }
+  }
+  visit(fromMarkdown(body))
+  return parts.length ? parts.join('') + body.slice(copied) : body
+}
+
+/** 改存到不同目录层级时，更新正文中的附件链接，代码和其他 Markdown 内容原样保留。 */
+export function rebaseBodyAttachments(body: string, rebase: (path: string) => string): string {
+  if (!body.includes('附件/') && !body.includes('%')) return body
+  const edits: { start: number; end: number; text: string }[] = []
+  const visit = (node: Nodes) => {
+    if ('children' in node) node.children.forEach(visit)
+    const start = node.position?.start.offset
+    const end = node.position?.end.offset
+    if (start === undefined || end === undefined) return
+    const original = body.slice(start, end)
+    if (node.type === 'html') {
+      const text = rebaseImageHtml(original, rebase)
+      if (text !== original) edits.push({ start, end, text })
+      return
+    }
+    if (node.type !== 'image' && node.type !== 'link' && node.type !== 'definition') return
+    const path = imageFilePath(node.url)
+    const updated = rebase(path)
+    if (updated === path) return
+    const destination = /(\]\(\s*|\]:\s*)(<[^>]*>|[^\s)]+)/g
+    const labelEnd = node.type === 'link' ? (node.children.at(-1)?.position?.end.offset ?? start) : start
+    for (const match of original.matchAll(destination)) {
+      if (start + match.index < labelEnd) continue
+      const raw = match[2]
+      const wrapped = raw.startsWith('<')
+      if (imageFilePath(wrapped ? raw.slice(1, -1) : raw) !== path) continue
+      const value = raw.includes('%') ? updated.split('/').map(encodeURIComponent).join('/') : updated
+      const offset = start + match.index + match[1].length
+      edits.push({ start: offset, end: offset + raw.length, text: wrapped ? `<${value}>` : value })
+      break
+    }
+  }
+  visit(fromMarkdown(body))
+  let end = body.length
+  let suffix = ''
+  for (const edit of edits.sort((a, b) => b.end - a.end)) {
+    if (edit.end > end) continue
+    suffix = edit.text + body.slice(edit.end, end) + suffix
+    end = edit.start
+  }
+  return body.slice(0, end) + suffix
+}
+
 /** 校验 AI 返回的 JSON；必填字段缺失时返回 null，由调用方重试。domain_id 不在列表里时改为“其他” */
 export function parseAiResult(
   raw: unknown,
@@ -99,14 +213,19 @@ export function parseAiResult(
   const r = AiResultSchema.safeParse(raw)
   if (!r.success) return null
   const { domain_id, image_regions, suggested_domain, ...rest } = r.data
-  const known = domains.some((d) => d.id === domain_id)
+  const known = domains.some((d) => d.id === domain_id && aiDomain(d))
   const domainId = known ? domain_id : OTHER_DOMAIN_ID
   const suggestion =
     domainId === OTHER_DOMAIN_ID && suggested_domain && !checkDomainName(suggested_domain, domains)
       ? suggested_domain
       : undefined
   return {
-    draft: { ...rest, domainId, ...(suggestion ? { suggestedDomain: suggestion } : {}) },
+    draft: {
+      ...rest,
+      body: repairGeneratedBold(rest.body),
+      domainId,
+      ...(suggestion ? { suggestedDomain: suggestion } : {}),
+    },
     domainFallback: !known,
     imageRegions: image_regions,
   }
@@ -126,6 +245,20 @@ export interface NoteMeta {
   cover: string
   /** 打开已有笔记再保存时，原来属性里别的程序加的行（比如 Obsidian 的 aliases），原样带回去 */
   extra?: string
+  preservedLabels?: ('tags' | 'keywords')[]
+  /**
+   * 打开已有笔记时，原文件属性区里有的键。给了这个值，保存时只写原来就有的键和有值的键，
+   * 不给别的程序写的笔记补上软件猜的类型、整理方式和空字段（文件说了算）。新笔记不给，照常全写
+   */
+  presentKeys?: string[]
+}
+
+/** 属性区（YAML）里出现的顶层键；没有属性区返回 []，属性区是 JSON 等读不出键的写法时返回 undefined */
+export function frontmatterKeys(text: string): string[] | undefined {
+  const fm = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text)
+  if (!fm) return []
+  if (fm[1].trimStart().startsWith('{')) return undefined
+  return [...fm[1].matchAll(/^["']?([^\s:"'#-][^:"']*)["']?\s*:/gm)].map((m) => m[1].trim())
 }
 
 /**
@@ -191,14 +324,22 @@ export interface NoteImage {
   caption: string
   /** 正文中的显示宽度；不改变附件或封面。 */
   width?: number
+  zoom?: number
+  /** 保存外部编辑器的合法图片写法。应用调整尺寸后改用自身的宽度格式。 */
+  markup?: string
+  wiki?: boolean
   original?: string
   crop?: Rect
 }
 
-/** 保留 Markdown 图片链接，显示宽度使用 Obsidian 的 |宽度 写法；路径有空格或括号时用尖括号包起来。 */
+const DEFAULT_WIDTH_MARKER = ' <!-- contenttomd-default-width -->'
 const imageLine = (i: NoteImage) => {
-  const alt = i.caption.replace(/[[\]]/g, '').replace(/\s+/g, ' ').trim()
-  return `![${alt}${i.width ? `|${Math.round(i.width)}` : ''}](${/[\s()]/.test(i.path) ? `<${i.path}>` : i.path})`
+  if (i.markup) return i.markup
+  if (i.wiki) return '![[' + i.path + (i.width ? '|' + i.width : '') + ']]'
+  const caption = i.caption.replace(/\s+/g, ' ').trim()
+  if (i.width) return sizedImageHtml(i.path, caption, Math.round(i.width))
+  const alt = caption.replace(/[[\]]/g, '')
+  return `![${alt}](${/[\s()]/.test(i.path) ? `<${i.path}>` : i.path})`
 }
 
 /** 拼成笔记（方案第 10.3 节）。图片放在正文前面，第一张也是封面（由调用方填 meta.cover） */
@@ -209,23 +350,27 @@ export function buildMarkdown(d: NoteDraft, m: NoteMeta, images: NoteImage[] = [
     .filter((line) => !/^extract_texts\s*:/.test(line))
     .join('\n')
     .trimEnd()
+  // 新笔记全写；已有笔记只写原来有的键和这次有值的键
+  const had = (key: string, hasValue = false) => !m.presentKeys || m.presentKeys.includes(key) || hasValue
   const fm = [
     '---',
     `title: ${q(d.title)}`,
     `domain: ${q(m.domain)}`,
-    `type: ${m.type}`,
-    `mode: ${m.mode}`,
-    `tags: ${list(d.tags)}`,
-    `keywords: ${list(d.keywords)}`,
-    `source: ${q(m.source)}`,
-    `platform: ${q(m.platform)}`,
-    `author: ${q(m.author)}`,
-    `created: ${m.created}`,
+    ...(had('type') ? [`type: ${m.type}`] : []),
+    ...(had('mode') ? [`mode: ${m.mode}`] : []),
+    ...(m.preservedLabels?.includes('tags') || !had('tags', d.tags.length > 0) ? [] : [`tags: ${list(d.tags)}`]),
+    ...(m.preservedLabels?.includes('keywords') || !had('keywords', d.keywords.length > 0)
+      ? []
+      : [`keywords: ${list(d.keywords)}`]),
+    ...(had('source', !!m.source) ? [`source: ${q(m.source)}`] : []),
+    ...(had('platform', !!m.platform) ? [`platform: ${q(m.platform)}`] : []),
+    ...(had('author', !!m.author) ? [`author: ${q(m.author)}`] : []),
+    ...(m.created ? [`created: ${/^\d{4}-\d{2}-\d{2}$/.test(m.created) ? m.created : q(m.created)}`] : []),
     ...(m.collectedAt ? [`collected_at: ${q(m.collectedAt)}`] : []),
-    `cover: ${q(m.cover)}`,
+    ...(had('cover', !!m.cover) ? [`cover: ${q(m.cover)}`] : []),
     ...(m.transcript ? [`transcript: ${q(m.transcript)}`] : []),
     ...(m.video ? [`video: ${q(m.video)}`] : []),
-    'schema: 1',
+    ...(had('schema') ? ['schema: 1'] : []),
     ...(extra ? [extra] : []),
     '---',
   ]
@@ -233,7 +378,8 @@ export function buildMarkdown(d: NoteDraft, m: NoteMeta, images: NoteImage[] = [
   if (d.summary) parts.push(`> [!summary] 这条讲什么\n> ${d.summary.replace(/\n+/g, ' ')}`)
   // 来源说明由程序加，不交给 AI；提取内容只留原文，不加说明
   if (m.mode !== '提取内容') {
-    if (m.type === '音频' || m.type === '视频') parts.push('> [!note] 内容来自语音转写，没有分析画面。')
+    if (m.type === '音频' || (m.type === '视频' && m.mode !== '视觉收藏'))
+      parts.push('> [!note] 内容来自语音转写，没有分析画面。')
     if (m.type === '图片') parts.push('> [!note] 仅根据图片整理。')
   }
   for (const i of images) {
@@ -258,6 +404,8 @@ const SOURCE_TYPES: SourceType[] = ['文字', '图片', '音频', '视频', '文
 
 const NoteFileSchema = z.object({
   originalText: z.string(),
+  fileId: z.string().nullish(),
+  assetsRevision: z.string().nullish(),
   title: z.string(),
   domain: z.string(),
   stem: z.string(),
@@ -273,6 +421,7 @@ const NoteFileSchema = z.object({
   transcript: z.string().catch(''),
   cover: z.string().catch(''),
   extra: z.string().catch(''),
+  propertyIssues: z.array(z.string()).catch([]),
   content: z.string().catch(''),
 })
 
@@ -288,6 +437,7 @@ export function parseNoteFile(raw: unknown) {
 export type NoteFile = ReturnType<typeof parseNoteFile>
 
 const IMAGE_LINE = /^!\[([^\]]*)\]\((<[^>]+>|[^)\s]+)\)$/
+export const INLINE_IMAGE_FILE_PREFIX = '正文图片-'
 
 /**
  * 打开已有笔记：把 buildMarkdown 写出的正文拆回摘要、开头的图片和正文（来源说明那一行丢掉，保存时按类型再加）。
@@ -300,8 +450,12 @@ export function parseNoteBody(content: string): {
   attachments: string[]
 } {
   const footer =
-    /(?:^|\n)<!-- contenttomd-attachments -->\n## 附件\n((?:- \[.*\]\(<\.\.\/附件\/[^>\n]+>\)\n?)+)\s*$/.exec(content)
-  const attachments = footer ? [...footer[1].matchAll(/\(<(\.\.\/附件\/[^>\n]+)>\)$/gm)].map((match) => match[1]) : []
+    /(?:^|\n)<!-- contenttomd-attachments -->\n## 附件\n((?:- \[.*\]\(<(?:\.\.\/)?附件\/[^>\n]+>\)\n?)+)\s*$/.exec(
+      content,
+    )
+  const attachments = footer
+    ? [...footer[1].matchAll(/\(<((?:\.\.\/)?附件\/[^>\n]+)>\)$/gm)].map((match) => match[1])
+    : []
   if (footer) content = content.slice(0, footer.index)
   // 分隔符也留下，正文部分直接拼回，避免压缩代码块内的空行。
   const blocks = content
@@ -313,8 +467,14 @@ export function parseNoteBody(content: string): {
   let i = 0
   for (; i < blocks.length; i += 2) {
     const b = blocks[i].trim()
-    const crop = / <!-- contenttomd-crop (\d+),(\d+),(\d+),(\d+) \[原图\]\(<(\.\.\/附件\/[^>]+)>\) -->$/.exec(b)
-    const image = crop ? b.slice(0, crop.index) : b
+    const crop = / <!-- contenttomd-crop (\d+),(\d+),(\d+),(\d+) \[原图\]\(<((?:\.\.\/)?附件\/[^>]+)>\) -->$/.exec(b)
+    const imageWithSize = crop ? b.slice(0, crop.index) : b
+    const defaultWidth = imageWithSize.endsWith(DEFAULT_WIDTH_MARKER)
+    const image = defaultWidth ? imageWithSize.slice(0, -DEFAULT_WIDTH_MARKER.length) : imageWithSize
+    const html = readImageHtml(image)
+    const wiki = readWikiImage(image)
+    const inline = IMAGE_LINE.exec(image)
+    const localHtml = html && !html.title && /^(?:\.\.\/|\.\/)?附件\//.test(imageFilePath(html.src)) ? html : null
     const lines = b.split('\n')
     if (b.startsWith('> [!summary]') && !summary) {
       summary = lines
@@ -324,17 +484,26 @@ export function parseNoteBody(content: string): {
         .trim()
     } else if (b === '> [!note] 内容来自语音转写，没有分析画面。' || b === '> [!note] 仅根据图片整理。') {
       continue
-    } else if (lines.length === 1 && IMAGE_LINE.test(image)) {
-      const m = IMAGE_LINE.exec(image)!
-      const size = /^(.*)\|([1-9]\d*)$/.exec(m[1])
-      const width = size ? Number(size[2]) : undefined
+    } else if (wiki?.markup === image) {
       images.push({
-        caption: size && Number.isSafeInteger(width) ? size[1] : m[1],
-        path: m[2].replace(/^<|>$/g, ''),
+        path: wiki.path,
+        caption: '',
+        markup: wiki.markup,
+        wiki: true,
+        ...(wiki.width ? { width: wiki.width } : {}),
+      })
+    } else if (lines.length === 1 && (localHtml || inline)) {
+      const props = localHtml ?? markdownImageAlt(inline?.[1] ?? '')
+      const path = localHtml ? imageFilePath(localHtml.src) : (inline?.[2] ?? '').replace(/^<|>$/g, '')
+      if (imageFilePath(path).split('/').at(-1)?.startsWith(INLINE_IMAGE_FILE_PREFIX)) break
+      images.push({
+        caption: props.alt,
+        path,
         ...(crop && +crop[3] > 0 && +crop[4] > 0
           ? { original: crop[5], crop: { x: +crop[1], y: +crop[2], w: +crop[3], h: +crop[4] } }
           : {}),
-        ...(Number.isSafeInteger(width) ? { width } : {}),
+        ...(props.width ? { width: props.width } : {}),
+        ...(localHtml?.zoom ? { zoom: localHtml.zoom, markup: image } : {}),
       })
     } else break
   }

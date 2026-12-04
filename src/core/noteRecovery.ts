@@ -7,13 +7,29 @@ const rect = z.object({
   w: z.number().positive(),
   h: z.number().positive(),
 })
+const recoveryAsset = z.object({ path: z.string(), name: z.string(), type: z.string() })
+const recoveryFrame = z.object({
+  caption: z.string(),
+  width: z.number().positive(),
+  height: z.number().positive(),
+  crop: rect.nullish(),
+  displayWidth: z.number().positive().optional(),
+})
 export const NoteRecoverySchema = z.object({
   version: z.literal(1),
   root: z.string(),
   path: z.string(),
   savedAt: z.number(),
   originalText: z.string(),
+  fileId: z.string().nullish(),
   draft: NoteDraftSchema,
+  domainName: z.string().optional(),
+  sourceLink: z.string().optional(),
+  savedAttachments: z.array(z.string()).optional(),
+  removedFrames: z.array(z.number().int().nonnegative()).optional(),
+  pendingAttachments: z.array(recoveryAsset).optional(),
+  inlineImages: z.array(z.object({ src: z.string(), asset: recoveryAsset })).optional(),
+  frames: z.array(recoveryFrame.extend({ asset: recoveryAsset })).optional(),
   images: z.array(
     z.object({
       index: z.number().int().nonnegative(),
@@ -25,5 +41,11 @@ export const NoteRecoverySchema = z.object({
   ),
 })
 export type NoteRecovery = z.infer<typeof NoteRecoverySchema>
+export type RecoveryAsset = z.infer<typeof recoveryAsset>
+export type RecoveryMedia = {
+  attachments: File[]
+  inlineImages?: { src: string; file: File }[]
+  frames: (z.infer<typeof recoveryFrame> & { file: File })[]
+}
 
 export const RECOVERY_CLEAR_ERROR = '无法清除恢复副本，请检查磁盘权限后重试。'

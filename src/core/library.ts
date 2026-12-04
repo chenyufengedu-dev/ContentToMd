@@ -79,8 +79,12 @@ export function previewLines(body: string, max: number): string[] {
   const lines: string[] = []
   for (const raw of body.split('\n')) {
     if (/^\s*>\s*\[!/.test(raw)) continue // 提示框的标题行，比如“> [!summary] 这条讲什么”
-    if (/^\s*!\[[^\]]*\]\([^)]*\)\s*$/.test(raw)) continue // 单独一行的图片
     const line = raw
+      // 图片不进摘要：Markdown 图片、Obsidian 的 ![[图]]、HTML 的 <img>
+      .replace(/!\[[^\]]*\]\([^)]*\)|!\[\[[^\]]*\]\]|<img\b[^>]*>/gi, '')
+      // 高亮和加粗只留文字
+      .replace(/==(.+?)==|\*\*(.+?)\*\*|__(.+?)__/g, (_m, a, b, c) => a ?? b ?? c)
+      .replace(/\s{2,}/g, ' ')
       .replace(/^\s*>\s?/, '')
       .replace(/^\s*#{1,6}\s+/, '')
       .replace(/^\s*(?:[-*+]|\d+\.)\s+/, '')
@@ -96,6 +100,9 @@ export function previewLines(body: string, max: number): string[] {
  * 跳出存放文件夹的不认，返回空
  */
 export function resolveAttachment(notePath: string, rel: string): string {
+  if (rel.startsWith('附件/')) return rel
+  if (rel.startsWith('./附件/')) return rel.slice(2)
+  if (!notePath.includes('/') && rel.startsWith('../附件/')) return rel.slice(3)
   const parts = notePath.split('/').slice(0, -1)
   for (const seg of rel.split(/[\\/]/)) {
     if (seg === '..') {

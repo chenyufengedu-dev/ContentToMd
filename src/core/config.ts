@@ -45,7 +45,20 @@ const serviceSchema = (kind: ServiceKind) =>
 const DomainSchema = z.object({
   id: z.number().int(), // 交给 AI 选择的编号；改名不改编号
   name: z.string(), // 同时是收藏库里的文件夹名
+  missing: z.boolean().optional(),
+  folderIssue: z.string().optional(),
 })
+
+const HighlightColorSchema = z.enum(['yellow', 'green', 'blue'])
+const HIGHLIGHT_COLOR_LABELS: Record<z.infer<typeof HighlightColorSchema>, string> = {
+  yellow: '浅黄',
+  green: '浅绿',
+  blue: '浅蓝',
+}
+export const HIGHLIGHT_COLOR_OPTIONS = HighlightColorSchema.options.map((value) => ({
+  value,
+  label: HIGHLIGHT_COLOR_LABELS[value],
+}))
 
 /**
  * 配置文件的结构。读取时缺的或坏掉的字段用默认值补上（方便以后加字段）；
@@ -53,6 +66,7 @@ const DomainSchema = z.object({
  */
 const ConfigSchema = z.object({
   schema: z.literal(1).catch(1),
+  highlightColor: HighlightColorSchema.catch('yellow'),
   interfaceFont: z.string().trim().max(128).optional().catch(undefined),
   promptFiles: z
     .array(
@@ -223,4 +237,35 @@ export function mergeCollectionDomains(config: Config, names: string[]): Config 
     if (typeof added !== 'string') merged = added.config
   }
   return merged
+}
+
+/** 只有成功读出目录后才能判定它已不存在。目录名称原样保存，方便浏览外部笔记。 */
+export function inspectCollectionDomains(config: Config, names: string[]): Config {
+  const merged = mergeCollectionDomains(config, names)
+  const existing = new Set(names)
+  const domains = merged.domains.map((domain) => {
+    if (domain.id === OTHER_DOMAIN_ID) return domain
+    const missing = !existing.has(domain.name)
+    if (missing === !!domain.missing) return domain
+    const next = { ...domain }
+    if (missing) next.missing = true
+    else delete next.missing
+    return next
+  })
+  for (const name of names) {
+    if (domains.some((domain) => domain.name === name)) continue
+    const folderIssue = checkDomainName(name, domains) ?? '文件夹名称需要检查。'
+    domains.splice(
+      domains.findIndex((domain) => domain.id === OTHER_DOMAIN_ID),
+      0,
+      {
+        id: nextDomainId(domains),
+        name,
+        folderIssue,
+      },
+    )
+  }
+  return domains.length === config.domains.length && domains.every((domain, i) => domain === config.domains[i])
+    ? config
+    : { ...merged, domains }
 }
