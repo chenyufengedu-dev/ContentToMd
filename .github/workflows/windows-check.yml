@@ -11,8 +11,6 @@ permissions:
 jobs:
   check:
     runs-on: windows-2025
-    env:
-      NODE_OPTIONS: --no-webstorage
     steps:
       - uses: actions/checkout@v6
         with:
@@ -26,4 +24,6 @@ jobs:
       - name: Install JavaScript dependencies
         run: npm ci --no-audit
       - name: Run project checks
+        env:
+          NODE_OPTIONS: --no-webstorage
         run: npm run check
