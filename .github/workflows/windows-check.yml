@@ -12,6 +12,8 @@ jobs:
   check:
     runs-on: windows-2025
     steps:
+      - name: Preserve repository line endings on checkout
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
