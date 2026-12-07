@@ -1,16 +1,55 @@
 // 发布版不弹出控制台窗口
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+#[cfg(target_os = "macos")]
+#[path = "clipboard_macos.rs"]
+mod clipboard;
+#[cfg(not(target_os = "macos"))]
 mod clipboard;
 mod config_store;
+#[cfg(target_os = "macos")]
+mod media_macos;
 mod onboarding;
+#[cfg(target_os = "macos")]
+mod recycle_macos;
+#[cfg(any(windows, test))]
 mod uninstall;
 mod window_state;
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+#[derive(serde::Serialize)]
+struct ClipboardText {
+    text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    html: Option<String>,
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+async fn list_system_fonts(app: tauri::AppHandle) -> Result<Vec<Vec<String>>, String> {
+    let (sender, mut receiver) = tauri::async_runtime::channel(1);
+    app.run_on_main_thread(move || {
+        let families = objc2::MainThreadMarker::new().map(|main_thread| {
+            objc2_app_kit::NSFontManager::sharedFontManager(main_thread)
+                .availableFontFamilies()
+                .iter()
+                .map(|name| vec![name.to_string()])
+                .collect()
+        });
+        let _ = sender.try_send(families);
+    })
+    .map_err(|e| e.to_string())?;
+    receiver
+        .recv()
+        .await
+        .flatten()
+        .ok_or_else(|| "无法读取系统字体。".into())
+}
+
+#[cfg(not(target_os = "macos"))]
 #[tauri::command]
 fn list_system_fonts() -> Result<Vec<Vec<String>>, String> {
     #[cfg(windows)]
@@ -94,10 +133,26 @@ const APP_DIR: &str = "ContentToMd";
 // 运行窗口与桌面共用白底主题色图标，避免透明白色标记受任务栏背景影响。
 const WINDOW_ICON: tauri::image::Image<'_> = tauri::include_image!("icons/128x128.png");
 
-/// %APPDATA%\ContentToMd（方案第 10.1 节）
+#[cfg(target_os = "macos")]
+fn application_data_dir() -> Result<PathBuf, String> {
+    // 临时验收目录隔离配置，保留真实 HOME 让系统能找到登录钥匙串。
+    #[cfg(debug_assertions)]
+    if let Some(dir) = std::env::var_os("CONTENTTOMD_DEV_APP_DATA").filter(|dir| !dir.is_empty()) {
+        return Ok(PathBuf::from(dir));
+    }
+    let home = std::env::var_os("HOME").ok_or("找不到用户主目录。")?;
+    Ok(PathBuf::from(home).join("Library/Application Support"))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn application_data_dir() -> Result<PathBuf, String> {
+    std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .ok_or_else(|| "找不到 APPDATA 目录".into())
+}
+
 fn data_dir() -> Result<PathBuf, String> {
-    let appdata = std::env::var("APPDATA").map_err(|_| "找不到 APPDATA 目录".to_string())?;
-    Ok(PathBuf::from(appdata).join(APP_DIR))
+    Ok(application_data_dir()?.join(APP_DIR))
 }
 
 /// 读取 config.json；还没有配置过时返回 None
@@ -677,7 +732,12 @@ fn publish_new_file(tmp: &std::path::Path, target: &std::path::Path) -> std::io:
         }
         .map_err(|e| std::io::Error::from_raw_os_error(e.code().0 & 0xffff))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        use rustix::fs::{renameat_with, RenameFlags, CWD};
+        renameat_with(CWD, tmp, CWD, target, RenameFlags::NOREPLACE).map_err(Into::into)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         fs::hard_link(tmp, target)?;
         let _ = fs::remove_file(tmp);
@@ -1616,7 +1676,14 @@ fn note_file_id(file: &fs::File) -> Option<String> {
     ))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn note_file_id(file: &fs::File) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata().ok()?;
+    Some(format!("{:x}:{:x}", meta.dev(), meta.ino()))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn note_file_id(_file: &fs::File) -> Option<String> {
     None
 }
@@ -1722,7 +1789,36 @@ fn replace_note_file(
     )))
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn replace_note_file(
+    dir: &Path,
+    target: &Path,
+    next: &Path,
+    expected: &str,
+) -> Result<Option<String>, String> {
+    use rustix::fs::{renameat_with, RenameFlags, CWD};
+    let staging = tempfile::Builder::new()
+        .prefix(".note-backup-")
+        .tempdir_in(dir)
+        .map_err(|e| io_msg(dir, e))?;
+    let backup = staging.path().join("原笔记.md");
+    publish_new_file(next, &backup).map_err(|e| io_msg(target, e))?;
+    // 交换两条路径后，核对实际被替换的那一份。外部版本有变化时保留备份。
+    renameat_with(CWD, &backup, CWD, target, RenameFlags::EXCHANGE)
+        .map_err(|e| io_msg(target, e.into()))?;
+    if fs::symlink_metadata(&backup).is_ok_and(|entry| entry.file_type().is_file())
+        && fs::read_to_string(&backup).ok().as_deref() == Some(expected)
+    {
+        return Ok(None);
+    }
+    let _ = staging.keep();
+    Ok(Some(format!(
+        "保存时文件在其他软件中发生变化。另一份已保留在「{}」。",
+        backup.display()
+    )))
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn replace_note_file(
     _dir: &std::path::Path,
     target: &std::path::Path,
@@ -1766,9 +1862,44 @@ fn remove_moved_source(path: &std::path::Path, expected: &str) -> bool {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn remove_moved_source(path: &std::path::Path, expected: &str) -> bool {
     check_note_unchanged(path, expected).is_ok() && fs::remove_file(path).is_ok()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn moved_source_notice(path: &Path, expected: &str) -> Option<String> {
+    (!remove_moved_source(path, expected)).then(|| "已另存一份，没能从原位置移走笔记。".into())
+}
+
+#[cfg(target_os = "macos")]
+fn moved_source_notice(path: &Path, expected: &str) -> Option<String> {
+    let unchanged = "已另存一份，没能从原位置移走笔记。";
+    let Some(staging) = path.parent().and_then(|dir| {
+        tempfile::Builder::new()
+            .prefix(".note-move-")
+            .tempdir_in(dir)
+            .ok()
+    }) else {
+        return Some(unchanged.into());
+    };
+    let backup = staging.path().join("原笔记.md");
+    if publish_new_file(path, &backup).is_err() {
+        return Some(unchanged.into());
+    }
+    if fs::symlink_metadata(&backup).is_ok_and(|entry| entry.file_type().is_file())
+        && fs::read_to_string(&backup).ok().as_deref() == Some(expected)
+    {
+        return None;
+    }
+    if publish_new_file(&backup, path).is_ok() {
+        return Some(unchanged.into());
+    }
+    let _ = staging.keep();
+    Some(format!(
+        "已另存一份，另一份保留在「{}」。",
+        backup.display()
+    ))
 }
 
 /// 另一个文件落盘以后，即使原文件暂时无法移除，新文件及其附件也已保存。
@@ -1811,8 +1942,7 @@ fn save_note_at(
     } else {
         let name = format!("{stem}.md");
         let filename = publish_numbered(root, &dir, &tmp, |n| numbered_filename(&name, n))?;
-        let notice = (!remove_moved_source(&old, expected))
-            .then(|| "已另存一份，没能从原位置移走笔记。".into());
+        let notice = moved_source_notice(&old, expected);
         (filename, notice)
     };
     let path = if at_root {
@@ -2032,15 +2162,16 @@ fn delete_note_at(
     root: &std::path::Path,
     rel: &str,
     expected: &str,
+    batch: &mut RecycleBatch,
 ) -> Result<Vec<String>, String> {
     let note = inside_root(root, rel)?;
     check_note_unchanged(&note, expected)?;
     let images = unreferenced_attachments(root, expected, rel).unwrap_or_default();
     check_note_unchanged(&note, expected)?;
-    trash::delete(&note).map_err(|e| format!("无法放进回收站：{e}"))?;
+    batch.move_item(&note)?;
     Ok(images
         .into_iter()
-        .filter(|a| inside_root(root, a).is_ok_and(|p| trash::delete(p).is_ok()))
+        .filter(|a| inside_root(root, a).is_ok_and(|p| batch.move_item(&p).is_ok()))
         .collect())
 }
 
@@ -2052,16 +2183,17 @@ fn delete_note(
     file_id: Option<String>,
 ) -> Result<DeletedNote, String> {
     let root = PathBuf::from(root);
-    let existing = recycle_ids();
+    let mut batch = RecycleBatch::start();
     check_file_identity(&root, &rel_path, file_id.as_deref())?;
-    let images = delete_note_at(&root, &rel_path, &expected)?;
-    let recycle_ids = deleted_recycle_ids(&root, &rel_path, &images, existing);
+    let images = delete_note_at(&root, &rel_path, &expected, &mut batch)?;
+    let recycle_ids = batch.finish(&root, &rel_path, &images);
     Ok(DeletedNote {
         images,
         recycle_ids,
     })
 }
 
+#[cfg(not(target_os = "macos"))]
 fn recycle_ids() -> Option<std::collections::HashSet<std::ffi::OsString>> {
     trash::os_limited::list().ok().map(|items| {
         items
@@ -2071,6 +2203,7 @@ fn recycle_ids() -> Option<std::collections::HashSet<std::ffi::OsString>> {
     })
 }
 
+#[cfg(not(target_os = "macos"))]
 fn deleted_recycle_ids(
     root: &std::path::Path,
     relative: &str,
@@ -2093,6 +2226,44 @@ fn deleted_recycle_ids(
     })
 }
 
+#[cfg(not(target_os = "macos"))]
+struct RecycleBatch(Option<std::collections::HashSet<std::ffi::OsString>>);
+
+#[cfg(not(target_os = "macos"))]
+impl RecycleBatch {
+    fn start() -> Self {
+        Self(recycle_ids())
+    }
+
+    fn move_item(&mut self, path: &Path) -> Result<(), String> {
+        trash::delete(path).map_err(|e| format!("无法放进回收站：{e}"))
+    }
+
+    fn finish(self, root: &Path, relative: &str, images: &[String]) -> Option<Vec<String>> {
+        deleted_recycle_ids(root, relative, images, self.0)
+    }
+}
+
+#[cfg(target_os = "macos")]
+struct RecycleBatch(Vec<Option<recycle_macos::TrashedItem>>);
+
+#[cfg(target_os = "macos")]
+impl RecycleBatch {
+    fn start() -> Self {
+        Self(Vec::new())
+    }
+
+    fn move_item(&mut self, path: &Path) -> Result<(), String> {
+        let item = recycle_macos::move_item(path).map_err(|e| format!("无法移入废纸篓：{e}"))?;
+        self.0.push(item);
+        Ok(())
+    }
+
+    fn finish(self, _root: &Path, _relative: &str, _images: &[String]) -> Option<Vec<String>> {
+        recycle_macos::remember(self.0)
+    }
+}
+
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DeletedNote {
@@ -2102,6 +2273,7 @@ struct DeletedNote {
 
 /// 比较回收站里记的原位置：回收站记的是完整的长路径，所以先把还在的上级文件夹换成完整路径；
 /// 不分大小写，斜杠反斜杠一样
+#[cfg(not(target_os = "macos"))]
 fn norm_path(p: &std::path::Path) -> String {
     let full = match (
         p.parent().and_then(|d| d.canonicalize().ok()),
@@ -2117,7 +2289,7 @@ fn norm_path(p: &std::path::Path) -> String {
 
 /// 撤销删除：把刚放进回收站的笔记和图片还原到原来的位置。回收站里同一个位置有好几份时取最近删的那份；
 /// 原位置已经有同名文件时不覆盖，报错
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 fn restore_note_at(root: &std::path::Path, rel: &str, images: &[String]) -> Result<(), String> {
     let mut wanted = vec![inside_root(root, rel)?];
     for a in images {
@@ -2127,7 +2299,7 @@ fn restore_note_at(root: &std::path::Path, rel: &str, images: &[String]) -> Resu
 }
 
 /// 把这些路径（文件或文件夹）从回收站还原到原位置；同一个位置有好几份时取最近删的那份
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 fn restore_from_trash(wanted: &[PathBuf]) -> Result<(), String> {
     let items = trash::os_limited::list().map_err(|e| format!("读不了回收站：{e}"))?;
     let mut chosen = Vec::new();
@@ -2152,6 +2324,7 @@ fn restore_from_trash(wanted: &[PathBuf]) -> Result<(), String> {
     trash::os_limited::restore_all(chosen).map_err(|e| format!("无法还原：{e}"))
 }
 
+#[cfg(not(target_os = "macos"))]
 #[tauri::command]
 fn restore_note(
     root: String,
@@ -2183,6 +2356,18 @@ fn restore_note(
         })
         .collect::<Result<Vec<_>, String>>()?;
     trash::os_limited::restore_all(wanted).map_err(|e| format!("无法还原：{e}"))
+}
+
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn restore_note(
+    root: String,
+    rel_path: String,
+    images: Vec<String>,
+    recycle_ids: Vec<String>,
+) -> Result<(), String> {
+    let paths: Vec<_> = std::iter::once(rel_path).chain(images).collect();
+    recycle_macos::restore(Path::new(&root), &paths, &recycle_ids)
 }
 
 #[derive(serde::Serialize, Default)]
@@ -2914,16 +3099,16 @@ fn delete_domain_at(
         return Err("这个位置不是普通文件夹。".into());
     }
     let wanted_images = images_only_in_domain(root, domain);
-    let before = recycle_ids();
+    let mut batch = RecycleBatch::start();
     if domain_contents(root, domain)?.revision != revision {
         return Err("领域里的文件有变化，请重新确认。".into());
     }
-    trash::delete(&dir).map_err(|e| format!("无法放进回收站：{e}"))?;
+    batch.move_item(&dir)?;
     let images: Vec<_> = wanted_images
         .into_iter()
-        .filter(|a| inside_root(root, a).is_ok_and(|p| trash::delete(p).is_ok()))
+        .filter(|a| inside_root(root, a).is_ok_and(|p| batch.move_item(&p).is_ok()))
         .collect();
-    let recycle_ids = deleted_recycle_ids(root, domain, &images, before);
+    let recycle_ids = batch.finish(root, domain, &images);
     Ok(DeletedDomain {
         notes: contents.notes,
         images,
@@ -2955,7 +3140,7 @@ struct ObsidianVault {
     path: String,
 }
 
-/// Obsidian 自己记的仓库清单（%APPDATA%\obsidian\obsidian.json）里，文件夹还在、里面有 .obsidian 的（F31）
+/// Obsidian 自己记的仓库清单里，文件夹还在且包含 .obsidian 的仓库。
 fn parse_obsidian_vaults(json: &str) -> Vec<ObsidianVault> {
     #[derive(serde::Deserialize)]
     struct Entry {
@@ -2987,12 +3172,14 @@ fn parse_obsidian_vaults(json: &str) -> Vec<ObsidianVault> {
 /// 列出电脑上的 Obsidian 仓库；没装过 Obsidian 时是空的
 #[tauri::command]
 fn list_obsidian_vaults() -> Vec<ObsidianVault> {
-    std::env::var("APPDATA")
-        .ok()
-        .and_then(|a| {
-            fs::read_to_string(PathBuf::from(a).join("obsidian").join("obsidian.json")).ok()
-        })
-        .map(|s| parse_obsidian_vaults(&s))
+    application_data_dir()
+        .map(|dir| obsidian_vaults_at(&dir))
+        .unwrap_or_default()
+}
+
+fn obsidian_vaults_at(application_data: &Path) -> Vec<ObsidianVault> {
+    fs::read_to_string(application_data.join("obsidian/obsidian.json"))
+        .map(|json| parse_obsidian_vaults(&json))
         .unwrap_or_default()
 }
 
@@ -3059,22 +3246,50 @@ fn open_note(vault: String, rel_path: String, in_obsidian: bool) -> Result<(), S
     if !path.is_file() {
         return Err(format!("找不到这篇笔记：{}", path.display()));
     }
-    let target = if in_obsidian {
-        format!(
-            "obsidian://open?path={}",
-            percent_encode(&path.to_string_lossy())
-        )
+    let opened = if in_obsidian {
+        open_system_url(&obsidian_note_url(&path))
     } else {
-        path.to_string_lossy().into_owned()
+        open_system_path(&path)
     };
-    // 不用 explorer：路径带空格时参数会被加上引号，explorer 认不出来就只打开一个文件夹窗口。
-    // url.dll 的 FileProtocolHandler 就是“用默认程序打开这个文件或链接”
+    opened.map_err(|e| format!("无法打开笔记：{e}"))
+}
+
+fn obsidian_note_url(path: &Path) -> String {
+    format!(
+        "obsidian://open?path={}",
+        percent_encode(&path.to_string_lossy())
+    )
+}
+
+#[cfg(windows)]
+fn open_windows_target(target: impl AsRef<std::ffi::OsStr>) -> Result<(), String> {
+    // 文件路径可能包含空格。FileProtocolHandler 交由默认程序打开文件或链接。
     std::process::Command::new("rundll32")
         .arg("url.dll,FileProtocolHandler")
         .arg(target)
         .spawn()
-        .map_err(|e| format!("无法打开笔记：{e}"))?;
-    Ok(())
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+fn open_system_url(url: &str) -> Result<(), String> {
+    open_windows_target(url)
+}
+
+#[cfg(not(windows))]
+fn open_system_url(url: &str) -> Result<(), String> {
+    tauri_plugin_opener::open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+fn open_system_path(path: &Path) -> Result<(), String> {
+    open_windows_target(path)
+}
+
+#[cfg(not(windows))]
+fn open_system_path(path: &Path) -> Result<(), String> {
+    tauri_plugin_opener::open_path(path, None::<&str>).map_err(|e| e.to_string())
 }
 
 fn markdown_to_reveal(vault: &std::path::Path, rel_path: &str) -> Result<PathBuf, String> {
@@ -3091,8 +3306,13 @@ fn markdown_to_reveal(vault: &std::path::Path, rel_path: &str) -> Result<PathBuf
 #[tauri::command]
 fn reveal_note_file(vault: String, rel_path: String) -> Result<(), String> {
     let path = markdown_to_reveal(std::path::Path::new(&vault), &rel_path)?;
+    let app = if cfg!(target_os = "macos") {
+        "访达"
+    } else {
+        "资源管理器"
+    };
     tauri_plugin_opener::reveal_item_in_dir(path)
-        .map_err(|_| "无法在资源管理器中显示这篇笔记。".into())
+        .map_err(|_| format!("无法在{app}中显示这篇笔记。"))
 }
 
 #[test]
@@ -3131,12 +3351,7 @@ fn check_link(url: &str) -> Result<(), String> {
 #[tauri::command]
 fn open_link(url: String) -> Result<(), String> {
     check_link(&url)?;
-    std::process::Command::new("rundll32")
-        .arg("url.dll,FileProtocolHandler")
-        .arg(&url)
-        .spawn()
-        .map_err(|e| format!("无法打开链接：{e}"))?;
-    Ok(())
+    open_system_url(&url).map_err(|e| format!("无法打开链接：{e}"))
 }
 
 fn percent_encode(s: &str) -> String {
@@ -3159,7 +3374,17 @@ fn destroy_window(window: tauri::Window) -> tauri::Result<()> {
     window.destroy()
 }
 
+#[cfg(target_os = "macos")]
+#[tauri::command]
+fn restart_after_update(app: tauri::AppHandle) {
+    if let Err(error) = app.save_window_state(window_state::flags()) {
+        eprintln!("无法保存窗口状态：{error}");
+    }
+    app.request_restart();
+}
+
 fn main() {
+    #[cfg(windows)]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--uninstall-cleanup")) {
         let result = uninstall::run();
         if let Err(error) = &result {
@@ -3167,7 +3392,28 @@ fn main() {
         }
         std::process::exit(if result.is_ok() { 0 } else { 1 });
     }
-    tauri::Builder::default()
+    let context = tauri::generate_context!();
+    #[cfg(target_os = "macos")]
+    let context = {
+        let mut context = context;
+        if let Some(window) = context
+            .config_mut()
+            .app
+            .windows
+            .iter_mut()
+            .find(|window| window.label == "main")
+        {
+            window.decorations = true;
+            // 给原生窗口按钮留出独立空间，网页导航从标题栏下方开始。
+            window.title_bar_style = tauri::TitleBarStyle::Transparent;
+            window.hidden_title = true;
+        }
+        context
+    };
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.manage(media_macos::MediaImports::default());
+    builder
         .manage(std::sync::Mutex::new(None::<CollectionWatcher>))
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(window) = app.get_webview_window("main") {
@@ -3207,7 +3453,15 @@ fn main() {
             read_interface_font,
             clipboard::read_clipboard,
             clipboard::write_clipboard,
+            #[cfg(target_os = "macos")]
+            media_macos::stage_movie_chunk,
+            #[cfg(target_os = "macos")]
+            media_macos::finish_movie_audio,
+            #[cfg(target_os = "macos")]
+            media_macos::discard_movie_audio,
             destroy_window,
+            #[cfg(target_os = "macos")]
+            restart_after_update,
             load_config,
             onboarding::load_onboarding,
             onboarding::save_onboarding,
@@ -3251,7 +3505,7 @@ fn main() {
             usage_append,
             usage_read
         ])
-        .run(tauri::generate_context!())
+        .run(context)
         .expect("启动失败");
 }
 
@@ -3399,7 +3653,9 @@ mod tests {
         assert!(save_attachment(&root.to_string_lossy(), "2026-10", "x.png", b"bad").is_err());
         assert!(domain_contents(&root, "domain").is_err());
         assert!(delete_domain_at(&root, "domain", "").is_err());
-        assert!(delete_note_at(&root, "domain/a.md", "external").is_err());
+        assert!(
+            delete_note_at(&root, "domain/a.md", "external", &mut RecycleBatch::start()).is_err()
+        );
         assert!(restore_domain(
             root.to_string_lossy().into_owned(),
             "domain".into(),
@@ -3614,7 +3870,7 @@ aliases:
         );
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn final_note_replacement_retains_the_actual_external_revision() {
         let vault = tempfile::tempdir().unwrap();
@@ -3643,9 +3899,14 @@ aliases:
         let vault = tempfile::tempdir().unwrap();
         let file = vault.path().join("笔记.md");
         fs::write(&file, "外部版本").unwrap();
-        assert!(delete_note_at(vault.path(), "笔记.md", "打开时的版本")
-            .unwrap_err()
-            .contains("已被其他程序修改"));
+        assert!(delete_note_at(
+            vault.path(),
+            "笔记.md",
+            "打开时的版本",
+            &mut RecycleBatch::start()
+        )
+        .unwrap_err()
+        .contains("已被其他程序修改"));
         assert_eq!(fs::read_to_string(file).unwrap(), "外部版本");
     }
 
@@ -3920,6 +4181,56 @@ cover: \"../附件/2026-10/a.png\"
         );
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    #[ignore = "操作真实 Mac 废纸篓，仅显式验收时运行"]
+    fn native_mac_trash_restores_note_and_domain() {
+        let vault = TempVault::new("native-mac-trash");
+        let note = write(&vault, "其他", "Mac 撤销验收", "笔记正文").unwrap();
+        let deleted = delete_note(vault.path(), note.clone(), "笔记正文".into(), None).unwrap();
+        assert!(!vault.0.join(&note).exists());
+        restore_note(
+            vault.path(),
+            note.clone(),
+            deleted.images,
+            deleted.recycle_ids.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(vault.0.join(&note)).unwrap(), "笔记正文");
+
+        let revision = domain_contents(&vault.0, "其他").unwrap().revision;
+        let deleted = delete_domain_at(&vault.0, "其他", &revision).unwrap();
+        assert!(!vault.0.join("其他").exists());
+        restore_domain(
+            vault.path(),
+            "其他".into(),
+            deleted.images,
+            deleted.recycle_ids.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(vault.0.join(note)).unwrap(), "笔记正文");
+    }
+
+    #[test]
+    fn obsidian_registration_only_lists_existing_vaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let obsidian = dir.path().join("obsidian");
+        assert!(obsidian_vaults_at(dir.path()).is_empty());
+        fs::create_dir(&obsidian).unwrap();
+        let valid = dir.path().join("临时 Obsidian 库");
+        fs::create_dir_all(valid.join(".obsidian")).unwrap();
+        let json = serde_json::json!({"vaults": {
+            "current": {"path": valid},
+            "stale": {"path": dir.path().join("已移走的库")}
+        }});
+        fs::write(obsidian.join("obsidian.json"), json.to_string()).unwrap();
+        let vaults = obsidian_vaults_at(dir.path());
+        assert_eq!(vaults.len(), 1);
+        assert_eq!(vaults[0].name, "临时 Obsidian 库");
+        assert_eq!(Path::new(&vaults[0].path), valid);
+    }
+
+    #[cfg(not(target_os = "macos"))]
     #[test]
     fn 删除笔记_进回收站后能原样还原_图片也回来() {
         let v = TempVault::new("trash-restore");
@@ -3936,7 +4247,13 @@ cover: \"../附件/2026-10/a.png\"
         )
         .unwrap();
         let expected = fs::read_to_string(root.join("其他/还原测试笔记.md")).unwrap();
-        let images = delete_note_at(&root, "其他/还原测试笔记.md", &expected).unwrap();
+        let images = delete_note_at(
+            &root,
+            "其他/还原测试笔记.md",
+            &expected,
+            &mut RecycleBatch::start(),
+        )
+        .unwrap();
         assert_eq!(images, vec!["附件/2026-10/还原测试.png".to_string()]);
         assert!(!root.join("其他/还原测试笔记.md").exists());
         assert!(!root.join("附件/2026-10/还原测试.png").exists());
@@ -3996,7 +4313,7 @@ cover: \"../附件/2026-10/a.png\"
         let rel = write(&v, "其他", "同名测试", "原始内容").unwrap();
         let path = v.0.join(&rel);
         let original = fs::read(&path).unwrap();
-        let images = delete_note_at(&v.0, &rel, "原始内容").unwrap();
+        let images = delete_note_at(&v.0, &rel, "原始内容", &mut RecycleBatch::start()).unwrap();
         fs::write(&path, b"new-content").unwrap();
         let conflict = restore_note_at(&v.0, &rel, &images);
         let new_content = fs::read(&path).unwrap();
@@ -4036,7 +4353,7 @@ cover: \"../附件/2026-10/a.png\"
         let v = TempVault::new("native-recycle-missing");
         let rel = write(&v, "其他", "缺项测试", "原始内容").unwrap();
         let original = fs::read(v.0.join(&rel)).unwrap();
-        let images = delete_note_at(&v.0, &rel, "原始内容").unwrap();
+        let images = delete_note_at(&v.0, &rel, "原始内容", &mut RecycleBatch::start()).unwrap();
         let missing = restore_note_at(&v.0, &rel, &["附件/从未存在.png".into()]);
         let note_still_deleted = !v.0.join(&rel).exists();
         restore_note_at(&v.0, &rel, &images).unwrap();
@@ -4273,6 +4590,10 @@ cover: \"../附件/2026-10/a.png\"
         assert_eq!(
             percent_encode(r"D:\库\a b.md"),
             "D%3A%5C%E5%BA%93%5Ca%20b.md"
+        );
+        assert_eq!(
+            obsidian_note_url(Path::new("/Users/test/示例库/a b#1.md")),
+            "obsidian://open?path=%2FUsers%2Ftest%2F%E7%A4%BA%E4%BE%8B%E5%BA%93%2Fa%20b%231.md"
         );
     }
 

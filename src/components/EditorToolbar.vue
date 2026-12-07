@@ -5,7 +5,8 @@ import { vPress } from './pressFeedback'
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import type { Editor } from '@tiptap/vue-3'
 import { Undo2, Redo2, Bold, Highlighter, ListBullet, ListOrdered, Quote, Image } from './icons'
-import { HIGHLIGHT_KEY } from '../editor/highlight'
+import { HIGHLIGHT_ARIA_KEY, HIGHLIGHT_KEY } from '../editor/highlight'
+import { isMac, shortcutLabel } from '../shell/platform'
 
 const props = defineProps<{ editor: Editor; canInsertImage?: boolean }>()
 const emit = defineEmits<{ insertImage: [] }>()
@@ -31,7 +32,7 @@ const setHeading = () => props.editor.chain().focus().setHeading({ level: 3 }).r
       v-press="'icon'"
       class="tool"
       aria-label="撤销"
-      title="撤销（Ctrl+Z）"
+      :title="`撤销（${shortcutLabel('Ctrl+Z')}）`"
       :disabled="!canUndo()"
       @click="editor.chain().focus().undo().run()"
     >
@@ -41,7 +42,7 @@ const setHeading = () => props.editor.chain().focus().setHeading({ level: 3 }).r
       v-press="'icon'"
       class="tool"
       aria-label="重做"
-      title="重做（Ctrl+Y）"
+      :title="`重做（${shortcutLabel(isMac ? 'Ctrl+Shift+Z' : 'Ctrl+Y')}）`"
       :disabled="!canRedo()"
       @click="editor.chain().focus().redo().run()"
     >
@@ -49,14 +50,20 @@ const setHeading = () => props.editor.chain().focus().setHeading({ level: 3 }).r
     </button>
     <span class="divider" />
     <div class="segmented" role="group" aria-label="段落类型">
-      <button v-press="'icon'" class="seg" :class="{ on: !isHeading() }" title="正文（Ctrl+Alt+0）" @click="setText">
+      <button
+        v-press="'icon'"
+        class="seg"
+        :class="{ on: !isHeading() }"
+        :title="`正文（${shortcutLabel('Ctrl+Alt+0')}）`"
+        @click="setText"
+      >
         <span class="press-content">正文</span>
       </button>
       <button
         v-press="'icon'"
         class="seg"
         :class="{ on: isHeading() }"
-        title="小标题（Ctrl+Alt+3）"
+        :title="`小标题（${shortcutLabel('Ctrl+Alt+3')}）`"
         @click="setHeading"
       >
         <span class="press-content">小标题</span>
@@ -68,7 +75,7 @@ const setHeading = () => props.editor.chain().focus().setHeading({ level: 3 }).r
       class="tool"
       :class="{ on: active('bold') }"
       aria-label="加粗"
-      title="加粗（Ctrl+B）"
+      :title="`加粗（${shortcutLabel('Ctrl+B')}）`"
       @click="editor.chain().focus().toggleBold().run()"
     >
       <Bold :size="16" />
@@ -80,7 +87,7 @@ const setHeading = () => props.editor.chain().focus().setHeading({ level: 3 }).r
       aria-label="高亮"
       :aria-pressed="active('highlight')"
       :title="`高亮（${HIGHLIGHT_KEY}）`"
-      :aria-keyshortcuts="HIGHLIGHT_KEY"
+      :aria-keyshortcuts="HIGHLIGHT_ARIA_KEY"
       :disabled="!hasSelection()"
       @click="editor.chain().focus().toggleHighlight().run()"
     >
@@ -91,7 +98,7 @@ const setHeading = () => props.editor.chain().focus().setHeading({ level: 3 }).r
       class="tool"
       :class="{ on: active('bulletList') }"
       aria-label="无序列表"
-      title="无序列表（Ctrl+Shift+8）"
+      :title="`无序列表（${shortcutLabel('Ctrl+Shift+8')}）`"
       @click="editor.chain().focus().toggleBulletList().run()"
     >
       <ListBullet :size="16" />
@@ -101,7 +108,7 @@ const setHeading = () => props.editor.chain().focus().setHeading({ level: 3 }).r
       class="tool"
       :class="{ on: active('orderedList') }"
       aria-label="编号列表"
-      title="编号列表（Ctrl+Shift+7）"
+      :title="`编号列表（${shortcutLabel('Ctrl+Shift+7')}）`"
       @click="editor.chain().focus().toggleOrderedList().run()"
     >
       <ListOrdered :size="16" />
@@ -111,7 +118,7 @@ const setHeading = () => props.editor.chain().focus().setHeading({ level: 3 }).r
       class="tool"
       :class="{ on: active('blockquote') }"
       aria-label="引用"
-      title="引用（Ctrl+Shift+B）"
+      :title="`引用（${shortcutLabel('Ctrl+Shift+B')}）`"
       @click="editor.chain().focus().toggleBlockquote().run()"
     >
       <Quote :size="16" />

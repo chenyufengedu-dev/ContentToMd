@@ -1,0 +1,12 @@
+{
+  "identifier": "com.contenttomd.desktop",
+  "bundle": {
+    "targets": ["dmg"],
+    "icon": ["icons/icon.icns"],
+    "createUpdaterArtifacts": true,
+    "macOS": {
+      "minimumSystemVersion": "14.4",
+      "signingIdentity": "-"
+    }
+  }
+}

@@ -376,6 +376,45 @@ it('分段转写失败后只重试未完成的音频段', async () => {
   expect(calls).toEqual([1, 2, 2])
   expect(job.transcript).toBe(CLEANED + '\n这是转写得到的第二部分。')
 })
+it('视频解码失败后，用系统提取的音频继续转写和整理', async () => {
+  const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
+  const fallbackAudio = new ArrayBuffer(16)
+  const readFallbackAudio = vi.fn().mockResolvedValue(fallbackAudio)
+  const samples = new Float32Array([0.5, -0.5])
+  vi.stubGlobal(
+    'AudioContext',
+    class {
+      async decodeAudioData(bytes: ArrayBuffer) {
+        if (bytes !== fallbackAudio) throw new Error('MOV audio track unavailable')
+        return { duration: 1 }
+      }
+      async close() {}
+    },
+  )
+  vi.stubGlobal(
+    'OfflineAudioContext',
+    class {
+      destination = {}
+      createBufferSource() {
+        return { connect() {}, start() {} }
+      }
+      async startRendering() {
+        return { getChannelData: () => samples }
+      }
+    },
+  )
+  const job = newJob('测试.mov', '视频', '要点提炼')
+  try {
+    await runJob(job, { ...ctx(fetch), readFallbackAudio })
+  } finally {
+    vi.unstubAllGlobals()
+  }
+  expect(readFallbackAudio).toHaveBeenCalledTimes(1)
+  expect(calls.asr).toBe(1)
+  expect(job.transcript).toBe(CLEANED)
+  expect(job.draft?.title).toBe(AI_RESULT.title)
+})
+
 describe('视频视觉收藏', () => {
   it('视频有画面但读不到音轨时，不调用服务，直接生成可编辑的说明', async () => {
     const job = newJob('网页动效.mp4', '视频', '视觉收藏')

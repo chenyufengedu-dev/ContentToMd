@@ -186,9 +186,16 @@ export function storeLabel(c: Config): string {
 }
 
 /** 笔记和附件实际写入的文件夹 */
+export function joinCollectionPath(root: string, ...parts: string[]): string {
+  const separator = root.startsWith('/') ? '/' : '\\'
+  if (parts.length === 0) return root
+  const base = root.endsWith(separator) ? root.slice(0, -1) : root
+  return [base, ...parts].join(separator)
+}
+
 export function notesRoot(c: Config): string {
   const sub = c.vault.kind === 'obsidian' ? c.vault.subfolder.split(/[\\/]/).filter((p) => p.trim()) : []
-  return [c.vaultPath, ...sub.map((p) => p.trim())].join('\\')
+  return joinCollectionPath(c.vaultPath, ...sub.map((p) => p.trim()))
 }
 
 /** 检查 Obsidian 仓库里的子文件夹（可以多层，用 / 或 \ 分开）；没问题时返回 null */

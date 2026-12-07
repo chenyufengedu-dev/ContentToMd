@@ -34,6 +34,7 @@ import {
   findMovedNote,
 } from '../shell/tauri'
 import type { DeletedNote } from '../shell/tauri'
+import { isMac, systemTrashName } from '../shell/platform'
 import { RECOVERY_CLEAR_ERROR, type NoteRecovery, type RecoveryMedia } from '../core/noteRecovery'
 import ConfirmPage, { type EditInfo } from './ConfirmPage.vue'
 import NoticeDialog from '../components/NoticeDialog.vue'
@@ -734,7 +735,10 @@ async function remove() {
     @cancel="askDelete = false"
     @ok="remove"
   >
-    <p>笔记及仅由它引用的图片将移入 Windows 回收站。删除后可撤销，也可从回收站恢复。</p>
+    <p v-if="isMac">
+      笔记及仅由它引用的图片将移入{{ systemTrashName }}。删除后可撤销，也可从{{ systemTrashName }}恢复。
+    </p>
+    <p v-else>笔记及仅由它引用的图片将移入 {{ systemTrashName }}。删除后可撤销，也可从回收站恢复。</p>
     <p v-if="deleteError" class="err"><CircleAlert :size="14" aria-hidden="true" />{{ deleteError }}</p>
   </NoticeDialog>
 

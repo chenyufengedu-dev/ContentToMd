@@ -1,11 +1,5 @@
+use crate::ClipboardText;
 use clipboard_win::{formats, options::NoClear, raw, Clipboard, Format, Getter, Setter};
-
-#[derive(serde::Serialize)]
-pub struct ClipboardText {
-    text: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    html: Option<String>,
-}
 
 #[tauri::command]
 pub fn read_clipboard(include_html: bool) -> Result<ClipboardText, String> {

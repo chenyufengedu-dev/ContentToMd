@@ -125,6 +125,16 @@ describe('收藏库连接', () => {
     expect(notesRoot({ ...c, vault: { kind: 'obsidian', subfolder: '' } })).toBe('D:\\笔记')
   })
 
+  it('Mac 上能读取旧配置中的反斜杠并拼成系统路径', () => {
+    const c = {
+      ...defaultConfig(),
+      vaultPath: '/Users/test/笔记/',
+      vault: { kind: 'obsidian' as const, subfolder: '收藏\\抖音' },
+    }
+    expect(notesRoot(c)).toBe('/Users/test/笔记/收藏/抖音')
+    expect(notesRoot({ ...c, vaultPath: '/' })).toBe('/收藏/抖音')
+  })
+
   it('子文件夹不能跳出仓库', () => {
     expect(checkSubfolder('')).toBeNull()
     expect(checkSubfolder('收藏/抖音')).toBeNull()

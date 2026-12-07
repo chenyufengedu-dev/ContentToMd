@@ -7,12 +7,17 @@ pub fn track(window: &WebviewWindow) {
     let window_copy = window.clone();
     std::thread::spawn(move || {
         persist_changes(receiver, || {
-            if window_copy.is_minimized().unwrap_or(true) {
-                return;
+            #[cfg(target_os = "macos")]
+            {
+                // AppKit 的窗口事件也会访问插件状态。避免后台线程持锁等主线程查询窗口。
+                let window = window_copy.clone();
+                if let Err(error) = window_copy.run_on_main_thread(move || save_if_visible(&window))
+                {
+                    eprintln!("无法保存窗口状态：{error}");
+                }
             }
-            if let Err(error) = window_copy.app_handle().save_window_state(flags()) {
-                eprintln!("无法保存窗口状态：{error}");
-            }
+            #[cfg(not(target_os = "macos"))]
+            save_if_visible(&window_copy);
         });
     });
     window.on_window_event(move |event| {
@@ -21,6 +26,15 @@ pub fn track(window: &WebviewWindow) {
             let _ = sender.try_send(());
         }
     });
+}
+
+fn save_if_visible(window: &WebviewWindow) {
+    if window.is_minimized().unwrap_or(true) {
+        return;
+    }
+    if let Err(error) = window.app_handle().save_window_state(flags()) {
+        eprintln!("无法保存窗口状态：{error}");
+    }
 }
 
 fn persist_changes(receiver: mpsc::Receiver<()>, mut save: impl FnMut()) {

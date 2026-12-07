@@ -25,6 +25,7 @@ import {
 import { testService } from '../core/services'
 import CopyErrorButton from '../components/CopyErrorButton.vue'
 import { describeError } from '../core/errors'
+import { isMac, systemCredentialStoreName, systemTrashName, trashName } from '../shell/platform'
 import {
   saveConfig,
   pickFolder,
@@ -930,14 +931,14 @@ async function confirmRemove() {
           await restoreDomain(root, d.name, images, recycleIds)
           domainError.value += ' 删除未生效，文件夹已恢复。'
         } catch (e) {
-          domainError.value += ` 自动恢复失败。请从 Windows 回收站恢复“${d.name}”及相关图片。详情：${String(e)}`
+          domainError.value += ` 自动恢复失败。请从 ${systemTrashName}恢复“${d.name}”及相关图片。详情：${String(e)}`
         }
       }
       return
     }
     domainUndoToast = toast(
       deleted
-        ? `已删除领域“${d.name}”，${a.contents.notes ? `文件夹及 ${a.contents.notes} 篇笔记` : '文件夹'}已移入回收站。`
+        ? `已删除领域“${d.name}”，${a.contents.notes ? `文件夹及 ${a.contents.notes} 篇笔记` : '文件夹'}已移入${trashName}。`
         : `已删除领域“${d.name}”。`,
       {
         action:
@@ -946,7 +947,7 @@ async function confirmRemove() {
                 label: '撤销',
                 run: async () => {
                   if (savedRoot() !== root) {
-                    toast('收藏库已切换，请切回原收藏库后从回收站恢复。', { kind: 'error' })
+                    toast(`收藏库已切换，请切回原收藏库后从${trashName}恢复。`, { kind: 'error' })
                     return
                   }
                   if (domainBusy.value || saving.value) {
@@ -1376,13 +1377,13 @@ onMounted(() => {
       <p v-if="askRemove.changed" class="field-error">领域里的文件有变化，请重新确认。</p>
       <template v-if="askRemove.contents.revision">
         <p>
-          整个领域文件夹将移入 Windows 回收站，包含 {{ askRemove.contents.notes }} 篇笔记和
+          整个领域文件夹将移入 {{ systemTrashName }}，包含 {{ askRemove.contents.notes }} 篇笔记和
           {{ askRemove.contents.otherFiles }} 个其他文件。
         </p>
-        <p>仅由这些笔记引用的附件也会移入回收站。</p>
+        <p>仅由这些笔记引用的附件也会移入{{ trashName }}。</p>
       </template>
       <template v-else>
-        <p>将删除该领域设置；如有同名文件夹，也会移入 Windows 回收站。</p>
+        <p>将删除该领域设置；如有同名文件夹，也会移入 {{ systemTrashName }}。</p>
         <p>删除后可在提示条中撤销。</p>
       </template>
     </NoticeDialog>
@@ -1627,7 +1628,8 @@ onMounted(() => {
       <ul class="privacy">
         <li>只把你放进来的内容和“本次要求”发给你自己配置的 AI 服务，其他笔记和电脑信息都不发送。</li>
         <li>软件没有自己的服务器，不收集任何使用数据。</li>
-        <li>密钥只保存在本机的 Windows 凭据管理器里。</li>
+        <li v-if="isMac">密钥只保存在本机的{{ systemCredentialStoreName }}里。</li>
+        <li v-else>密钥只保存在本机的 {{ systemCredentialStoreName }}里。</li>
       </ul>
     </SettingCard>
 

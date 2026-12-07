@@ -4,7 +4,7 @@ import { OTHER_DOMAIN_ID } from './config'
 export const WELCOME_TITLE = '欢迎使用 ContentToMd'
 
 /** 本地说明笔记，不调用模型或产生服务费用。 */
-export function buildWelcomeNote(domain: string, created: string): string {
+export function buildWelcomeNote(domain: string, created: string, system: string): string {
   return buildMarkdown(
     {
       title: WELCOME_TITLE,
@@ -25,7 +25,7 @@ export function buildWelcomeNote(domain: string, created: string): string {
 保存成功页显示本条估算费用，设置页可查看本月和累计费用。先在设置里填写服务商单价，没填时会显示价格未知；实际扣费以服务商账单为准。
 
 ## 遇到问题
-使用过程中如遇问题，可通过“设置 → 关于 → 反馈问题”联系作者。反馈时请提供操作步骤、截图、软件版本和 Windows 版本，请勿包含 API 密钥或私人内容。`,
+使用过程中如遇问题，可通过“设置 → 关于 → 反馈问题”联系作者。反馈时请提供操作步骤、截图、软件版本和 ${system} 版本，请勿包含 API 密钥或私人内容。`,
       image_captions: [],
     },
     { domain, type: '文字', mode: '原文精修', source: '', platform: '', author: '', created, cover: '' },

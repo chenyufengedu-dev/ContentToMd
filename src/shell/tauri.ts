@@ -7,7 +7,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { open } from '@tauri-apps/plugin-dialog'
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
 import type { Config } from '../core/config'
-import { inspectCollectionDomains, notesRoot } from '../core/config'
+import { inspectCollectionDomains, joinCollectionPath, notesRoot } from '../core/config'
 import type { Fetch } from '../core/services'
 import type { Job } from '../core/pipeline'
 import { DRAFT_JSON, toDraft, type DraftData } from '../core/draft'
@@ -130,7 +130,7 @@ export const dirExists = (path: string) => invoke<boolean>('dir_exists', { path 
 /** “其他”可以对应库根目录。空目的地让外壳直接在根目录写入。 */
 export async function noteDestination(root: string, domain: string, staysAtRoot = false): Promise<string> {
   if (domain !== '其他') return domain
-  return staysAtRoot || !(await dirExists(root + '\\其他')) ? '' : domain
+  return staysAtRoot || !(await dirExists(joinCollectionPath(root, domain))) ? '' : domain
 }
 export const folderHasNotes = (path: string) => invoke<boolean>('folder_has_notes', { path })
 export async function inspectCollection(config: Config): Promise<{ config: Config; hasNotes: boolean }> {
@@ -229,6 +229,25 @@ export const writeNote = (vault: string, domain: string, title: string, date: st
   invoke<string>('write_note', { vault, domain, title, date, content })
 /** 图片写进 收藏库/附件/年-月/；图片内容直接放在请求体里，参数放请求头（见 main.rs 的 write_attachment） */
 const ATTACHMENT_CHUNK = 4 * 1024 ** 2
+
+/** WebKit 读不到 MOV 音轨时，将视频逐块送到 Mac 的系统转换器。 */
+export async function readMacMovieAudio(file: File, signal: AbortSignal): Promise<ArrayBuffer> {
+  const upload = crypto.randomUUID().replaceAll('-', '')
+  try {
+    for (let offset = 0; offset < file.size; offset += ATTACHMENT_CHUNK) {
+      signal.throwIfAborted()
+      const bytes = new Uint8Array(await file.slice(offset, offset + ATTACHMENT_CHUNK).arrayBuffer())
+      signal.throwIfAborted()
+      await invoke('stage_movie_chunk', bytes, { headers: { upload, offset: String(offset) } })
+    }
+    signal.throwIfAborted()
+    const audio = await invoke<ArrayBuffer>('finish_movie_audio', { upload })
+    signal.throwIfAborted()
+    return audio
+  } finally {
+    await invoke('discard_movie_audio', { upload }).catch(() => {})
+  }
+}
 
 export async function readVideoAttachment(root: string, relPath: string, signal?: AbortSignal): Promise<Blob> {
   const parts: ArrayBuffer[] = []
@@ -345,3 +364,4 @@ export const guardClose = async (shouldAsk: () => boolean, ask: () => void) => {
 }
 /** 确认后真正关闭，不再触发上面的询问 */
 export const destroyWindow = () => invoke<void>('destroy_window')
+export const restartAfterUpdate = () => invoke<void>('restart_after_update')

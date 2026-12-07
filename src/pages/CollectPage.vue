@@ -34,8 +34,10 @@ import {
   httpFetch,
   listVaultTags,
   loadDraft,
+  readMacMovieAudio,
   saveDraft,
 } from '../shell/tauri'
+import { collectShortcut, hasPrimaryModifier, isMac } from '../shell/platform'
 import { fromDraft, type DraftData } from '../core/draft'
 import NoticeDialog from '../components/NoticeDialog.vue'
 import ConfirmPage, { type SavedNote } from './ConfirmPage.vue'
@@ -359,7 +361,7 @@ function onPick(e: Event) {
   accept([...(input.files ?? [])])
   input.value = ''
 }
-/** Ctrl+V 粘贴截图；剪贴板里的图片没有像样的文件名，按顺序起名 */
+/** 粘贴截图；剪贴板里的图片没有像样的文件名，按顺序起名 */
 function onPaste(e: ClipboardEvent) {
   if (!props.active || phase.value !== 'drop') return
   const target = e.target as HTMLElement
@@ -569,16 +571,21 @@ async function run(useDefault = false) {
   ticker = window.setInterval(() => (now.value = Date.now()), 500)
   let doneSteps = job.value.steps.filter((s) => s.status === 'done').length
   try {
+    const cancel = abort.signal
     await runJob(job.value, {
       config: props.config,
       prompts,
       existingTags: existingTags.value,
       fetch: httpFetch,
       readFile: () => f!.arrayBuffer(),
+      readFallbackAudio:
+        isMac && job.value.type === '视频' && f?.name.toLowerCase().endsWith('.mov')
+          ? () => readMacMovieAudio(f, cancel)
+          : undefined,
       videoHasPicture: job.value.type === '视频' ? videoHasPicture : undefined,
       toAiUrl: toAiDataUrl,
       readPixels,
-      cancel: abort.signal,
+      cancel,
       // 费用记录写不进去不打断处理
       onUsage: (rec) => void appendUsage(rec).catch(() => {}),
       onUpdate: () => {
@@ -696,11 +703,14 @@ function next() {
   phase.value = 'drop'
 }
 
-// 快捷键：Ctrl+Enter 开始处理（方案第 11 节）
+// 按快捷键开始处理或继续收藏。
 function onKey(e: KeyboardEvent) {
-  if (!props.active || !(e.ctrlKey && e.key === 'Enter')) return
-  if (phase.value === 'drop') start()
-  else if (phase.value === 'saved') next()
+  if (!props.active || !hasPrimaryModifier(e) || e.key !== 'Enter') return
+  if (phase.value === 'drop' || phase.value === 'saved') {
+    e.preventDefault()
+    if (phase.value === 'drop') void start()
+    else next()
+  }
 }
 onMounted(() => {
   window.addEventListener('keydown', onKey)
@@ -941,7 +951,9 @@ onBeforeUnmount(() => {
             @click="missingService ? emit('goSettings') : start()"
           >
             <template v-if="missingService && hasContent">去配置服务</template>
-            <template v-else>开始处理 <span class="muted-on-primary">Ctrl+Enter</span></template>
+            <template v-else
+              >开始处理 <span class="muted-on-primary">{{ collectShortcut }}</span></template
+            >
           </button>
         </div>
       </div>
