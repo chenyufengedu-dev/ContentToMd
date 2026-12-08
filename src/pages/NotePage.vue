@@ -74,7 +74,8 @@ const recoveryConflict = computed(
     pendingRecovery.value.originalText !== recoveryFile.value.originalText,
 )
 const comparingRecovery = ref(false)
-const versionChoice = ref<'draft' | 'file'>()
+// 默认选中没保存的内容：打开它不会改动文件，也不会丢东西
+const versionChoice = ref<'draft' | 'file'>('draft')
 const confirmingRecoveryFile = ref(false)
 async function openSelectedVersion() {
   if (restoringRecovery.value || refreshing.value) return
@@ -84,13 +85,13 @@ async function openSelectedVersion() {
       await chooseRecovery(true)
       if (!pendingRecovery.value) {
         comparingRecovery.value = false
-        versionChoice.value = undefined
+        versionChoice.value = 'draft'
       }
     }
-  } else if (versionChoice.value === 'draft') {
+  } else if (localPreview.value && versionChoice.value === 'draft') {
     viewingFileVersion.value = false
-    versionChoice.value = undefined
-  } else if (versionChoice.value === 'file' || !localPreview.value) {
+    versionChoice.value = 'draft'
+  } else {
     if (isDirty.value) askReload.value = true
     else await reloadFromDisk()
   }
@@ -100,7 +101,7 @@ async function confirmRecoveryFile() {
     await openRecoveryFile()
     if (!pendingRecovery.value) {
       comparingRecovery.value = false
-      versionChoice.value = undefined
+      versionChoice.value = 'draft'
     }
   } finally {
     confirmingRecoveryFile.value = false
@@ -736,7 +737,7 @@ async function inspectFileVersion() {
   }
   if (external.value?.version) {
     askFileSave.value = false
-    versionChoice.value = undefined
+    versionChoice.value = 'draft'
     viewingFileVersion.value = true
     return
   }
@@ -1062,7 +1063,6 @@ async function remove() {
     :title="localPreview || comparingRecovery ? '对比两个版本' : FILE_VERSION"
     :cancel-text="comparingRecovery ? '返回版本选择' : '返回编辑'"
     :ok-text="localPreview || comparingRecovery ? '打开选中版本' : '打开外部修改版本'"
-    :ok-disabled="(comparingRecovery || !!localPreview) && !versionChoice"
     :busy="refreshing || restoringRecovery"
     @cancel="comparingRecovery ? (comparingRecovery = false) : (viewingFileVersion = false)"
     @ok="openSelectedVersion"
@@ -1179,7 +1179,6 @@ async function remove() {
     cancel-text="对比两个版本"
     neutral-text="返回收藏库"
     ok-text="打开选中版本"
-    :ok-disabled="!versionChoice"
     :busy="restoringRecovery"
     @neutral="emit('back', false)"
     @ok="openSelectedVersion"

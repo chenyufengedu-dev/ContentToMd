@@ -2188,7 +2188,13 @@ onBeforeUnmount(() => {
             </div>
             <div v-if="edit" class="note-file-actions" role="group" aria-label="Markdown 源文件">
               <h3>Markdown 源文件</h3>
-              <button v-press class="btn btn-secondary reveal-note" :disabled="saving" @click="revealMarkdown">
+              <button
+                v-press
+                type="button"
+                class="link attachment-add reveal-note"
+                :disabled="saving"
+                @click="revealMarkdown"
+              >
                 <Folder :size="14" aria-hidden="true" />在资源管理器中显示
               </button>
             </div>
@@ -3243,6 +3249,11 @@ button.video-thumb {
   gap: var(--sp-1);
   margin: 0;
 }
+.attachment-add,
+.fact dd > .link:last-child {
+  /* 文字右边和上下的内容对齐 */
+  padding-inline-end: 0;
+}
 .attachment-add {
   display: inline-flex;
   align-items: center;
@@ -3575,7 +3586,9 @@ button.video-thumb {
   font-size: var(--fs-sm);
 }
 .note-file-actions {
-  display: grid;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: var(--sp-2);
   margin-top: var(--sp-4);
   padding-top: var(--sp-4);
@@ -3584,9 +3597,6 @@ button.video-thumb {
 .note-file-actions h3 {
   margin: 0;
   font-size: var(--fs-md);
-}
-.note-file-actions svg {
-  margin-right: var(--sp-2);
 }
 .btn-delete {
   color: var(--err);
