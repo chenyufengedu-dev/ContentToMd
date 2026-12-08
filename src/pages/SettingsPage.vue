@@ -635,7 +635,8 @@ watch(
   () => draft.vaultPath,
   async (p) => {
     pathIsVault.value = null
-    const r = p ? await dirExists(`${p}\\.obsidian`).catch(() => false) : false
+    const sep = p.includes('\\') ? '\\' : '/'
+    const r = p ? await dirExists(`${p}${sep}.obsidian`).catch(() => false) : false
     if (draft.vaultPath === p) pathIsVault.value = r // 查的过程中路径又变了，丢掉旧结果
   },
   { immediate: true },

@@ -885,7 +885,7 @@ onBeforeUnmount(() => {
         </p>
 
         <label class="field">
-          <span class="field-label">来源链接<span class="optional"> · 选填</span></span>
+          <span class="field-label">来源链接<span class="optional"> 选填</span></span>
           <span class="input link-input">
             <Link2 v-if="!source" :size="16" aria-hidden="true" />
             <input
@@ -922,7 +922,7 @@ onBeforeUnmount(() => {
         </div>
 
         <label class="field">
-          <span class="field-label">本次要求<span class="optional"> · 选填</span></span>
+          <span class="field-label">本次要求<span class="optional"> 选填</span></span>
           <span class="input textarea">
             <textarea
               v-model="request"

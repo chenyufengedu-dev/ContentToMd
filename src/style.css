@@ -84,10 +84,10 @@
   --shadow-pop: 0 8px 28px rgb(16 24 40 / 12%), 0 1px 3px rgb(16 24 40 / 6%); /* 下拉菜单、编辑栏、提示气泡 */
 
   /* ---- 圆角（调节页：圆角） ---- */
-  --radius-sm: 6px; /* 小按钮、菜单项 */
-  --radius-md: 10px; /* 输入框、下拉框、按钮 */
-  --panel-radius: 14px; /* 纸面和右栏 */
-  --radius-chip: 8px; /* 标签、关键词 */
+  --radius-sm: 8px; /* 小按钮、菜单项 */
+  --radius-md: 12px; /* 输入框、下拉框、按钮 */
+  --panel-radius: 18px; /* 纸面和右栏 */
+  --radius-chip: 10px; /* 标签、关键词 */
   --radius-num: 50%; /* 小标题序号 */
   --radius-pill: 999px; /* 角标、胶囊 */
 

@@ -10,6 +10,7 @@ import { Minus, Square, X } from './icons'
 import { minimizeWindow, toggleMaximizeWindow, closeWindow } from '../shell/tauri'
 import { toast } from './useToast'
 import { isMac } from '../shell/platform'
+import art from '../assets/about-art.json'
 
 /** onlySettings：第一次使用、还没配置完时只能停在设置页 */
 const props = defineProps<{ page: Page; onlySettings: boolean; hideNavigation?: boolean }>()
@@ -30,8 +31,8 @@ const PAGES: { id: Page; label: string }[] = [
 </script>
 
 <template>
-  <header class="titlebar" :class="{ 'mac-titlebar': isMac }" :data-tauri-drag-region="!isMac || undefined">
-    <div class="brand" :data-tauri-drag-region="!isMac && !updates?.update.value ? true : undefined">
+  <header class="titlebar" :class="{ 'mac-titlebar': isMac }" data-tauri-drag-region>
+    <div class="brand" :data-tauri-drag-region="!updates?.update.value ? true : undefined">
       <button
         v-if="updates?.update.value"
         class="update-entry brand-update"
@@ -40,11 +41,21 @@ const PAGES: { id: Page; label: string }[] = [
         @click="updates.open()"
       >
         <img class="logo" src="../assets/app-mark.svg" alt="" />
-        <span class="brand-name">ContentToMd</span>
+        <svg class="brand-name-svg" viewBox="130 34 17280 2780" aria-label="ContentToMd" role="img">
+          <path v-for="(letter, i) in art.letters" :key="i" :d="letter.outline" fill="currentColor" />
+        </svg>
       </button>
       <template v-else>
         <img class="logo" src="../assets/app-mark.svg" alt="" />
-        <span class="brand-name" :data-tauri-drag-region="!isMac || undefined">ContentToMd</span>
+        <svg
+          class="brand-name-svg"
+          viewBox="130 34 17280 2780"
+          aria-label="ContentToMd"
+          role="img"
+          data-tauri-drag-region
+        >
+          <path v-for="(letter, i) in art.letters" :key="i" :d="letter.outline" fill="currentColor" />
+        </svg>
       </template>
     </div>
     <nav v-if="!hideNavigation" class="nav" aria-label="页面">
@@ -96,6 +107,11 @@ const PAGES: { id: Page; label: string }[] = [
   height: var(--brand-logo-size);
   width: auto;
 }
+@media (prefers-color-scheme: dark) {
+  .logo {
+    filter: brightness(0) invert(1);
+  }
+}
 .brand-update {
   display: inline-flex;
   align-items: center;
@@ -108,19 +124,16 @@ const PAGES: { id: Page; label: string }[] = [
   inset: 1px 0 auto auto;
   transform: translateX(100%);
 }
-.brand-name {
-  line-height: 1;
+.titlebar.mac-titlebar {
+  justify-content: flex-end;
+  padding-left: 76px;
+  padding-right: var(--sp-4);
 }
-.titlebar:not(.mac-titlebar) .brand-name {
-  /* 艺术体：Gabriola（Windows 自带，装饰书法、基本直立），不用斜体字，免得和向右斜的羽毛方向叠在一起 */
-  font-family: 'Gabriola', 'Palatino Linotype', serif;
-  font-size: var(--brand-font-size);
-  transform: translateY(var(--brand-baseline-offset));
-}
-.mac-titlebar .brand-name {
-  font-family: system-ui, sans-serif;
-  font-size: var(--fs-xl);
-  font-weight: var(--fw-label);
+.brand-name-svg {
+  height: 14px;
+  width: auto;
+  display: block;
+  transform: translateY(1px);
 }
 .nav {
   --nav-item-height: calc(var(--h-xs) + var(--sp-1));

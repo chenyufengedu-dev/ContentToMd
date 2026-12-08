@@ -1,5 +1,14 @@
 {
   "identifier": "com.contenttomd.desktop",
+  "app": {
+    "windows": [
+      {
+        "decorations": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true
+      }
+    ]
+  },
   "bundle": {
     "targets": ["dmg"],
     "icon": ["icons/icon.icns"],

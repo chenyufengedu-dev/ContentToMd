@@ -3412,8 +3412,8 @@ fn main() {
             .find(|window| window.label == "main")
         {
             window.decorations = true;
-            // 给原生窗口按钮留出独立空间，网页导航从标题栏下方开始。
-            window.title_bar_style = tauri::TitleBarStyle::Transparent;
+            // 沉浸式标题栏：网页内容铺到窗口最顶部，原生红绿灯浮在顶栏左侧。
+            window.title_bar_style = tauri::TitleBarStyle::Overlay;
             window.hidden_title = true;
         }
         context

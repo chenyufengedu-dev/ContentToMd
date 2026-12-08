@@ -3126,6 +3126,7 @@ button.video-thumb {
   border-radius: 0;
   background: none;
   color: var(--faint);
+  white-space: nowrap;
 }
 .tab:focus:not(:focus-visible),
 .tab:active:not(:disabled) {
