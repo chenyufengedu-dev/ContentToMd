@@ -2253,10 +2253,10 @@ onBeforeUnmount(() => {
           :disabled="edit ? saving : undefined"
           @click="edit && revealMarkdown()"
         >
-          <Folder :size="14" aria-hidden="true" />
+          <span v-if="edit" class="flip-icon" aria-hidden="true"><Folder :size="14" /><ExternalLink :size="14" /></span>
+          <Folder v-else :size="14" aria-hidden="true" />
           <span class="save-location">存到：{{ storeLabel(config) }}</span>
           <span class="save-domain">/ {{ domainName }}</span>
-          <ExternalLink v-if="edit" :size="12" aria-hidden="true" />
         </component>
         <div v-if="edit" class="action-row">
           <button v-press="'tactile'" class="btn btn-secondary btn-delete" :disabled="saving" @click="requestRemove">
@@ -3466,6 +3466,28 @@ button.video-thumb {
 }
 .save-to.reveal-note:hover:not(:disabled) .save-domain {
   color: inherit;
+}
+/* 像硬币翻面：平时是文件夹，悬停或键盘聚焦时翻到“打开” */
+.flip-icon {
+  flex: none;
+  display: grid;
+  perspective: 80px;
+}
+.flip-icon svg {
+  grid-area: 1 / 1;
+  backface-visibility: hidden;
+}
+.flip-icon svg:last-child,
+.reveal-note:is(:hover, :focus-visible):not(:disabled) .flip-icon svg:first-child {
+  transform: rotateY(180deg);
+}
+.reveal-note:is(:hover, :focus-visible):not(:disabled) .flip-icon svg:last-child {
+  transform: rotateY(360deg);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .flip-icon svg {
+    transition: transform 280ms ease;
+  }
 }
 .save-to svg {
   flex: none;
