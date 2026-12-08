@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 
-const props = defineProps<{ color: string }>()
+const props = defineProps<{ color: string; custom: boolean }>()
 const emit = defineEmits<{ color: [string]; invalid: [boolean] }>()
 const hue = ref(0)
 const saturation = ref(0)
@@ -21,15 +21,12 @@ function loadHex(color: string) {
     hue.value = (sector * 60 + 360) % 360
   }
 }
-watch(
-  () => props.color,
-  (color) => {
-    if (color === hex.value) return
-    hex.value = color
-    loadHex(color)
-    setInvalid(false)
-  },
-)
+watch([() => props.color, () => props.custom], ([color]) => {
+  if (color === hex.value && !invalid.value) return
+  hex.value = color
+  loadHex(color)
+  setInvalid(false)
+})
 loadHex(props.color)
 
 function setInvalid(value: boolean) {

@@ -493,3 +493,10 @@ it('生成的加粗句末标点移到引号、括号或书名号之前的粗体�
     '**其实闲谈是关系破冰的入门槛**。”接着看。\n\n**提示**。（补充）\n\n**来源**。《说明》',
   )
 })
+
+it('软件笔记在外部改名后使用新标题，自动重名后缀仍保留可读标题', () => {
+  const note = { originalText: '---\ntitle: 原标题\nschema: 1\n---\n正文', title: '原标题', domain: '其他' }
+  expect(parseNoteFile({ ...note, stem: '原标题1' }).title).toBe('原标题1')
+  expect(parseNoteFile({ ...note, stem: '原标题-2026-12-08-2' }).title).toBe('原标题')
+  expect(parseNoteFile({ ...note, originalText: '外部笔记', stem: '外部文件名' }).title).toBe('原标题')
+})

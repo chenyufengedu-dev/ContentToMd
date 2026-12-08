@@ -3,7 +3,15 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, type App } from 'vue'
 import OnboardingPage from './OnboardingPage.vue'
 import { defaultConfig, type Config } from '../core/config'
-import { saveConfig, saveOnboarding, writeNote, pickFolder, inspectCollection } from '../shell/tauri'
+import {
+  saveConfig,
+  saveOnboarding,
+  writeNote,
+  pickFolder,
+  inspectCollection,
+  dirExists,
+  listObsidianVaults,
+} from '../shell/tauri'
 import { testService } from '../core/services'
 import { AppError } from '../core/errors'
 import { toast } from '../components/useToast'
@@ -42,6 +50,11 @@ async function click(text: string) {
   button.click()
   await settle()
 }
+async function mountOnboarding() {
+  app = createApp({ render: () => h(OnboardingPage, { config: defaultConfig(), onDone: done }) })
+  app.mount('#test')
+  await settle()
+}
 beforeEach(async () => {
   vi.useFakeTimers()
   vi.clearAllMocks()
@@ -49,9 +62,7 @@ beforeEach(async () => {
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => setTimeout(() => callback(0), 0))
   vi.stubGlobal('cancelAnimationFrame', clearTimeout)
   document.body.innerHTML = '<div id="test"></div>'
-  app = createApp({ render: () => h(OnboardingPage, { config: defaultConfig(), onDone: done }) })
-  app.mount('#test')
-  await settle()
+  await mountOnboarding()
 })
 afterEach(() => {
   app?.unmount()
@@ -193,4 +204,44 @@ it('连接失败可以原位重试，不要求重新填写同一密钥', async (
   expect(done).toHaveBeenCalled()
   expect(saveOnboarding).toHaveBeenCalledWith({ finished: true, celebrated: false })
   expect(toast).toHaveBeenCalledWith('配置已保存，但欢迎笔记写入失败：Error: 临时收藏库无法写入。', { kind: 'error' })
+})
+
+it.each([
+  ['/Users/test/测试仓库', '/Users/test/测试仓库/.obsidian'],
+  ['C:\\test\\测试仓库', 'C:\\test\\测试仓库\\.obsidian'],
+])('首次引导可保存 Obsidian 仓库 %s', async (vaultPath, markerPath) => {
+  const vaults = vi.mocked(listObsidianVaults)
+  const exists = vi.mocked(dirExists)
+  vaults.mockResolvedValue([{ name: '测试仓库', path: vaultPath }])
+  exists.mockImplementation(async (path) => path === vaultPath || path === markerPath)
+  try {
+    app?.unmount()
+    await mountOnboarding()
+    await click('开始')
+    await vi.advanceTimersByTimeAsync(40)
+    await click('Obsidian 仓库')
+    expect(document.querySelector('.folder-section')).toBeNull()
+    expect(document.querySelector('.obsidian-mark')).toBeNull()
+    await click('选择仓库')
+    const option = document.querySelector<HTMLButtonElement>('button[role=radio]')
+    if (!option) throw new Error('未显示测试仓库')
+    option.click()
+    await settle()
+    await click('普通文件夹')
+    expect(document.querySelector('.folder-section')).not.toBeNull()
+    expect(document.querySelector('.obsidian-section')).toBeNull()
+    await click('Obsidian 仓库')
+    expect(document.querySelector('.folder-section')).toBeNull()
+    await click('下一步')
+    await vi.advanceTimersByTimeAsync(40)
+    await click('暂时跳过')
+    expect(exists).toHaveBeenCalledWith(markerPath)
+    expect(saveConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ vaultPath, vault: { kind: 'obsidian', subfolder: '' } }),
+    )
+    expect(done).toHaveBeenCalled()
+  } finally {
+    vaults.mockResolvedValue([])
+    exists.mockResolvedValue(true)
+  }
 })

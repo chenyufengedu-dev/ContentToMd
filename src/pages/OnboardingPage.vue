@@ -11,6 +11,7 @@ import {
   SERVICE_KINDS,
   SERVICE_LABELS,
   OTHER_DOMAIN_ID,
+  joinCollectionPath,
   notesRoot,
   type ServiceKind,
 } from '../core/config'
@@ -53,6 +54,8 @@ const heading = ref<HTMLElement>()
 const result = ref(false)
 const askSkip = ref(false)
 const folder = ref('')
+const locationKind = ref<'folder' | 'obsidian'>('folder')
+const needsVault = computed(() => locationKind.value === 'obsidian' && !vault.value)
 const contentScroll = ref<HTMLElement>()
 const vaultOpen = ref(false)
 const vaultToggle = ref<HTMLButtonElement>()
@@ -107,9 +110,6 @@ const recommendedState = computed(() => {
 const vaults = ref<{ name: string; path: string }[]>([])
 const subfolderList = ref<string[]>([])
 const selectedVault = computed(() => vaults.value.find((v) => v.path === vault.value))
-const pathLabel = computed(() =>
-  selectedVault.value ? `${selectedVault.value.name} / ${subfolder.value || '仓库根目录'}` : folder.value,
-)
 const canFinish = computed(() =>
   Object.values(services.value).every((s) => (s.kind === 'asr' && !s.apiKey.trim()) || s.status === 'ok'),
 )
@@ -224,6 +224,7 @@ onBeforeUnmount(cancelTests)
 function go(next: number) {
   if (saving.value) return
   if (next < 0 || next > 2) return
+  if (next === 2 && needsVault.value) return
   direction.value = next > step.value ? 'forward' : 'back'
   step.value = next
 }
@@ -234,16 +235,17 @@ async function finish(skip = false) {
   cancelTests()
   try {
     const base = parseConfig(JSON.stringify(props.config))
-    const usingDefault = !vault.value && (!folder.value || folder.value === defaultFolder.value)
+    const chosenVault = locationKind.value === 'obsidian' ? vault.value : ''
+    const usingDefault = !chosenVault && (!folder.value || folder.value === defaultFolder.value)
     const defaultPath = usingDefault ? await defaultCollectionFolder(true) : defaultFolder.value
-    base.vaultPath = vault.value || folder.value || defaultPath
+    base.vaultPath = chosenVault || folder.value || defaultPath
     base.vault = {
-      kind: vault.value ? 'obsidian' : 'folder',
-      subfolder: vault.value ? subfolder.value : '',
+      kind: chosenVault ? 'obsidian' : 'folder',
+      subfolder: chosenVault ? subfolder.value : '',
     }
     if (!(await dirExists(base.vaultPath))) throw new Error('找不到收藏库文件夹，请重新选择。')
     if (base.vault.kind === 'obsidian') {
-      if (!(await dirExists(`${base.vaultPath}\\.obsidian`)))
+      if (!(await dirExists(joinCollectionPath(base.vaultPath, '.obsidian'))))
         throw new Error('这个文件夹已不是 Obsidian 仓库，请重新选择。')
       if (base.vault.subfolder) await ensureSubfolder(base.vaultPath, base.vault.subfolder)
     }
@@ -337,9 +339,6 @@ async function openFolderPicker() {
     const path = await pickFolder(folder.value)
     if (!path) return
     folder.value = path
-    vault.value = ''
-    subfolder.value = ''
-    vaultOpen.value = false
     saveError.value = ''
   } catch (error) {
     saveError.value = String(error)
@@ -409,6 +408,7 @@ function chooseVault(path: string) {
             v-press
             class="round next"
             :aria-label="step === 0 ? '开始' : '下一步'"
+            :disabled="step === 1 && needsVault"
             :title="step === 0 ? '开始' : '下一步'"
             @click="go(step + 1)"
           >
@@ -433,24 +433,39 @@ function chooseVault(path: string) {
                 <p class="eyebrow">开始使用 / 02</p>
                 <h1 ref="heading" tabindex="-1">笔记存在哪里</h1>
                 <p class="subtitle">笔记和图片会保存在这里。</p>
-                <div class="folder-section">
+                <div v-if="vaults.length" class="mode-switch" role="group" aria-label="保存方式">
+                  <span class="mode-thumb" :style="{ '--i': locationKind === 'folder' ? 0 : 1 }" aria-hidden="true" />
+                  <button
+                    v-press
+                    type="button"
+                    :aria-pressed="locationKind === 'folder'"
+                    @click="locationKind = 'folder'"
+                  >
+                    普通文件夹
+                  </button>
+                  <button
+                    v-press
+                    type="button"
+                    :aria-pressed="locationKind === 'obsidian'"
+                    @click="locationKind = 'obsidian'"
+                  >
+                    Obsidian 仓库
+                  </button>
+                </div>
+                <div v-if="locationKind === 'folder'" class="folder-section">
                   <label>收藏库文件夹</label>
                   <div class="path-row">
-                    <div class="path" :title="pathLabel">
-                      <Folder :size="18" /><span>{{ pathLabel }}</span>
+                    <div class="path" :title="folder">
+                      <Folder :size="18" /><span>{{ folder }}</span>
                     </div>
                     <button v-press class="soft" aria-haspopup="dialog" @click="openFolderPicker">更换</button>
                   </div>
                   <p class="helper">文件夹不存在时会自动创建。</p>
                 </div>
-                <div v-if="vaults.length" class="obsidian-section">
+                <div v-else class="obsidian-section">
                   <div class="obsidian-heading">
-                    <svg class="obsidian-mark" viewBox="0 0 24 28" aria-hidden="true">
-                      <path fill="#7c51d1" d="M14 0 3 8 0 19 8 27 20 25 24 10Z" />
-                      <path fill="#aa8bea" d="m14 0-3 12 13-2Z" />
-                      <path fill="#6132ad" d="m11 12 9 13-12 2Z" />
-                      <path fill="#9871df" d="m3 8 8 4-3 15L0 19Z" /></svg
-                    ><span>{{ selectedVault ? 'Obsidian 仓库' : '检测到 Obsidian' }}</span
+                    <Folder :size="18" aria-hidden="true" />
+                    <span>{{ selectedVault?.name ?? 'Obsidian 仓库' }}</span
                     ><button
                       ref="vaultToggle"
                       v-press
@@ -728,7 +743,7 @@ function chooseVault(path: string) {
             v-if="!result && step < 2"
             v-press
             class="skip"
-            :disabled="saving"
+            :disabled="saving || (step === 1 && needsVault)"
             @click="hasUntestedKey ? (askSkip = true) : finish(true)"
           >
             暂时跳过
@@ -1005,11 +1020,6 @@ h1 {
   align-items: center;
   gap: var(--sp-2);
 }
-.obsidian-mark {
-  width: 20px;
-  height: 24px;
-  flex-shrink: 0;
-}
 .obsidian-heading .link {
   padding: var(--sp-1) var(--sp-2);
   margin-left: auto;
@@ -1091,7 +1101,7 @@ h1 {
   top: var(--mode-pad);
   left: var(--mode-pad);
   width: calc((100% - 2 * var(--mode-pad) - var(--mode-gap)) / 2);
-  height: var(--h-md);
+  height: var(--h-xs);
   border-radius: var(--radius-pill);
   background: var(--card);
   box-shadow: var(--shadow-card);
@@ -1101,6 +1111,10 @@ h1 {
 .mode-switch button {
   position: relative;
   flex: 1;
+  min-width: 0;
+  height: var(--h-xs);
+  padding: 0 var(--sp-1);
+  white-space: nowrap;
   border: 0;
   border-radius: var(--radius-pill);
   background: none;
@@ -1110,7 +1124,7 @@ h1 {
   background: none;
   color: var(--fg);
 }
-.mode-switch button[aria-selected='true'] {
+.mode-switch button:is([aria-selected='true'], [aria-pressed='true']) {
   color: var(--accent);
 }
 .provider-heading {

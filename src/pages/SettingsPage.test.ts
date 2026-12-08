@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createApp, nextTick, type App } from 'vue'
 import SettingsPage from './SettingsPage.vue'
-import { defaultConfig, type Config } from '../core/config'
+import { annotationBaseColor, defaultConfig, type Config } from '../core/config'
 import { DEFAULT_PROMPTS, editablePromptText } from '../core/defaultPrompts'
 import {
   saveConfig,
@@ -635,9 +635,10 @@ it('正文标注可预览、取消和撤销，保存样式时保留旧颜色', a
   )
 })
 
-it('标注颜色可以恢复默认', async () => {
+it.each([false, true])('标注颜色可以恢复默认（当前颜色与默认相同：%s）', async (sameColor) => {
+  const defaultColor = annotationBaseColor(defaultConfig())
   const { root, vm } = await mount(undefined, (config) => {
-    config.annotationColor = '#bb5577'
+    config.annotationColor = sameColor ? defaultColor : '#bb5577'
   })
   const card = root.querySelector<HTMLElement>('[data-card=appearance]')!
   card.click()
@@ -650,7 +651,14 @@ it('标注颜色可以恢复默认', async () => {
   }
   await click('正文标注')
   await click('自选颜色')
+  const input = root.querySelector<HTMLInputElement>('input[aria-label=颜色代码]')!
+  input.value = '#xyz'
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+  expect(root.querySelector<HTMLButtonElement>('[role=alertdialog] .primary')?.disabled).toBe(true)
   await click('恢复默认')
+  expect(input.value).toBe(defaultColor)
+  expect(root.querySelector<HTMLButtonElement>('[role=alertdialog] .primary')?.disabled).toBe(false)
   expect(root.querySelector('.annotation-sample')?.getAttribute('style') ?? '').not.toContain('#bb5577')
   await click('完成')
   expect(await vm.save()).toBe(true)

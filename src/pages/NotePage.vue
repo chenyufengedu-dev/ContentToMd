@@ -344,6 +344,7 @@ const external = ref<{
 }>()
 const propertyIssues = ref<string[]>([])
 const askFileSave = ref(false)
+const confirmingOverwrite = shallowRef<FileVersion>()
 const viewingFileVersion = ref(false)
 const askReload = ref(false)
 const copyDomain = ref<number | null>(null)
@@ -354,6 +355,168 @@ const comparisonLimited = ref(false)
 const sameBody = ref(false)
 /** 两个版本里不一样的属性；只改了标签、标题时，光看正文会以为没区别 */
 const fieldDifferences = ref<{ label: string; local: string; file: string }[]>([])
+const summaryDifference = computed(() => fieldDifferences.value.find((field) => field.label === '概括'))
+const comparedFields = computed(() => fieldDifferences.value.filter((field) => field.label !== '概括'))
+type PairedExcerpt = { local: string; file: string }
+function pairExcerpts(changes: NonNullable<ReturnType<typeof diffChars>>) {
+  const excerpts = new Map<(typeof changes)[number], PairedExcerpt>()
+  for (let start = 0; start < changes.length; start++) {
+    if (!changes[start].added && !changes[start].removed) continue
+    let end = start + 1
+    while (end < changes.length && (changes[end].added || changes[end].removed)) end++
+    const lead = changes[start - 1]?.value.split('\n').at(-1) ?? ''
+    const tail = changes[end]?.value.split('\n')[0] ?? ''
+    const cluster = changes.slice(start, end)
+    const excerpt = (text: string) =>
+      JSON.stringify({
+        lead: (lead.length > 12 ? '…' : '') + lead.slice(-12),
+        change: text.slice(0, 52),
+        tail: text.length > 52 ? '…' : tail.slice(0, 12) + (tail.length > 12 ? '…' : ''),
+      })
+    const pair = {
+      local: excerpt(
+        cluster
+          .filter((change) => change.removed)
+          .map((change) => change.value)
+          .join(''),
+      ),
+      file: excerpt(
+        cluster
+          .filter((change) => change.added)
+          .map((change) => change.value)
+          .join(''),
+      ),
+    }
+    for (const change of cluster) excerpts.set(change, pair)
+    start = end - 1
+  }
+  return excerpts
+}
+const summarySegments = computed(() => {
+  const summary = summaryDifference.value
+  if (!summary) return []
+  const before = summary.local || '无'
+  const after = summary.file || '无'
+  const changes = diffChars(before, after, { timeout: 80 })
+  if (!changes) return [[{ value: before }], [{ value: after }]]
+  const excerpts = pairExcerpts(changes)
+  const segments = changes.map((change) => ({ ...change, excerpt: excerpts.get(change) }))
+  return [segments.filter((change) => !change.added), segments.filter((change) => !change.removed)]
+})
+const differenceScroll = ref<HTMLElement>()
+const differenceStops = ref<{ top: number; percent: number; excerpt: PairedExcerpt }[]>([])
+const hoveredDifference = ref<number>()
+const focusedDifference = ref<number>()
+type ExcerptParts = { lead: string; change: string; tail: string }
+const inspectedDifference = computed(() => {
+  const stop = differenceStops.value[hoveredDifference.value ?? focusedDifference.value ?? -1]
+  if (!stop) return
+  // 片段属性由 pairExcerpts 生成，保留截取前就已确定的差异边界。
+  return {
+    percent: stop.percent,
+    local: JSON.parse(stop.excerpt.local) as ExcerptParts,
+    file: JSON.parse(stop.excerpt.file) as ExcerptParts,
+  }
+})
+const comparisonScrollMax = ref(0)
+const comparisonScrollTop = ref(0)
+function updateDifferenceStops() {
+  const scroll = differenceScroll.value
+  comparisonScrollMax.value = scroll && localPreview.value ? Math.max(0, scroll.scrollHeight - scroll.clientHeight) : 0
+  comparisonScrollTop.value = scroll?.scrollTop ?? 0
+  if (!scroll || !comparisonScrollMax.value) {
+    if (differenceStops.value.length) differenceStops.value = []
+    return
+  }
+  const top = scroll.getBoundingClientRect().top
+  const stops: typeof differenceStops.value = []
+  const marks = [...scroll.querySelectorAll('.diff-before, .diff-after')]
+    .flatMap((mark) => {
+      const local = mark.getAttribute('data-diff-local')
+      const file = mark.getAttribute('data-diff-file')
+      if (!local || !file) return []
+      return [...mark.getClientRects()].map((rect) => ({
+        offset: Math.max(0, rect.top - top + scroll.scrollTop),
+        excerpt: { local, file },
+      }))
+    })
+    .sort((first, second) => first.offset - second.offset)
+  for (const { offset, excerpt } of marks) {
+    const percent = (offset / scroll.scrollHeight) * 100
+    if (percent - (stops.at(-1)?.percent ?? -100) < 4) continue
+    stops.push({ top: Math.max(0, offset - 16), percent, excerpt })
+  }
+  if (
+    stops.length !== differenceStops.value.length ||
+    stops.some(
+      (stop, index) =>
+        stop.top !== differenceStops.value[index]?.top ||
+        stop.percent !== differenceStops.value[index]?.percent ||
+        stop.excerpt.local !== differenceStops.value[index]?.excerpt.local ||
+        stop.excerpt.file !== differenceStops.value[index]?.excerpt.file,
+    )
+  )
+    differenceStops.value = stops
+}
+function jumpToDifference(top: number) {
+  const scroll = differenceScroll.value
+  if (!scroll) return
+  scroll.scrollTop = top
+  comparisonScrollTop.value = scroll.scrollTop
+}
+watch(
+  differenceScroll,
+  (scroll, _previous, onCleanup) => {
+    hoveredDifference.value = undefined
+    focusedDifference.value = undefined
+    updateDifferenceStops()
+    if (!scroll || typeof ResizeObserver === 'undefined') return
+    const resize = new ResizeObserver(updateDifferenceStops)
+    resize.observe(scroll)
+    onCleanup(() => resize.disconnect())
+  },
+  { flush: 'post' },
+)
+
+const lineObservers = new WeakMap<HTMLElement, () => void>()
+function drawDifferenceLines(panel: HTMLElement) {
+  const bounds = panel.getBoundingClientRect()
+  const centers: number[] = []
+  for (const mark of panel.querySelectorAll('.diff-before, .diff-after')) {
+    for (const rect of mark.getClientRects()) {
+      const center = Math.round(rect.top - bounds.top + rect.height / 2)
+      if (!centers.some((line) => Math.abs(line - center) <= 3)) centers.push(center)
+    }
+  }
+  panel.style.setProperty(
+    '--diff-line-positions',
+    centers.map((center) => `var(--sp-1) calc(${center}px - var(--fs-sm) / 2)`).join(', ') || '0 0',
+  )
+  panel.style.setProperty(
+    '--diff-line-images',
+    centers.map(() => 'linear-gradient(var(--accent), var(--accent))').join(', ') || 'none',
+  )
+  updateDifferenceStops()
+}
+const vDiffLines = {
+  mounted(panel: HTMLElement) {
+    drawDifferenceLines(panel)
+    const resize =
+      typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(() => drawDifferenceLines(panel))
+    resize?.observe(panel)
+    const content = new MutationObserver(() => drawDifferenceLines(panel))
+    content.observe(panel, { childList: true, subtree: true })
+    lineObservers.set(panel, () => {
+      resize?.disconnect()
+      content.disconnect()
+    })
+  },
+  updated: drawDifferenceLines,
+  unmounted(panel: HTMLElement) {
+    lineObservers.get(panel)?.()
+    lineObservers.delete(panel)
+  },
+}
 type ComparedFields = {
   title: string
   domain: string
@@ -391,9 +554,10 @@ function decorateDifference(local: Editor, disk: Editor) {
   const [before, after] = sides.map(({ text }) => text)
   const changes = diffChars(before, after, { timeout: 80 })
   if (!changes) return false
+  const excerpts = pairExcerpts(changes)
   for (const [index, editor] of [local, disk].entries()) {
     const { positions } = sides[index]
-    const ranges: { start: number; end: number }[] = []
+    const ranges: { start: number; end: number; excerpt?: PairedExcerpt }[] = []
     let cursor = 0
     for (const change of changes) {
       if (index ? change.removed : change.added) continue
@@ -402,7 +566,7 @@ function decorateDifference(local: Editor, disk: Editor) {
         const previous = ranges.at(-1)
         const gap = previous ? sides[index].text.slice(previous.end, cursor) : ''
         if (previous && gap.length <= 2 && !/\s/.test(gap)) previous.end = end
-        else ranges.push({ start: cursor, end })
+        else ranges.push({ start: cursor, end, excerpt: excerpts.get(change) })
       }
       cursor = end
     }
@@ -420,6 +584,8 @@ function decorateDifference(local: Editor, disk: Editor) {
         result.push(
           Decoration.inline(pos + from - offset, pos + to - offset, {
             class: index ? 'diff-after' : 'diff-before',
+            'data-diff-local': ranges[i].excerpt?.local ?? '',
+            'data-diff-file': ranges[i].excerpt?.file ?? '',
           }),
         )
       }
@@ -727,6 +893,7 @@ async function reloadFromDisk() {
 }
 
 function openFileSaveDialog() {
+  confirmingOverwrite.value = undefined
   askFileSave.value = true
   if (!propertyIssues.value.length) void refreshFile(true)
 }
@@ -851,7 +1018,13 @@ const canOverwrite = computed(
 )
 async function overwriteExternalVersion() {
   const approved = external.value?.version
-  if (!approved || !canOverwrite.value || refreshing.value || busy.value) return
+  const confirmed = confirmingOverwrite.value
+  confirmingOverwrite.value = undefined
+  if (!approved || !confirmed || !canOverwrite.value || refreshing.value || busy.value) return
+  if (confirmed.originalText !== approved.originalText || confirmed.fileId !== approved.fileId) {
+    toast('外部修改版本又有更新，请重新确认。')
+    return
+  }
   await refreshFile(true)
   if (loading.signal.aborted || !askFileSave.value) return
   const latest = external.value?.version
@@ -971,7 +1144,7 @@ async function remove() {
   />
 
   <NoticeDialog
-    v-if="askFileSave && canOverwrite"
+    v-if="askFileSave && canOverwrite && confirmingOverwrite === undefined"
     class="align-leading-action"
     title="怎么保存你的修改？"
     neutral-text="继续编辑"
@@ -981,13 +1154,24 @@ async function remove() {
     :busy="busy || refreshing"
     @neutral="askFileSave = false"
     @cancel="saveLocalCopy"
-    @ok="overwriteExternalVersion"
+    @ok="confirmingOverwrite = external?.version"
   >
-    <p>{{ external?.status === 'assets' ? '这篇笔记的附件已在其他软件中更新。' : '这篇笔记已在其他软件中修改。' }}</p>
-    <p>覆盖后，其他软件保存的修改会被替换。</p>
+    <p>{{ external?.status === 'assets' ? '这篇笔记的附件已被外部修改。' : '这篇笔记已被外部修改。' }}</p>
     <button v-press type="button" class="link view-external" :disabled="busy || refreshing" @click="inspectFileVersion">
       查看外部修改版本
     </button>
+  </NoticeDialog>
+  <NoticeDialog
+    v-else-if="askFileSave && confirmingOverwrite !== undefined"
+    title="覆盖文件？"
+    cancel-text="取消"
+    ok-text="确认覆盖"
+    danger
+    :busy="busy || refreshing"
+    @cancel="confirmingOverwrite = undefined"
+    @ok="overwriteExternalVersion"
+  >
+    <p>外部保存的修改会被替换。</p>
   </NoticeDialog>
   <NoticeDialog
     v-else-if="askFileSave"
@@ -1010,9 +1194,9 @@ async function remove() {
             : external?.status === 'moved'
               ? `文件已移到「${external.relative}」。`
               : external?.status === 'changed'
-                ? '这篇笔记已在其他软件中修改。'
+                ? '这篇笔记已被外部修改。'
                 : external?.status === 'assets'
-                  ? '这篇笔记的附件已在其他软件中更新。'
+                  ? '这篇笔记的附件已被外部修改。'
                   : external?.status === 'missing'
                     ? '找不到这篇笔记。文件可能已移走或删除。'
                     : external?.status === 'unavailable'
@@ -1072,37 +1256,129 @@ async function remove() {
     <p v-else-if="localPreview && sameBody">
       {{ fieldDifferences.length ? '正文相同，下面是不同的属性。' : '正文和属性相同，图片、附件或其他内容有改动。' }}
     </p>
-    <div class="external-versions">
-      <section v-if="localPreview">
-        <label class="version-label">
-          <input v-model="versionChoice" type="radio" name="comparison-version" value="draft" />
-          {{ LOCAL_VERSION }}
-        </label>
-        <div v-if="fieldDifferences.length" class="version-fields">
-          <p v-for="field in fieldDifferences" :key="field.label">{{ field.label }}：{{ field.local || '无' }}</p>
-        </div>
-        <EditorContent
-          :editor="localPreview"
-          class="external-preview"
-          :class="{ 'version-selected': versionChoice === 'draft' }"
-          @click="versionChoice = 'draft'"
+    <div class="comparison-scroll" :class="{ 'with-navigation': localPreview }">
+      <div
+        ref="differenceScroll"
+        class="external-versions"
+        @scroll="comparisonScrollTop = differenceScroll?.scrollTop ?? 0"
+      >
+        <section v-if="localPreview">
+          <label class="version-label">
+            <input v-model="versionChoice" type="radio" name="comparison-version" value="draft" />
+            {{ LOCAL_VERSION }}
+          </label>
+          <div v-if="comparedFields.length" class="version-fields">
+            <p v-for="field in comparedFields" :key="field.label">{{ field.label }}：{{ field.local || '无' }}</p>
+          </div>
+          <div
+            v-diff-lines
+            class="external-preview"
+            :class="{ 'version-selected': versionChoice === 'draft' }"
+            @click="versionChoice = 'draft'"
+          >
+            <p v-if="summaryDifference" class="version-summary">
+              <strong>概括</strong>
+              <span
+                v-for="(segment, index) in summarySegments[0]"
+                :key="index"
+                :class="{ 'diff-before': 'removed' in segment && segment.removed }"
+                :data-diff-local="'excerpt' in segment ? segment.excerpt?.local : undefined"
+                :data-diff-file="'excerpt' in segment ? segment.excerpt?.file : undefined"
+                >{{ segment.value }}</span
+              >
+            </p>
+            <EditorContent :editor="localPreview" />
+          </div>
+        </section>
+        <section>
+          <label v-if="localPreview" class="version-label">
+            <input v-model="versionChoice" type="radio" name="comparison-version" value="file" />
+            {{ FILE_VERSION }}
+          </label>
+          <div v-if="localPreview && comparedFields.length" class="version-fields">
+            <p v-for="field in comparedFields" :key="field.label">{{ field.label }}：{{ field.file || '无' }}</p>
+          </div>
+          <div
+            v-diff-lines
+            class="external-preview"
+            :class="{ 'version-selected': versionChoice === 'file' }"
+            @click="versionChoice = 'file'"
+          >
+            <p v-if="summaryDifference" class="version-summary">
+              <strong>概括</strong>
+              <span
+                v-for="(segment, index) in summarySegments[1]"
+                :key="index"
+                :class="{ 'diff-after': 'added' in segment && segment.added }"
+                :data-diff-local="'excerpt' in segment ? segment.excerpt?.local : undefined"
+                :data-diff-file="'excerpt' in segment ? segment.excerpt?.file : undefined"
+                >{{ segment.value }}</span
+              >
+            </p>
+            <EditorContent :editor="previewEditor" />
+          </div>
+        </section>
+      </div>
+      <div v-if="comparisonScrollMax" class="difference-navigation" role="group" aria-label="差异位置">
+        <input
+          class="comparison-scrollbar"
+          type="range"
+          min="0"
+          :max="comparisonScrollMax"
+          :value="comparisonScrollTop"
+          aria-label="滚动版本对比"
+          @input="jumpToDifference(Number(($event.target as HTMLInputElement).value))"
         />
-      </section>
-      <section>
-        <label v-if="localPreview" class="version-label">
-          <input v-model="versionChoice" type="radio" name="comparison-version" value="file" />
-          {{ FILE_VERSION }}
-        </label>
-        <div v-if="localPreview && fieldDifferences.length" class="version-fields">
-          <p v-for="field in fieldDifferences" :key="field.label">{{ field.label }}：{{ field.file || '无' }}</p>
-        </div>
-        <EditorContent
-          :editor="previewEditor"
-          class="external-preview"
-          :class="{ 'version-selected': versionChoice === 'file' }"
-          @click="versionChoice = 'file'"
+        <button
+          v-for="(stop, index) in differenceStops"
+          :key="index"
+          type="button"
+          :style="{ top: stop.percent + '%' }"
+          :aria-label="`跳到第 ${index + 1} 处差异`"
+          @mouseenter="hoveredDifference = index"
+          @mouseleave="hoveredDifference = undefined"
+          @focus="focusedDifference = index"
+          @blur="focusedDifference = undefined"
+          @click="jumpToDifference(stop.top)"
         />
-      </section>
+        <div
+          v-if="inspectedDifference"
+          class="difference-preview"
+          role="tooltip"
+          :style="{ '--difference-position': inspectedDifference.percent + '%' }"
+        >
+          <p>
+            <strong>{{ LOCAL_VERSION }}</strong
+            ><span
+              >{{ inspectedDifference.local.lead
+              }}<mark v-if="inspectedDifference.local.change">{{ inspectedDifference.local.change }}</mark
+              >{{ inspectedDifference.local.tail
+              }}<template
+                v-if="
+                  !inspectedDifference.local.lead &&
+                  !inspectedDifference.local.change &&
+                  !inspectedDifference.local.tail
+                "
+                >无</template
+              ></span
+            >
+          </p>
+          <p>
+            <strong>{{ FILE_VERSION }}</strong
+            ><span
+              >{{ inspectedDifference.file.lead
+              }}<mark v-if="inspectedDifference.file.change">{{ inspectedDifference.file.change }}</mark
+              >{{ inspectedDifference.file.tail
+              }}<template
+                v-if="
+                  !inspectedDifference.file.lead && !inspectedDifference.file.change && !inspectedDifference.file.tail
+                "
+                >无</template
+              ></span
+            >
+          </p>
+        </div>
+      </div>
     </div>
   </NoticeDialog>
 
@@ -1188,7 +1464,7 @@ async function remove() {
     @ok="openSelectedVersion"
     @cancel="comparingRecovery = true"
   >
-    <p class="recovery-context">《{{ recoveryFile?.title }}》有未保存的修改，文件也在其他软件中改过。</p>
+    <p class="recovery-context">《{{ recoveryFile?.title }}》有未保存的修改，文件也已被外部修改。</p>
     <div class="recovery-options">
       <label>
         <input
@@ -1263,6 +1539,11 @@ async function remove() {
   margin-block-start: var(--sp-2);
   padding-inline: 0;
 }
+.view-external:hover:not(:disabled) {
+  background: transparent;
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
 .version-fields {
   margin-block-end: var(--sp-2);
   color: var(--muted);
@@ -1310,9 +1591,13 @@ async function remove() {
   margin: 0;
   opacity: 0;
 }
-.recovery-options label:has(:focus-visible),
-.external-versions section:has(input:focus-visible) .external-preview {
-  outline: 1px solid var(--accent);
+.recovery-options label:has(:checked),
+.external-preview.version-selected {
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.recovery-options label:has(:focus-visible):not(:has(:checked)),
+.external-versions section:has(input:focus-visible) .external-preview:not(.version-selected) {
+  outline: 1px dashed var(--muted);
   outline-offset: 2px;
 }
 .recovery-option-heading {
@@ -1341,10 +1626,117 @@ async function remove() {
 .version-comparison :deep(.dialog) {
   width: min(var(--note-comparison-width), 100%);
 }
+.comparison-scroll {
+  position: relative;
+}
+.comparison-scroll.with-navigation {
+  padding-inline-end: var(--sp-5);
+}
+.difference-navigation {
+  position: absolute;
+  inset-block: var(--sp-2);
+  inset-inline-end: 0;
+  width: var(--sp-4);
+}
+.difference-navigation::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  inset-inline: calc((100% - var(--sp-2)) / 2);
+  border-radius: var(--radius-pill);
+  background: var(--hover);
+}
+.comparison-scrollbar {
+  position: absolute;
+  inset: 0;
+  appearance: none;
+  writing-mode: vertical-lr;
+  direction: ltr;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+  cursor: ns-resize;
+}
+.comparison-scrollbar::-webkit-slider-thumb {
+  appearance: none;
+  width: var(--sp-2);
+  height: var(--sp-5);
+  border-radius: var(--radius-pill);
+  background: var(--line-strong);
+}
+.comparison-scrollbar:is(:hover, :focus-visible)::-webkit-slider-thumb {
+  background: var(--muted);
+}
+.comparison-scroll.with-navigation .external-versions {
+  scrollbar-width: none;
+}
+.comparison-scroll.with-navigation .external-versions::-webkit-scrollbar {
+  display: none;
+}
+.difference-navigation button {
+  position: absolute;
+  inset-inline: 0;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  height: var(--sp-3);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  transform: translateY(-50%);
+}
+.difference-navigation button::before {
+  content: '';
+  width: var(--sp-1);
+  height: var(--sp-1);
+  border-radius: var(--radius-pill);
+  background: var(--err);
+}
+.difference-navigation button:hover::before,
+.difference-navigation button:focus-visible::before {
+  transform: scale(1.4);
+}
+.difference-preview {
+  position: absolute;
+  z-index: 2;
+  inset-inline-end: calc(100% + var(--sp-2));
+  inset-block-start: clamp(0px, var(--difference-position), max(0px, calc(100% - var(--h-md) * 4)));
+  width: min(360px, 55vw);
+  padding: var(--sp-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--card);
+  box-shadow: var(--shadow-pop);
+  pointer-events: none;
+}
+.difference-preview p {
+  display: grid;
+  gap: var(--sp-1);
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.difference-preview p + p {
+  margin-block-start: var(--sp-2);
+}
+.difference-preview mark {
+  color: inherit;
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  border-radius: var(--radius-sm);
+}
+.difference-preview span {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
 .external-versions {
   display: grid;
   gap: var(--sp-3);
   max-block-size: min(54vh, calc(var(--note-preview-height) * 2));
+  padding: var(--sp-1) var(--sp-2) var(--sp-1) var(--sp-1);
+  scrollbar-gutter: stable;
   overflow: auto;
 }
 .version-comparison .external-versions {
@@ -1355,7 +1747,11 @@ async function remove() {
 }
 .external-preview {
   overflow-wrap: anywhere;
-  padding: var(--sp-2);
+  padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-3);
+  background-image: var(--diff-line-images, none);
+  background-repeat: no-repeat;
+  background-size: 2px var(--fs-sm);
+  background-position: var(--diff-line-positions, 0 0);
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
 }
@@ -1377,16 +1773,13 @@ async function remove() {
 .external-preview :deep(mark) {
   background: transparent;
 }
-.external-preview :deep(.diff-block) {
-  position: relative;
+.version-summary {
+  margin-block-end: var(--sp-2);
+  padding-block-end: var(--sp-2);
+  border-block-end: 1px solid var(--line);
 }
-.external-preview :deep(.diff-block)::before {
-  content: '';
-  position: absolute;
-  block-size: var(--fs-sm);
-  inset-block-start: calc((1lh - var(--fs-sm)) / 2);
-  inset-inline-start: calc(-1 * var(--sp-1));
-  border-inline-start: 2px solid var(--accent);
+.version-summary strong {
+  display: block;
 }
 .external-preview :deep(:is(.diff-before, .diff-after)) {
   background: color-mix(in srgb, var(--accent) 22%, transparent);

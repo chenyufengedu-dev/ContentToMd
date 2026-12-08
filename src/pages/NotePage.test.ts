@@ -85,6 +85,7 @@ vi.mock('./ConfirmPage.vue', () => {
               'data-image-texts': JSON.stringify(props.job.draft?.image_texts ?? null),
               'data-paused': String(!!props.recoveryPaused),
               'data-body': props.job.draft?.body,
+              'data-title': props.job.draft?.title,
               'data-mode': props.job.mode,
               onClick: () =>
                 emit('configChanged', {
@@ -199,7 +200,9 @@ it('保存时发现外部改动，打开冲突弹窗并保留当前编辑器', a
   root.querySelector<HTMLButtonElement>('.test-edit')!.click()
   await nextTick()
   root.querySelector<HTMLButtonElement>('.test-save')!.click()
-  await vi.waitFor(() => expect(root.querySelector('[role=alertdialog]')?.textContent).toContain('其他软件中修改'))
+  await vi.waitFor(() =>
+    expect(root.querySelector('[role=alertdialog]')?.textContent).toContain('这篇笔记已被外部修改。'),
+  )
   expect(root.querySelector('[data-body]')?.getAttribute('data-body')).toBe(original)
   const click = (label: string) =>
     [...root.querySelectorAll<HTMLButtonElement>('[role=alertdialog] button')]
@@ -242,20 +245,28 @@ it('保存时发现外部改动，打开冲突弹窗并保留当前编辑器', a
 })
 
 it('外部改名时通过文件标识跟到同一文件，删除使用新的路径和版本', async () => {
+  const original = { ...version('原内容', 'disk-id'), title: '笔记', stem: '笔记' }
+  const latest = parseNoteFile({
+    ...original,
+    originalText: '---\ntitle: 笔记\nschema: 1\n---\n移动后的内容',
+    content: '移动后的内容',
+    stem: '新名字',
+  })
   vi.mocked(readNote)
-    .mockResolvedValueOnce(version('原内容', 'disk-id'))
+    .mockResolvedValueOnce(original)
     .mockRejectedValueOnce(new Error('找不到这条笔记了'))
-    .mockResolvedValueOnce(version('移动后的内容', 'disk-id'))
+    .mockResolvedValueOnce(latest)
   vi.mocked(findMovedNote).mockResolvedValueOnce('新领域/新名字.md')
   vi.mocked(deleteNote).mockResolvedValueOnce({ images: [], recycleIds: ['deleted-id'] })
   const root = await mountNote('其他/笔记.md')
   await returnFromAnotherApp()
   expect(root.querySelector('[data-body]')?.getAttribute('data-body')).toBe('移动后的内容')
+  expect(root.querySelector('[data-title]')?.getAttribute('data-title')).toBe('新名字')
   root.querySelector<HTMLButtonElement>('.test-remove')!.click()
   await nextTick()
   const confirm = [...document.querySelectorAll('button')].find((button) => button.textContent?.trim() === '删除')!
   confirm.click()
-  expect(deleteNote).toHaveBeenCalledWith('', '新领域/新名字.md', '移动后的内容', 'disk-id')
+  expect(deleteNote).toHaveBeenCalledWith('', '新领域/新名字.md', latest.originalText, 'disk-id')
 })
 it('重开提取内容笔记：左侧正文保持原样，两张原图仍可查看，不再恢复识别初稿', async () => {
   vi.mocked(readCover).mockResolvedValue(new Blob(['image'], { type: 'image/png' }))
@@ -447,7 +458,7 @@ it('重开有恢复副本的笔记先询问，恢复只打开编辑器不保存�
   const root = await mountNote('其他/测试.md')
   expect(root.textContent).toContain('打开哪个版本？')
   const paragraphs = [...root.querySelectorAll('[role=alertdialog] p')].map((p) => p.textContent?.trim())
-  expect(paragraphs).toContain('《测试》有未保存的修改，文件也在其他软件中改过。')
+  expect(paragraphs).toContain('《测试》有未保存的修改，文件也已被外部修改。')
   expect(root.textContent).not.toContain('打开后，你没保存的修改会丢弃')
   const compare = [...root.querySelectorAll('button')].find((b) => b.textContent === '对比两个版本')
   compare?.click()
@@ -615,9 +626,13 @@ it('覆盖前发现文件再次变化，重新确认才允许覆盖新版本', a
   await vi.waitFor(() => expect(button('覆盖文件')?.disabled).toBe(false))
   vi.mocked(readNote).mockResolvedValue(version('第二次外部修改', '文件标识'))
   button('覆盖文件')?.click()
+  await nextTick()
+  getDialogButton(root, '确认覆盖').click()
   await vi.waitFor(() => expect(currentToast.value?.text).toContain('重新确认'))
   expect(overwriteFile).not.toHaveBeenCalled()
   button('覆盖文件')?.click()
+  await nextTick()
+  getDialogButton(root, '确认覆盖').click()
   await vi.waitFor(() => expect(overwriteFile).toHaveBeenCalledWith('第二次外部修改', '文件标识'))
   dismiss()
 })
@@ -685,7 +700,12 @@ it('笔记开着时遇到外部修改，保存也可以覆盖文件', async () =
   root.querySelector<HTMLButtonElement>('.test-edit')?.click()
   root.querySelector<HTMLButtonElement>('.test-save')?.click()
   await vi.waitFor(() => expect(getDialogButton(root, '覆盖文件').disabled).toBe(false))
+  expect(root.querySelector('[role=alertdialog]')?.textContent).not.toContain('覆盖后')
   getDialogButton(root, '覆盖文件').click()
+  await nextTick()
+  expect(overwriteFile).not.toHaveBeenCalled()
+  expect(root.querySelector('[role=alertdialog]')?.textContent).toContain('外部保存的修改会被替换')
+  getDialogButton(root, '确认覆盖').click()
   await vi.waitFor(() => expect(overwriteFile).toHaveBeenCalledWith('外部改动', '文件标识'))
 })
 
@@ -705,3 +725,86 @@ async function selectVersion(root: HTMLElement, label: string) {
   radio.click()
   await nextTick()
 }
+
+it('概括放进两侧版本框，并标出改动的文字', async () => {
+  const record = recoveryRecord()
+  record.draft.summary = '左上是3个便签。'
+  vi.mocked(listEditRecoveries).mockResolvedValue([record])
+  vi.mocked(readNote).mockResolvedValue({
+    ...version('外部版'),
+    content: '> [!summary] 这条讲什么\n> 左上是4个便签。\n\n' + record.draft.body,
+  })
+  const root = await mountNote(record.path)
+  getDialogButton(root, '对比两个版本').click()
+  await vi.waitFor(() => expect(root.querySelectorAll('.external-preview .version-summary')).toHaveLength(2))
+  expect(root.querySelector('.version-summary .diff-before')?.textContent).toBe('3')
+  expect(root.querySelector('.version-summary .diff-after')?.textContent).toBe('4')
+  expect(root.querySelector('.version-fields')?.textContent).not.toContain('概括')
+})
+
+it('同一段落里换行后继续发生变化，两行都有差异竖线', async () => {
+  vi.mocked(readNote)
+    .mockResolvedValueOnce(version('段落中间保持原样。'))
+    .mockResolvedValue(version('11段落中间保持原样。33'))
+  const rects = vi.spyOn(Element.prototype, 'getClientRects').mockImplementation(function (this: Element) {
+    const top = this.textContent === '33' ? 56 : 12
+    const rect = new DOMRect(0, top, 12, 16)
+    return Object.assign([rect], { item: (index: number) => (index === 0 ? rect : null) })
+  })
+  try {
+    const root = await mountNote('其他/笔记.md')
+    root.querySelector<HTMLButtonElement>('.test-edit')?.click()
+    root.querySelector<HTMLButtonElement>('.test-save')?.click()
+    await vi.waitFor(() => expect(getDialogButton(root, '查看外部修改版本')).toBeDefined())
+    getDialogButton(root, '查看外部修改版本').click()
+    await vi.waitFor(() => expect(root.querySelectorAll('.diff-after')).toHaveLength(2))
+    const panel = root.querySelectorAll<HTMLElement>('.external-preview')[1]
+    expect(panel.style.getPropertyValue('--diff-line-positions')).toContain('20px')
+    expect(panel.style.getPropertyValue('--diff-line-positions')).toContain('64px')
+  } finally {
+    rects.mockRestore()
+  }
+})
+
+it('长文对比的差异圆点可以跳到正文位置', async () => {
+  vi.mocked(readNote)
+    .mockResolvedValueOnce(version('段落中间保持原样。'))
+    .mockResolvedValue(version('11段落中间保持原样。33'))
+  const height = vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(1000)
+  const viewport = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(200)
+  const rects = vi.spyOn(Element.prototype, 'getClientRects').mockImplementation(function (this: Element) {
+    const rect = new DOMRect(0, this.textContent === '33' ? 600 : 80, 12, 16)
+    return Object.assign([rect], { item: (index: number) => (index === 0 ? rect : null) })
+  })
+  try {
+    const root = await mountNote('其他/笔记.md')
+    root.querySelector<HTMLButtonElement>('.test-edit')?.click()
+    root.querySelector<HTMLButtonElement>('.test-save')?.click()
+    await vi.waitFor(() => expect(getDialogButton(root, '查看外部修改版本')).toBeDefined())
+    getDialogButton(root, '查看外部修改版本').click()
+    const scroll = root.querySelector<HTMLElement>('.external-versions')
+    await vi.waitFor(() => expect(root.querySelectorAll('.difference-navigation button')).toHaveLength(2))
+    const markers = root.querySelectorAll<HTMLButtonElement>('.difference-navigation button')
+    markers[1].dispatchEvent(new MouseEvent('mouseenter'))
+    await nextTick()
+    const preview = root.querySelector('[role=tooltip]')
+    expect(preview?.textContent).toContain('上次编辑（未保存）')
+    expect(preview?.textContent).toContain('外部修改版本')
+    expect(preview?.querySelectorAll('p')[0]?.textContent).not.toContain('33')
+    expect(preview?.querySelectorAll('p')[1]?.textContent).toContain('33')
+    expect(preview?.querySelectorAll('mark')).toHaveLength(1)
+    expect(preview?.querySelector('mark')?.textContent).toBe('33')
+    expect(markers[1].hasAttribute('title')).toBe(false)
+    markers[1].click()
+    const panel = scroll ?? root.querySelector<HTMLElement>('.external-versions')
+    expect(panel?.scrollTop).toBeGreaterThan(500)
+    const slider = root.querySelector<HTMLInputElement>('.difference-navigation input[type=range]')!
+    slider.value = '240'
+    slider.dispatchEvent(new Event('input', { bubbles: true }))
+    expect(panel?.scrollTop).toBe(240)
+  } finally {
+    rects.mockRestore()
+    viewport.mockRestore()
+    height.mockRestore()
+  }
+})

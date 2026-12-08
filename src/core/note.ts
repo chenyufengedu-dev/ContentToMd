@@ -429,8 +429,15 @@ const NoteFileSchema = z.object({
 /** 外壳 read_note 的结果。类型、整理方式不认识（别的程序写的笔记）时按文字、要点提炼算 */
 export function parseNoteFile(raw: unknown) {
   const f = NoteFileSchema.parse(raw)
+  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(f.originalText)?.[1]
+  const appNote = /^schema:\s*1\s*$/m.test(frontmatter ?? '')
+  const originalStem = safeFileTitle(f.title)
+  const autoStem = f.stem.replace(/-\d{4}-\d{2}-\d{2}(?:-\d+)?$/, '')
+  // 软件生成的文件名可能清理过标点或加过重名编号，只有其余差异视作外部改名。
+  const title = appNote && f.stem && f.stem !== originalStem && autoStem !== originalStem ? f.stem : f.title
   return {
     ...f,
+    title,
     kind: SOURCE_TYPES.find((t) => t === f.kind) ?? ('文字' as SourceType),
     mode: MODES.find((m) => m === f.mode) ?? ('要点提炼' as Mode),
   }
