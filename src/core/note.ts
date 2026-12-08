@@ -406,6 +406,7 @@ const NoteFileSchema = z.object({
   originalText: z.string(),
   fileId: z.string().nullish(),
   assetsRevision: z.string().nullish(),
+  modifiedAt: z.number().nullish(),
   title: z.string(),
   domain: z.string(),
   stem: z.string(),

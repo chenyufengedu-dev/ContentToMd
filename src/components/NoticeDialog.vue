@@ -14,9 +14,11 @@ const props = defineProps<{
   cancelText: string
   /** 只需关闭的说明窗省略确认按钮，仍复用相同的关闭和焦点逻辑。 */
   okText?: string
+  okDisabled?: boolean
   danger?: boolean
   busy?: boolean
   neutralText?: string
+  groupActions?: boolean
   /** Esc和遮罩仍走保留内容的neutral回调，不要求显示第三个按钮。 */
   dismissToNeutral?: boolean
   closeInHeader?: boolean
@@ -55,7 +57,14 @@ useModal(dialog, dismiss)
       </header>
       <div class="body"><slot /></div>
       <div v-if="!closeInHeader || okText || neutralText" class="buttons">
-        <button v-if="neutralText" v-press class="neutral" :disabled="busy" @click="emit('neutral')">
+        <button
+          v-if="neutralText"
+          v-press
+          class="neutral"
+          :class="{ grouped: groupActions }"
+          :disabled="busy"
+          @click="emit('neutral')"
+        >
           {{ neutralText }}
         </button>
         <button v-press class="soft" :disabled="busy" @click="emit('cancel')">{{ cancelText }}</button>
@@ -63,7 +72,7 @@ useModal(dialog, dismiss)
           v-if="okText"
           v-press="'tactile'"
           :class="danger ? 'danger' : 'primary'"
-          :disabled="busy"
+          :disabled="busy || okDisabled"
           @click="emit('ok')"
         >
           {{ okText }}
@@ -128,13 +137,13 @@ h2.error {
 .buttons button {
   padding: 0 var(--px-md);
 }
-.neutral {
+.neutral:not(.grouped) {
   margin-right: auto;
   border: 0;
   background: none;
   color: var(--muted);
 }
-.neutral:hover:not(:disabled) {
+.neutral:not(.grouped):hover:not(:disabled) {
   color: var(--fg);
   background: none;
 }
@@ -146,11 +155,13 @@ h2.error {
 .danger:hover:not(:disabled) {
   background: var(--err-hover);
 }
-.soft {
+.soft,
+.neutral.grouped {
   border: 0;
   background: var(--hover);
 }
-.soft:hover:not(:disabled) {
+.soft:hover:not(:disabled),
+.neutral.grouped:hover:not(:disabled) {
   background: var(--line);
 }
 </style>

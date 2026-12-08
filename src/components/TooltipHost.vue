@@ -15,10 +15,10 @@ const GAP = 8
 
 const bubble = ref<HTMLElement>()
 const tip = ref<{ text: string; left: number; top: number; below: boolean } | null>(null)
-let owner: { el: HTMLElement; text: string; addedLabel: boolean } | null = null
+let owner: { el: HTMLElement; text: string; addedLabel: boolean; display: string } | null = null
 let timer: ReturnType<typeof setTimeout> | undefined
 
-function take(el: HTMLElement) {
+function take(el: HTMLElement, keyboard = false) {
   if (owner?.el === el) return
   release()
   const text = el.getAttribute('title')?.trim()
@@ -26,7 +26,7 @@ function take(el: HTMLElement) {
   const addedLabel = !el.hasAttribute('aria-label') && !el.textContent?.trim()
   el.removeAttribute('title')
   if (addedLabel) el.setAttribute('aria-label', text) // 只有图标的按钮，读屏时仍有名字
-  owner = { el, text, addedLabel }
+  owner = { el, text, addedLabel, display: keyboard ? el.dataset.focusTitle || text : text }
   timer = setTimeout(show, TOOLTIP_DELAY_MS)
 }
 
@@ -37,7 +37,7 @@ function show() {
   const center = r.left + r.width / 2
   // 先按最大宽度估一个位置，显示出来量到实际宽度后再对准按钮中间（短提示不会偏到左边）
   const place = (w: number) => Math.min(Math.max(GAP, center - w / 2), window.innerWidth - w - GAP)
-  tip.value = { text: owner.text, left: place(MAX_W), top: below ? r.bottom + GAP : r.top - GAP, below }
+  tip.value = { text: owner.display, left: place(MAX_W), top: below ? r.bottom + GAP : r.top - GAP, below }
   void nextTick(() => {
     const el = bubble.value
     if (!el || !tip.value) return
@@ -79,7 +79,7 @@ function onOut(event: MouseEvent) {
 }
 function onFocusIn(event: FocusEvent) {
   const el = target(event)
-  if (el) take(el)
+  if (el) take(el, el.matches(':focus-visible'))
 }
 function onFocusOut(event: FocusEvent) {
   if (owner && event.target instanceof Node && owner.el.contains(event.target)) release()

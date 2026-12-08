@@ -1337,6 +1337,7 @@ struct NoteFile {
     original_text: String,
     file_id: Option<String>,
     assets_revision: Option<String>,
+    modified_at: Option<u64>,
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -1449,6 +1450,12 @@ fn read_note_at(root: &std::path::Path, rel: &str) -> Result<NoteFile, String> {
         .map_err(|e| note_io_error(&path, e))?;
     let mut note = parse_note_snapshot(rel, text)?;
     note.file_id = note_file_id(&file);
+    note.modified_at = file
+        .metadata()
+        .ok()
+        .and_then(|metadata| metadata.modified().ok())
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|duration| u64::try_from(duration.as_millis()).ok());
     note.assets_revision = Some(
         attachment_refs(&note.original_text)
             .iter()
@@ -1563,6 +1570,7 @@ fn parse_note_snapshot(rel: &str, text: String) -> Result<NoteFile, String> {
         original_text: text,
         file_id: None,
         assets_revision: None,
+        modified_at: None,
     })
 }
 

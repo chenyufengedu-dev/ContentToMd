@@ -1,11 +1,19 @@
+<script lang="ts">
+const cancelRecoveryExpiry = new Map<string, () => void | Promise<void>>()
+</script>
+
 <script setup lang="ts">
-import { UNSAVED_CHANGES, LEAVE_CHANGES_WARNING } from '../core/editMessages'
+import { UNSAVED_CHANGES } from '../core/editMessages'
 // 笔记页（F22）：在收藏库里点一条笔记进来，直接复用确认页的界面修改正文和属性、改领域、删除。
 // 这里管读笔记、读图片、删除确认、有改动还没保存时的提示；编辑和保存在 ConfirmPage 里
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { Editor, EditorContent } from '@tiptap/vue-3'
+import { Plugin } from '@tiptap/pm/state'
+import { Decoration, DecorationSet } from '@tiptap/pm/view'
+import { diffChars } from 'diff'
 import { CircleAlert } from '../components/icons'
-import { toast } from '../components/useToast'
+import { dismiss, toast, TOAST_ACTION_MS } from '../components/useToast'
+import { vPress } from '../components/pressFeedback'
 import {
   type Config,
   type Domain,
@@ -58,6 +66,170 @@ const recovery = ref<NoteRecovery>()
 const recoveryMedia = ref<RecoveryMedia>()
 const editorPage = ref<InstanceType<typeof ConfirmPage>>()
 const recoveryError = ref('')
+const recoveryFile = shallowRef<FileVersion>()
+const recoveryConflict = computed(
+  () =>
+    !!pendingRecovery.value &&
+    !!recoveryFile.value &&
+    pendingRecovery.value.originalText !== recoveryFile.value.originalText,
+)
+const comparingRecovery = ref(false)
+const versionChoice = ref<'draft' | 'file'>()
+const confirmingRecoveryFile = ref(false)
+async function openSelectedVersion() {
+  if (restoringRecovery.value || refreshing.value) return
+  if (state.value === 'recovery') {
+    if (versionChoice.value === 'file') confirmingRecoveryFile.value = true
+    else if (versionChoice.value === 'draft') {
+      await chooseRecovery(true)
+      if (!pendingRecovery.value) {
+        comparingRecovery.value = false
+        versionChoice.value = undefined
+      }
+    }
+  } else if (versionChoice.value === 'draft') {
+    viewingFileVersion.value = false
+    versionChoice.value = undefined
+  } else if (versionChoice.value === 'file' || !localPreview.value) {
+    if (isDirty.value) askReload.value = true
+    else await reloadFromDisk()
+  }
+}
+async function confirmRecoveryFile() {
+  try {
+    await openRecoveryFile()
+    if (!pendingRecovery.value) {
+      comparingRecovery.value = false
+      versionChoice.value = undefined
+    }
+  } finally {
+    confirmingRecoveryFile.value = false
+  }
+}
+const recoveryPaused = ref(false)
+const askUndoVersion = ref(false)
+let finalizeFileChoice: (() => void) | undefined
+let undoToast: number | undefined
+const LOCAL_VERSION = '上次编辑（未保存）'
+const FILE_VERSION = '外部修改版本'
+const versionTime = (time?: number | null) =>
+  time == null
+    ? '时间未知'
+    : new Intl.DateTimeFormat('zh-CN', {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+      }).format(time)
+
+function recoveryMatchesFile(record: NoteRecovery, file: FileVersion) {
+  const disk = parseNoteBody(file.content)
+  const draft = record.draft
+  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+  return (
+    draft.title === file.title &&
+    draft.body === disk.body &&
+    draft.summary === disk.summary &&
+    (record.domainName ?? cfg.value.domains.find((d) => d.id === draft.domainId)?.name) === file.domain &&
+    same(draft.tags, file.tags) &&
+    same(draft.keywords, file.keywords) &&
+    (record.sourceLink === undefined || record.sourceLink === file.source) &&
+    (record.savedAttachments === undefined || same(record.savedAttachments, disk.attachments)) &&
+    !record.pendingAttachments?.length &&
+    !record.frames?.length &&
+    !record.inlineImages?.length &&
+    !record.removedFrames?.length &&
+    record.images.every((image) => {
+      const saved = disk.images[image.index]
+      return (
+        saved &&
+        (!image.source || image.source === (saved.original ?? saved.path)) &&
+        same(image.crop, saved.crop ?? null) &&
+        image.width === saved.width
+      )
+    })
+  )
+}
+
+let undoFileChoice: (() => void) | undefined
+async function openRecoveryFile() {
+  const record = pendingRecovery.value
+  const file = recoveryFile.value
+  if (!record || !file || restoringRecovery.value) return
+  restoringRecovery.value = true
+  try {
+    const latest = await readNote(record.root, path.value)
+    if (loading.signal.aborted) return
+    if (latest.originalText !== file.originalText || latest.fileId !== file.fileId) {
+      await openInitialVersion(latest)
+      return
+    }
+    if (edit.value?.originalText !== latest.originalText && !(await loadVersion(latest))) return
+  } catch (error) {
+    recoveryError.value = String(error)
+    return
+  } finally {
+    restoringRecovery.value = false
+  }
+  const key = JSON.stringify([record.root, record.path])
+  recoveryPaused.value = true
+  pendingRecovery.value = null
+  state.value = 'ready'
+
+  let timer: number | undefined
+  const stop = () => {
+    window.clearTimeout(timer)
+    dismiss(toastId)
+    cancelRecoveryExpiry.delete(key)
+  }
+  const undo = () => {
+    stop()
+    undoFileChoice = undefined
+    finalizeFileChoice = undefined
+    askUndoVersion.value = false
+    recoveryPaused.value = false
+    isDirty.value = false
+    emit('dirty', false)
+    pendingRecovery.value = record
+    state.value = 'recovery'
+  }
+  const toastId = toast('已打开外部修改版本。', {
+    action: {
+      label: '撤销',
+      run: () => {
+        if (loading.signal.aborted) return
+        if (isDirty.value || editorPage.value?.hasUnfinishedInput?.()) {
+          window.clearTimeout(timer)
+          dismiss(toastId)
+          askUndoVersion.value = true
+          return
+        }
+        undo()
+      },
+    },
+  })
+  undoToast = toastId
+  undoFileChoice = undo
+  const finalize = async () => {
+    stop()
+    askUndoVersion.value = false
+    undoFileChoice = undefined
+    finalizeFileChoice = undefined
+    const clearing = clearEditRecovery(record.root, record.path)
+    cancelRecoveryExpiry.set(key, () => clearing.catch(() => {}))
+    try {
+      await clearing
+      recoveryError.value = ''
+    } catch {
+      toast('上次未保存的修改没有清理掉，下次打开可能会再问一次。', { kind: 'error' })
+    } finally {
+      // 清理失败也恢复备份：新的修改会替换旧副本，保存成功时也会再清理一次
+      recoveryPaused.value = false
+      cancelRecoveryExpiry.delete(key)
+    }
+  }
+  finalizeFileChoice = finalize
+  timer = window.setTimeout(finalize, TOAST_ACTION_MS)
+  cancelRecoveryExpiry.set(key, stop)
+}
 async function discardEdits() {
   if (busy.value) return false
   if (editorPage.value) {
@@ -79,7 +251,7 @@ async function chooseRecovery(restore: boolean) {
     restoringRecovery.value = true
     try {
       const media =
-        record.pendingAttachments?.length || record.frames?.length
+        record.pendingAttachments?.length || record.frames?.length || record.inlineImages?.length
           ? await readEditRecoveryMedia(record, loading.signal)
           : undefined
       if (loading.signal.aborted) return
@@ -175,29 +347,139 @@ const askReload = ref(false)
 const copyDomain = ref<number | null>(null)
 const refreshing = ref(false)
 const previewEditor = shallowRef<Editor>()
+const localPreview = shallowRef<Editor>()
+const comparisonLimited = ref(false)
+const sameBody = ref(false)
+/** 两个版本里不一样的属性；只改了标签、标题时，光看正文会以为没区别 */
+const fieldDifferences = ref<{ label: string; local: string; file: string }[]>([])
+type ComparedFields = {
+  title: string
+  domain: string
+  tags: string[]
+  keywords: string[]
+  summary: string
+  source: string
+}
+function differentFields(local: ComparedFields, file: FileVersion) {
+  const list = (items: string[]) => items.join('、')
+  return [
+    { label: '标题', local: local.title, file: file.title },
+    { label: '领域', local: local.domain, file: file.domain },
+    { label: '概括', local: local.summary, file: parseNoteBody(file.content).summary },
+    { label: '标签', local: list(local.tags), file: list(file.tags) },
+    { label: '关键词', local: list(local.keywords), file: list(file.keywords) },
+    { label: '来源链接', local: local.source, file: file.source },
+  ].filter((field) => field.local.trim() !== field.file.trim())
+}
+
+function previewText(editor: Editor) {
+  let text = ''
+  const positions: { offset: number; pos: number; length: number }[] = []
+  editor.state.doc.descendants((node, pos) => {
+    if (node.isTextblock && text) text += '\n'
+    if (!node.text) return
+    positions.push({ offset: text.length, pos, length: node.text.length })
+    text += node.text
+  })
+  return { text, positions }
+}
+
+function decorateDifference(local: Editor, disk: Editor) {
+  const sides = [previewText(local), previewText(disk)]
+  const [before, after] = sides.map(({ text }) => text)
+  const changes = diffChars(before, after, { timeout: 80 })
+  if (!changes) return false
+  for (const [index, editor] of [local, disk].entries()) {
+    const { positions } = sides[index]
+    const ranges: { start: number; end: number }[] = []
+    let cursor = 0
+    for (const change of changes) {
+      if (index ? change.removed : change.added) continue
+      const end = cursor + change.value.length
+      if (change.added || change.removed) {
+        const previous = ranges.at(-1)
+        const gap = previous ? sides[index].text.slice(previous.end, cursor) : ''
+        if (previous && gap.length <= 2 && !/\s/.test(gap)) previous.end = end
+        else ranges.push({ start: cursor, end })
+      }
+      cursor = end
+    }
+    const changedBlocks = new Set<number>()
+    let rangeIndex = 0
+    const marks = positions.flatMap(({ offset, pos, length }) => {
+      const result: Decoration[] = []
+      const nodeEnd = offset + length
+      while (ranges[rangeIndex]?.end <= offset) rangeIndex++
+      for (let i = rangeIndex; i < ranges.length && ranges[i].start < nodeEnd; i++) {
+        const from = Math.max(ranges[i].start, offset)
+        const to = Math.min(ranges[i].end, nodeEnd)
+        const start = editor.state.doc.resolve(pos + from - offset)
+        if (start.depth && start.parent.isTextblock) changedBlocks.add(start.before())
+        result.push(
+          Decoration.inline(pos + from - offset, pos + to - offset, {
+            class: index ? 'diff-after' : 'diff-before',
+          }),
+        )
+      }
+      return result
+    })
+    for (const from of changedBlocks) {
+      const block = editor.state.doc.nodeAt(from)
+      if (block) marks.push(Decoration.node(from, from + block.nodeSize, { class: 'diff-block' }))
+    }
+    const decorated = DecorationSet.create(editor.state.doc, marks)
+    editor.registerPlugin(new Plugin({ props: { decorations: () => decorated } }))
+  }
+  return true
+}
 watch(
-  () => (viewingFileVersion.value && !askReload.value ? external.value : undefined),
+  () =>
+    comparingRecovery.value && recoveryFile.value
+      ? { version: recoveryFile.value, relative: path.value }
+      : viewingFileVersion.value && !askReload.value
+        ? external.value
+        : undefined,
   (external, _previous, onCleanup) => {
     if (!external?.version) return
     const location = root.value
-    const relative = external.relative ?? path.value
-    const preview = new Editor({
-      extensions: editorExtensions((src, wiki) => {
-        if (/^[a-z][a-z0-9+.-]*:|^[/\\]/i.test(src)) return Promise.resolve(undefined)
-        const asset = wiki ? src : resolveAttachment(relative, imageFilePath(src))
-        return !wiki && asset.startsWith('附件/')
-          ? readCover(location, asset)
-          : readNotePicture(location, relative, asset, wiki)
-      }),
-      content: external.version.content,
-      contentType: 'markdown',
-      editable: false,
-      editorProps: { attributes: { 'aria-label': '外部版本正文' } },
-    })
+    const createPreview = (content: string, relative: string, label: string) =>
+      new Editor({
+        extensions: editorExtensions((src, wiki) => {
+          if (/^[a-z][a-z0-9+.-]*:|^[/\\]/i.test(src)) return Promise.resolve(undefined)
+          const asset = wiki ? src : resolveAttachment(relative, imageFilePath(src))
+          return !wiki && asset.startsWith('附件/')
+            ? readCover(location, asset)
+            : readNotePicture(location, relative, asset, wiki)
+        }),
+        content,
+        contentType: 'markdown',
+        editable: false,
+        editorProps: { attributes: { 'aria-label': label } },
+      })
+    const record = comparingRecovery.value ? pendingRecovery.value : undefined
+    const draft = record
+      ? {
+          ...record.draft,
+          domain: record.domainName ?? cfg.value.domains.find((d) => d.id === record.draft.domainId)?.name ?? '',
+          source: record.sourceLink ?? external.version.source,
+        }
+      : isDirty.value
+        ? editorPage.value?.currentDraft?.()
+        : undefined
+    const current = draft?.body
+    fieldDifferences.value = draft ? differentFields(draft, external.version) : []
+    sameBody.value = !!draft && draft.body.trim() === parseNoteBody(external.version.content).body.trim()
+    const local = current === undefined ? undefined : createPreview(current, record?.path ?? path.value, LOCAL_VERSION)
+    const content = local ? parseNoteBody(external.version.content).body : external.version.content
+    const preview = createPreview(content, external.relative ?? path.value, FILE_VERSION)
+    comparisonLimited.value = !!local && !decorateDifference(local, preview)
     previewEditor.value = preview
+    localPreview.value = local
     onCleanup(() => {
       preview.destroy()
+      local?.destroy()
       previewEditor.value = undefined
+      localPreview.value = undefined
     })
   },
 )
@@ -213,6 +495,8 @@ let unguard: (() => void) | undefined
 const loading = new AbortController()
 onBeforeUnmount(() => {
   loading.abort()
+  if (askUndoVersion.value) finalizeFileChoice?.()
+  if (undoFileChoice) dismiss(undoToast)
   window.removeEventListener('focus', onFocus)
   unguard?.()
 })
@@ -338,7 +622,12 @@ async function refreshFile(forceConflict = false) {
     state.value !== 'ready' ||
     !edit.value ||
     (!forceConflict &&
-      (busy.value || askDelete.value || askFileSave.value || askReload.value || viewingFileVersion.value))
+      (recoveryPaused.value ||
+        busy.value ||
+        askDelete.value ||
+        askFileSave.value ||
+        askReload.value ||
+        viewingFileVersion.value))
   )
     return
   refreshing.value = true
@@ -413,7 +702,7 @@ async function reloadFromDisk() {
         version: latest,
       }
       askReload.value = false
-      toast('外部版本又有更新，请重新确认。')
+      toast('外部修改版本又有更新，请重新确认。')
       return
     }
     if (!(await discardEdits()) || !accept()) return
@@ -447,6 +736,7 @@ async function inspectFileVersion() {
   }
   if (external.value?.version) {
     askFileSave.value = false
+    versionChoice.value = undefined
     viewingFileVersion.value = true
     return
   }
@@ -493,6 +783,7 @@ onMounted(async () => {
     .catch(() => {})
   try {
     try {
+      await cancelRecoveryExpiry.get(JSON.stringify([root.value, path.value]))?.()
       pendingRecovery.value =
         (await listEditRecoveries()).find((r) => r.root === root.value && r.path === path.value) ?? null
     } catch (error) {
@@ -501,7 +792,7 @@ onMounted(async () => {
     if (loading.signal.aborted) return
     const f = await readNote(root.value, path.value)
     if (loading.signal.aborted) return
-    await loadVersion(f)
+    await openInitialVersion(f)
   } catch (e) {
     if (loading.signal.aborted) return
     const id = pendingRecovery.value?.fileId
@@ -510,7 +801,7 @@ onMounted(async () => {
         const moved = await findMovedNote(root.value, path.value, id)
         if (moved && !loading.signal.aborted) {
           const found = await readNote(root.value, moved)
-          if (found.fileId === id && (await loadVersion(found, () => !loading.signal.aborted, moved))) {
+          if (found.fileId === id && (await openInitialVersion(found, moved))) {
             changed.value = true
           }
         }
@@ -536,6 +827,44 @@ onMounted(async () => {
     })
     .catch(() => {})
 })
+
+async function openInitialVersion(file: FileVersion, relative = path.value) {
+  const record = pendingRecovery.value
+  if (record) {
+    recoveryFile.value = file
+    if (recoveryMatchesFile(record, file)) {
+      try {
+        await clearEditRecovery(record.root, record.path)
+        pendingRecovery.value = null
+      } catch (error) {
+        recoveryError.value = String(error)
+      }
+    }
+  }
+  return loadVersion(file, undefined, relative)
+}
+
+const canOverwrite = computed(
+  () => isDirty.value && !!external.value?.version && !external.value.relative && !propertyIssues.value.length,
+)
+async function overwriteExternalVersion() {
+  const approved = external.value?.version
+  if (!approved || !canOverwrite.value || refreshing.value || busy.value) return
+  await refreshFile(true)
+  if (loading.signal.aborted || !askFileSave.value) return
+  const latest = external.value?.version
+  if (
+    !latest ||
+    !canOverwrite.value ||
+    latest.originalText !== approved.originalText ||
+    latest.fileId !== approved.fileId
+  ) {
+    toast('外部修改版本又有更新，请重新确认。')
+    return
+  }
+  askFileSave.value = false
+  await editorPage.value?.overwriteFile(approved.originalText, approved.fileId)
+}
 
 // ---- 保存后：领域或文件名变了，笔记的位置也变了 ----
 async function onUpdated(rel: string, text: string) {
@@ -579,6 +908,14 @@ function back() {
   else emit('back', changed.value)
 }
 
+async function saveAndBack() {
+  if (busy.value) return
+  askLeave.value = false
+  if (!(await editorPage.value?.saveChanges())) return
+  await nextTick()
+  if (!isDirty.value) emit('back', true)
+}
+
 // ---- 删除 ----
 const askDelete = ref(false)
 const deleting = ref(false)
@@ -615,6 +952,7 @@ async function remove() {
     :key="editorVersion"
     :recovery="recovery"
     :recovery-media="recoveryMedia"
+    :recovery-paused="recoveryPaused"
     :config="cfg"
     :job="job"
     :edit="edit"
@@ -622,6 +960,7 @@ async function remove() {
     :existing-tags="existingTags"
     @updated="onUpdated"
     @file-conflict="openFileSaveDialog"
+    @accept-version="finalizeFileChoice?.()"
     @back="back"
     @remove="askDelete = true"
     @dirty="onDirty"
@@ -630,11 +969,31 @@ async function remove() {
   />
 
   <NoticeDialog
-    v-if="askFileSave"
+    v-if="askFileSave && canOverwrite"
+    class="align-leading-action"
+    title="怎么保存你的修改？"
+    neutral-text="继续编辑"
+    cancel-text="另存为副本"
+    ok-text="覆盖文件"
+    danger
+    :busy="busy || refreshing"
+    @neutral="askFileSave = false"
+    @cancel="saveLocalCopy"
+    @ok="overwriteExternalVersion"
+  >
+    <p>{{ external?.status === 'assets' ? '这篇笔记的附件已在其他软件中更新。' : '这篇笔记已在其他软件中修改。' }}</p>
+    <p>覆盖后，其他软件保存的修改会被替换。</p>
+    <button v-press type="button" class="link view-external" :disabled="busy || refreshing" @click="inspectFileVersion">
+      查看外部修改版本
+    </button>
+  </NoticeDialog>
+  <NoticeDialog
+    v-else-if="askFileSave"
+    class="align-leading-action"
     title="暂时无法保存"
-    :cancel-text="propertyIssues.length || !external ? '继续编辑' : external.version ? '查看文件里的版本' : '重新检查'"
+    :cancel-text="propertyIssues.length || !external ? '继续编辑' : external.version ? '查看外部修改版本' : '重新检查'"
     :neutral-text="external && !propertyIssues.length ? '继续编辑' : undefined"
-    :ok-text="external && isDirty && !propertyIssues.length ? '另存我的修改' : undefined"
+    :ok-text="external && isDirty && !propertyIssues.length ? '另存为副本' : undefined"
     :busy="busy || refreshing"
     @neutral="askFileSave = false"
     @cancel="inspectFileVersion"
@@ -666,7 +1025,7 @@ async function remove() {
     v-if="copyDomain !== null"
     title="选择副本的领域"
     cancel-text="取消"
-    ok-text="另存一份"
+    ok-text="另存为副本"
     @cancel="copyDomain = null"
     @ok="confirmCopyDomain"
   >
@@ -683,7 +1042,7 @@ async function remove() {
     :title="state === 'gone' ? '找不到这篇笔记' : '笔记打开失败'"
     :tone="state === 'gone' ? 'info' : 'error'"
     cancel-text="知道了"
-    :ok-text="pendingRecovery ? '恢复我的修改' : '返回收藏库'"
+    :ok-text="pendingRecovery ? '恢复未保存的修改' : '返回收藏库'"
     :busy="restoringRecovery"
     @cancel="emit('back', true)"
     @ok="pendingRecovery ? chooseRecovery(true) : emit('back', true)"
@@ -698,15 +1057,52 @@ async function remove() {
   </NoticeDialog>
 
   <NoticeDialog
-    v-if="viewingFileVersion && external?.version && !askReload"
-    title="外部版本"
-    cancel-text="返回编辑"
-    ok-text="使用此版本"
-    :busy="refreshing"
-    @cancel="viewingFileVersion = false"
-    @ok="isDirty ? (askReload = true) : reloadFromDisk()"
+    v-if="(comparingRecovery && !confirmingRecoveryFile) || (viewingFileVersion && external?.version && !askReload)"
+    :class="{ 'version-comparison': localPreview }"
+    :title="localPreview || comparingRecovery ? '对比两个版本' : FILE_VERSION"
+    :cancel-text="comparingRecovery ? '返回版本选择' : '返回编辑'"
+    :ok-text="localPreview || comparingRecovery ? '打开选中版本' : '打开外部修改版本'"
+    :ok-disabled="(comparingRecovery || !!localPreview) && !versionChoice"
+    :busy="refreshing || restoringRecovery"
+    @cancel="comparingRecovery ? (comparingRecovery = false) : (viewingFileVersion = false)"
+    @ok="openSelectedVersion"
   >
-    <EditorContent :editor="previewEditor" class="external-preview" :data-highlight-color="config.highlightColor" />
+    <p v-if="comparisonLimited">改动较多，请对照下面的两份正文。</p>
+    <p v-else-if="localPreview && sameBody">
+      {{ fieldDifferences.length ? '正文相同，下面是不同的属性。' : '正文和属性相同，图片、附件或其他内容有改动。' }}
+    </p>
+    <div class="external-versions">
+      <section v-if="localPreview">
+        <label class="version-label">
+          <input v-model="versionChoice" type="radio" name="comparison-version" value="draft" />
+          {{ LOCAL_VERSION }}
+        </label>
+        <div v-if="fieldDifferences.length" class="version-fields">
+          <p v-for="field in fieldDifferences" :key="field.label">{{ field.label }}：{{ field.local || '无' }}</p>
+        </div>
+        <EditorContent
+          :editor="localPreview"
+          class="external-preview"
+          :class="{ 'version-selected': versionChoice === 'draft' }"
+          @click="versionChoice = 'draft'"
+        />
+      </section>
+      <section>
+        <label v-if="localPreview" class="version-label">
+          <input v-model="versionChoice" type="radio" name="comparison-version" value="file" />
+          {{ FILE_VERSION }}
+        </label>
+        <div v-if="localPreview && fieldDifferences.length" class="version-fields">
+          <p v-for="field in fieldDifferences" :key="field.label">{{ field.label }}：{{ field.file || '无' }}</p>
+        </div>
+        <EditorContent
+          :editor="previewEditor"
+          class="external-preview"
+          :class="{ 'version-selected': versionChoice === 'file' }"
+          @click="versionChoice = 'file'"
+        />
+      </section>
+    </div>
   </NoticeDialog>
 
   <NoticeDialog
@@ -741,12 +1137,15 @@ async function remove() {
   <NoticeDialog
     v-if="askLeave"
     :title="UNSAVED_CHANGES"
-    cancel-text="继续编辑"
-    ok-text="不保存，离开"
-    @cancel="askLeave = false"
-    @ok="leaveWithoutSaving()"
+    group-actions
+    neutral-text="继续编辑"
+    cancel-text="放弃修改"
+    ok-text="保存并返回"
+    @neutral="askLeave = false"
+    @cancel="leaveWithoutSaving()"
+    @ok="saveAndBack"
   >
-    <p>{{ LEAVE_CHANGES_WARNING }}</p>
+    <p>保存后返回收藏库。放弃后，这些修改将丢失。</p>
     <p v-if="recoveryError" class="err">{{ recoveryError }}</p>
   </NoticeDialog>
 
@@ -763,7 +1162,76 @@ async function remove() {
   </NoticeDialog>
 
   <NoticeDialog
-    v-if="state === 'recovery' && pendingRecovery"
+    v-if="askUndoVersion"
+    title="撤销版本选择？"
+    cancel-text="继续编辑"
+    ok-text="撤销版本选择"
+    @cancel="finalizeFileChoice?.()"
+    @ok="undoFileChoice?.()"
+  >
+    <p>撤销会放弃你刚才在已打开版本上的修改。</p>
+  </NoticeDialog>
+
+  <NoticeDialog
+    v-if="state === 'recovery' && pendingRecovery && recoveryConflict && !comparingRecovery && !confirmingRecoveryFile"
+    class="align-leading-action"
+    title="打开哪个版本？"
+    cancel-text="对比两个版本"
+    neutral-text="返回收藏库"
+    ok-text="打开选中版本"
+    :ok-disabled="!versionChoice"
+    :busy="restoringRecovery"
+    @neutral="emit('back', false)"
+    @ok="openSelectedVersion"
+    @cancel="comparingRecovery = true"
+  >
+    <p class="recovery-context">
+      <strong>{{ recoveryFile?.title }}</strong>
+    </p>
+    <p>这篇笔记有未保存的修改，文件也在其他软件中改过。</p>
+    <div class="recovery-options">
+      <label>
+        <input
+          v-model="versionChoice"
+          type="radio"
+          name="recovery-version"
+          value="draft"
+          :disabled="restoringRecovery"
+        />
+        <span class="recovery-option-heading">
+          <strong>{{ LOCAL_VERSION }}</strong>
+          <span>{{ versionTime(pendingRecovery.savedAt) }} 编辑</span>
+        </span>
+      </label>
+      <label>
+        <input
+          v-model="versionChoice"
+          type="radio"
+          name="recovery-version"
+          value="file"
+          :disabled="restoringRecovery"
+        />
+        <span class="recovery-option-heading">
+          <strong>{{ FILE_VERSION }}</strong>
+          <span>{{ versionTime(recoveryFile?.modifiedAt) }} 保存</span>
+        </span>
+      </label>
+    </div>
+    <p v-if="recoveryError" class="err">{{ recoveryError }}</p>
+  </NoticeDialog>
+  <NoticeDialog
+    v-if="state === 'recovery' && confirmingRecoveryFile"
+    title="打开外部修改版本？"
+    cancel-text="返回选择"
+    ok-text="打开外部修改版本"
+    :busy="restoringRecovery"
+    @cancel="confirmingRecoveryFile = false"
+    @ok="confirmRecoveryFile"
+  >
+    <p>打开后，你没保存的修改会丢弃。</p>
+  </NoticeDialog>
+  <NoticeDialog
+    v-if="state === 'recovery' && pendingRecovery && !recoveryConflict && !comparingRecovery && !confirmingRecoveryFile"
     title="恢复未保存的修改？"
     dismiss-to-neutral
     cancel-text="放弃修改"
@@ -773,11 +1241,7 @@ async function remove() {
     @cancel="chooseRecovery(false)"
     @ok="chooseRecovery(true)"
   >
-    <p>笔记《{{ pendingRecovery.draft.title }}》有未保存的修改。</p>
-    <p>恢复后，请保存笔记。放弃后，这些修改将丢失。</p>
-    <p v-if="pendingRecovery.originalText !== edit?.originalText">
-      文件已在其他软件中修改。恢复后可将你的修改另存一份。
-    </p>
+    <p>《{{ pendingRecovery.draft.title }}》上次在 ContentToMd 里有未保存的修改。</p>
     <template v-if="recoveryError">
       <p class="err">{{ recoveryError }}</p>
       <textarea class="recovery-copy" aria-label="恢复正文（只读）" readonly :value="pendingRecovery.draft.body" />
@@ -787,8 +1251,79 @@ async function remove() {
 </template>
 
 <style scoped>
+.align-leading-action :deep(.neutral) {
+  margin-inline-start: calc(-1 * var(--px-md));
+}
 .hint {
   padding: var(--sp-6);
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+.view-external {
+  margin-block-start: var(--sp-2);
+  margin-inline-start: calc(-1 * var(--sp-1));
+}
+.version-fields {
+  margin-block-end: var(--sp-2);
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  overflow-wrap: anywhere;
+}
+.version-fields p {
+  margin: 0;
+}
+.recovery-options {
+  display: grid;
+  gap: var(--sp-2);
+  margin-block-start: var(--sp-3);
+}
+.recovery-context {
+  overflow-wrap: anywhere;
+}
+.recovery-options label {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  box-sizing: border-box;
+  cursor: pointer;
+  min-height: var(--h-md);
+  text-align: start;
+  line-height: 1.5;
+  padding: var(--sp-2) var(--sp-3);
+  color: var(--fg);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+.recovery-options label:hover {
+  background: var(--hover);
+}
+.recovery-options label:has(:checked),
+.external-preview.version-selected {
+  border-color: var(--accent);
+}
+.recovery-options input,
+.version-label input {
+  position: absolute;
+  inline-size: 1px;
+  block-size: 1px;
+  margin: 0;
+  opacity: 0;
+}
+.recovery-options label:has(:focus-visible),
+.external-versions section:has(input:focus-visible) .external-preview {
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
+.recovery-option-heading {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--sp-1) var(--sp-2);
+}
+.recovery-option-heading > span {
   color: var(--muted);
   font-size: var(--fs-sm);
 }
@@ -803,10 +1338,67 @@ async function remove() {
   border-radius: var(--radius-sm);
   padding: var(--sp-2);
 }
-.external-preview {
-  max-block-size: var(--note-preview-height);
+.version-comparison :deep(.dialog) {
+  width: min(var(--note-comparison-width), 100%);
+}
+.external-versions {
+  display: grid;
+  gap: var(--sp-3);
+  max-block-size: min(54vh, calc(var(--note-preview-height) * 2));
   overflow: auto;
+}
+.version-comparison .external-versions {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(var(--note-preview-width) / 2)), 1fr));
+}
+.external-versions section {
+  min-width: 0;
+}
+.external-preview {
   overflow-wrap: anywhere;
+  padding: var(--sp-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+.external-preview :deep(:is(h1, h2, h3, h4, h5, h6)) {
+  font-size: var(--fs-md);
+  font-weight: var(--fw-heading);
+  margin-block: var(--sp-2) var(--sp-1);
+}
+.version-label {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  cursor: pointer;
+  color: var(--fg);
+  font-weight: var(--fw-heading);
+  margin-block: var(--sp-1);
+  font-size: var(--fs-md);
+}
+.external-preview :deep(mark) {
+  background: transparent;
+}
+.external-preview :deep(.diff-block) {
+  position: relative;
+}
+.external-preview :deep(.diff-block)::before {
+  content: '';
+  position: absolute;
+  block-size: var(--fs-sm);
+  inset-block-start: calc((1lh - var(--fs-sm)) / 2);
+  inset-inline-start: calc(-1 * var(--sp-1));
+  border-inline-start: 2px solid var(--accent);
+}
+.external-preview :deep(:is(.diff-before, .diff-after)) {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  border-radius: var(--radius-sm);
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.external-preview :deep(.tiptap > :first-child) {
+  margin-block-start: 0;
+}
+.external-preview :deep(.tiptap > :last-child) {
+  margin-block-end: 0;
 }
 .external-preview :deep(img) {
   max-width: 100%;

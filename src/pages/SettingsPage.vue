@@ -20,10 +20,12 @@ import {
   storeLabel,
   notesRoot,
   defaultConfig,
-  HIGHLIGHT_COLOR_OPTIONS,
+  annotationBaseColor,
+  annotationCss,
 } from '../core/config'
 import { testService } from '../core/services'
 import CopyErrorButton from '../components/CopyErrorButton.vue'
+import AnnotationColorPicker from '../components/AnnotationColorPicker.vue'
 import { describeError } from '../core/errors'
 import {
   saveConfig,
@@ -73,6 +75,56 @@ const dirty = computed(() => {
 const promptKey = ref<Mode>('要点提炼')
 const editingPrompts = ref(false)
 const editingFont = ref(false)
+const annotationStyles: { value: Config['annotationStyle']; label: string }[] = [
+  { value: 'background', label: '高亮底色' },
+  { value: 'underline', label: '下划线' },
+  { value: 'wavy', label: '波浪线' },
+]
+const displayedAnnotation = computed(() => annotationStyles.find(({ value }) => value === draft.annotationStyle)?.label)
+const annotationChoice = ref<Config['annotationStyle']>()
+const annotationColorChoice = ref<string>()
+const annotationPickerOpen = ref(false)
+const annotationColorInvalid = ref(false)
+const annotationColorRow = ref<HTMLElement>()
+const annotationColorButton = ref<HTMLButtonElement>()
+const annotationPreview = computed(() => ({
+  ...draft,
+  annotationStyle: annotationChoice.value ?? draft.annotationStyle,
+  annotationColor: annotationColorChoice.value,
+}))
+const annotationSwatch = computed(() => ({ '--annotation-swatch': annotationBaseColor(draft) }))
+const colorPickerValue = computed(() => annotationBaseColor(annotationPreview.value))
+function openAnnotationEditor() {
+  annotationPickerOpen.value = false
+  annotationColorInvalid.value = false
+  annotationColorChoice.value = draft.annotationColor
+  annotationChoice.value = draft.annotationStyle
+}
+function toggleAnnotationPicker() {
+  annotationPickerOpen.value = !annotationPickerOpen.value
+  annotationColorInvalid.value = false
+}
+function closeAnnotationPickerOnClick(event: MouseEvent) {
+  if (!annotationPickerOpen.value || annotationColorRow.value?.contains(event.target as Node)) return
+  toggleAnnotationPicker()
+  if (event.target === event.currentTarget) {
+    event.stopImmediatePropagation()
+    annotationColorButton.value?.focus()
+  }
+}
+function closeAnnotationPickerOnEscape(event: KeyboardEvent) {
+  if (!annotationPickerOpen.value || event.defaultPrevented) return
+  event.stopPropagation()
+  event.preventDefault()
+  toggleAnnotationPicker()
+  annotationColorButton.value?.focus()
+}
+function finishAnnotationEditor() {
+  if (annotationChoice.value === undefined || annotationColorInvalid.value) return
+  draft.annotationStyle = annotationChoice.value
+  draft.annotationColor = annotationColorChoice.value
+  annotationChoice.value = undefined
+}
 type PromptFile = NonNullable<Config['promptFiles']>[number]
 const pendingImport = ref<PromptFile>()
 const promptWarning = '这段内容可能缺少具体的整理要求。例如：保留关键数字和结论。'
@@ -1516,7 +1568,7 @@ onMounted(() => {
     <SettingCard
       id="appearance"
       title="外观"
-      desc="更改界面字体和正文高亮底色。可选择本机字体，也可导入字体文件。"
+      desc="更改界面字体和正文标注样式。"
       :open="open === 'appearance'"
       :closing="closing === 'appearance'"
       @activate="activate('appearance')"
@@ -1526,20 +1578,94 @@ onMounted(() => {
           <span>界面字体</span><span class="entry-value">{{ displayedFont }}</span
           ><ChevronRight :size="14" aria-hidden="true" />
         </button>
-        <div class="highlight-setting">
-          <span>高亮底色</span>
-          <SelectBox
-            v-model="draft.highlightColor"
-            :options="HIGHLIGHT_COLOR_OPTIONS"
-            aria-label="高亮底色"
-            size="sm"
-          />
+        <button type="button" class="settings-entry" @click.stop="openAnnotationEditor">
+          <span>正文标注</span>
+          <span class="entry-value annotation-value">
+            {{ displayedAnnotation }}<span class="annotation-swatch" :style="annotationSwatch" aria-hidden="true" />
+          </span>
+          <ChevronRight :size="14" aria-hidden="true" />
+        </button>
+      </div>
+      <dl v-else class="appearance-summary">
+        <div>
+          <dt>界面字体</dt>
+          <dd>{{ displayedFont }}</dd>
+        </div>
+        <div>
+          <dt>正文标注</dt>
+          <dd class="annotation-value">
+            {{ displayedAnnotation }}<span class="annotation-swatch" :style="annotationSwatch" aria-hidden="true" />
+          </dd>
+        </div>
+      </dl>
+    </SettingCard>
+    <NoticeDialog
+      v-if="annotationChoice !== undefined"
+      title="正文标注"
+      cancel-text="取消"
+      ok-text="完成"
+      :ok-disabled="annotationColorInvalid"
+      @click.capture="closeAnnotationPickerOnClick"
+      @keydown.esc="closeAnnotationPickerOnEscape"
+      @cancel="annotationChoice = undefined"
+      @ok="finishAnnotationEditor"
+    >
+      <div class="custom-settings">
+        <div class="settings-picker">
+          <div class="picker-toolbar annotation-control">
+            <span>标注样式</span>
+            <SelectBox v-model="annotationChoice" :options="annotationStyles" aria-label="标注样式" size="md" />
+          </div>
+          <div class="annotation-control">
+            <span>标注颜色</span>
+            <div ref="annotationColorRow" class="annotation-color-anchor">
+              <button
+                ref="annotationColorButton"
+                type="button"
+                class="annotation-value"
+                :aria-expanded="annotationPickerOpen"
+                @click="toggleAnnotationPicker"
+              >
+                <span
+                  class="annotation-swatch"
+                  :style="{ '--annotation-swatch': colorPickerValue }"
+                  aria-hidden="true"
+                />
+                自选颜色
+              </button>
+              <AnnotationColorPicker
+                v-if="annotationPickerOpen"
+                class="annotation-picker-popover"
+                :color="colorPickerValue"
+                @color="annotationColorChoice = $event"
+                @invalid="annotationColorInvalid = $event"
+              >
+                <button
+                  v-if="annotationColorChoice"
+                  v-press
+                  type="button"
+                  class="link"
+                  @click="annotationColorChoice = undefined"
+                >
+                  恢复默认颜色
+                </button>
+              </AnnotationColorPicker>
+            </div>
+          </div>
+        </div>
+        <div class="settings-preview">
+          <p class="entry-value">标注预览</p>
+          <p
+            class="annotation-sample"
+            :data-highlight-color="annotationPreview.highlightColor"
+            :data-annotation-style="annotationPreview.annotationStyle"
+            :style="annotationCss(annotationPreview)"
+          >
+            <mark>这里是一段标注文字。</mark>
+          </p>
         </div>
       </div>
-      <span v-else>{{
-        draft.importedFonts?.find((font) => font.family === fontName)?.name || fontName || '思源黑体（默认）'
-      }}</span>
-    </SettingCard>
+    </NoticeDialog>
     <NoticeDialog
       v-if="editingFont"
       title="界面字体"
@@ -1549,13 +1675,13 @@ onMounted(() => {
       @ok="editingFont = false"
     >
       <div class="custom-settings">
-        <div class="font-picker">
-          <div class="editor-toolbar font-toolbar">
+        <div class="settings-picker">
+          <div class="editor-toolbar picker-toolbar">
             <input v-model="fontSearch" type="search" placeholder="搜索本机和已导入字体" aria-label="搜索字体" />
             <button type="button" class="soft" @click="fontUpload?.click()">导入字体</button>
             <input ref="fontUpload" hidden type="file" accept=".ttf,.otf,.ttc" @change="importFont" />
           </div>
-          <div ref="fontResults" class="font-results" aria-label="可选字体">
+          <div ref="fontResults" class="font-results picker-results" aria-label="可选字体">
             <button
               v-if="showDefaultFont"
               type="button"
@@ -1600,7 +1726,7 @@ onMounted(() => {
           </div>
         </div>
         <p v-if="fontImportError" role="alert">{{ fontImportError }}</p>
-        <div class="font-preview">
+        <div class="settings-preview">
           <p class="entry-value">字体预览</p>
           <div
             :style="{
@@ -1665,12 +1791,58 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.highlight-setting {
+.appearance-summary {
   display: grid;
-  grid-template-columns: 1fr minmax(0, 8rem);
+  gap: var(--sp-2);
+  margin: 0;
+}
+.appearance-summary > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+.appearance-summary dd {
+  margin: 0;
+  color: var(--muted);
+}
+.annotation-value {
+  display: inline-flex;
   align-items: center;
   gap: var(--sp-2);
-  padding-inline: var(--sp-2);
+}
+.annotation-swatch {
+  inline-size: var(--fs-md);
+  block-size: var(--fs-md);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--annotation-swatch);
+}
+.annotation-control {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2);
+}
+.annotation-color-anchor {
+  position: relative;
+}
+.annotation-picker-popover {
+  position: absolute;
+  z-index: 1;
+  /* 放在弹窗右侧，预览和「完成」都不被挡住 */
+  inset-block-start: 0;
+  inset-inline-start: calc(100% + var(--sp-6) + var(--sp-2));
+  inline-size: 13rem;
+  box-sizing: border-box;
+  box-shadow: var(--shadow-pop);
+}
+@media (max-width: 940px) {
+  .annotation-picker-popover {
+    inset-block-start: calc(100% + var(--sp-1));
+    inset-inline: auto 0;
+    max-inline-size: min(16rem, 50vw);
+  }
 }
 .prompt-editor :deep(.dialog) {
   width: min(760px, 100%);
@@ -1746,15 +1918,15 @@ onMounted(() => {
   margin: 0;
   color: var(--muted);
 }
-.font-picker {
+.settings-picker {
   border: 1px solid var(--line);
   border-radius: var(--radius-md);
 }
-.font-toolbar {
+.picker-toolbar {
   padding: var(--sp-2);
   border-bottom: 1px solid var(--line);
 }
-.font-results {
+.picker-results {
   position: relative;
   padding: var(--sp-1);
   padding-block: var(--sp-2);
@@ -1767,7 +1939,7 @@ onMounted(() => {
   align-items: center;
   gap: var(--sp-1);
 }
-.font-results button[aria-pressed='true'] {
+.picker-results button[aria-pressed='true'] {
   color: var(--accent);
   background: var(--hover);
 }
@@ -1810,14 +1982,14 @@ p.prompt-warning {
 .custom-settings button {
   justify-self: start;
 }
-.font-preview {
+.settings-preview {
   display: grid;
   gap: var(--sp-2);
   padding: var(--sp-3);
   border-radius: var(--radius-md);
   background: var(--hover);
 }
-.font-preview p {
+.settings-preview p {
   margin: 0;
 }
 /* 和确认页同一套：浅灰底上的白卡片，尺寸只用 src/style.css 的令牌（卡片本身见 SettingCard.vue） */

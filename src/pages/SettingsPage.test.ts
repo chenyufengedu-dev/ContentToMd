@@ -555,37 +555,106 @@ it.each([undefined, 'Arial'])('撤销字体修改后恢复已保存的字体 %s'
   expect(root.querySelector('[data-card=appearance] .entry-value')?.textContent).toBe(original ?? '思源黑体（默认）')
 })
 
-it('高亮底色可以撤销，保存后写入外观设置', async () => {
-  const { root, vm } = await mount()
-  root.querySelector<HTMLElement>('[data-card=appearance]')!.click()
+it('正文标注可预览、取消和撤销，保存样式时保留旧颜色', async () => {
+  const { root, vm } = await mount(undefined, (config) => {
+    config.highlightColor = 'blue'
+    config.annotationColor = '#bb5577'
+  })
+  const card = root.querySelector<HTMLElement>('[data-card=appearance]')!
+  expect(card.textContent).toContain('界面字体')
+  expect(card.textContent).toContain('正文标注')
+  expect(card.textContent).toContain('高亮底色')
+  expect(card.querySelector('.annotation-swatch')?.getAttribute('style')).toContain('#bb5577')
+  card.click()
   await nextTick()
-  const trigger = root.querySelector<HTMLButtonElement>('[role=combobox][aria-label=高亮底色]')!
-  Object.defineProperty(Element.prototype, 'scrollIntoView', { value: vi.fn(), configurable: true })
-  async function choose(label: string) {
-    trigger.click()
-    await nextTick()
-    const option = [...document.querySelectorAll<HTMLElement>('[role=option]')].find(
-      (item) => item.textContent?.trim() === label,
-    )!
-    option.click()
+  expect(card.textContent).not.toContain('标注颜色')
+  const click = async (scope: ParentNode, label: string) => {
+    const button = [...scope.querySelectorAll('button')].find((item) => item.textContent?.includes(label))
+    if (!button) throw new Error(`缺少按钮：${label}`)
+    button.click()
     await nextTick()
   }
-  try {
-    expect(trigger.textContent?.trim()).toBe('浅黄')
-    await choose('浅蓝')
-    const undo = [...root.querySelectorAll<HTMLButtonElement>('.save-bar button')].find(
-      (button) => button.textContent?.trim() === '撤销',
-    )!
-    undo.click()
+  const choose = async () => {
+    await click(card, '正文标注')
+    const dialog = root.querySelector('[role=alertdialog]')!
+    expect(dialog.textContent).toContain('标注预览')
+    expect(dialog.querySelectorAll('mark')).toHaveLength(1)
+    expect(dialog.querySelector('input[type=color]')).toBeNull()
+    await click(dialog, '自选颜色')
+    const color = dialog.querySelector<HTMLInputElement>('input[aria-label=颜色代码]')!
+    color.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
     await nextTick()
-    expect(trigger.textContent?.trim()).toBe('浅黄')
-    expect(saveConfig).not.toHaveBeenCalled()
-    await choose('浅绿')
-    expect(await vm.save()).toBe(true)
-    expect(saveConfig).toHaveBeenCalledWith(expect.objectContaining({ highlightColor: 'green' }))
-  } finally {
-    Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+    expect(dialog.isConnected).toBe(true)
+    expect(dialog.querySelector('[aria-label=颜色代码]')).toBeNull()
+    await click(dialog, '自选颜色')
+    const reopened = dialog.querySelector<HTMLInputElement>('input[aria-label=颜色代码]')!
+    expect(reopened.value).toBe('#bb5577')
+    reopened.value = '#xyz'
+    reopened.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    expect(dialog.querySelector<HTMLButtonElement>('button.primary')?.disabled).toBe(true)
+    reopened.value = '#367e62'
+    reopened.dispatchEvent(new Event('input', { bubbles: true }))
+    const styleSelect = dialog.querySelector<HTMLButtonElement>('[role=combobox][aria-label=标注样式]')
+    expect(styleSelect).not.toBeNull()
+    expect(dialog.textContent).toContain('标注颜色')
+    const previous = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+    try {
+      styleSelect?.click()
+      await nextTick()
+      const option = [...document.querySelectorAll<HTMLElement>('[role=option]')].find(
+        (item) => item.textContent?.trim() === '波浪线',
+      )
+      expect(option).toBeDefined()
+      option?.click()
+      await nextTick()
+    } finally {
+      if (previous) Object.defineProperty(Element.prototype, 'scrollIntoView', previous)
+      else Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+    }
+    expect(dialog.querySelector('.annotation-sample')?.getAttribute('style')).toContain('#367e62')
+    expect(card.textContent).toContain('高亮底色')
+    return dialog
   }
+  await click(await choose(), '取消')
+  expect(root.querySelector('.save-bar')).toBeNull()
+  await click(await choose(), '完成')
+  expect(card.textContent).toContain('波浪线')
+  await click(root.querySelector('.save-bar')!, '撤销')
+  expect(card.textContent).toContain('高亮底色')
+  expect(saveConfig).not.toHaveBeenCalled()
+  await click(await choose(), '完成')
+  expect(await vm.save()).toBe(true)
+  expect(saveConfig).toHaveBeenCalledWith(
+    expect.objectContaining({
+      annotationStyle: 'wavy',
+      highlightColor: 'blue',
+      annotationColor: '#367e62',
+    }),
+  )
+})
+
+it('标注颜色可以恢复默认', async () => {
+  const { root, vm } = await mount(undefined, (config) => {
+    config.annotationColor = '#bb5577'
+  })
+  const card = root.querySelector<HTMLElement>('[data-card=appearance]')!
+  card.click()
+  await nextTick()
+  const click = async (label: string) => {
+    const button = [...root.querySelectorAll('button')].find((item) => item.textContent?.trim().startsWith(label))
+    if (!button) throw new Error(`缺少按钮：${label}`)
+    button.click()
+    await nextTick()
+  }
+  await click('正文标注')
+  await click('自选颜色')
+  await click('恢复默认颜色')
+  expect(root.querySelector('.annotation-sample')?.getAttribute('style') ?? '').not.toContain('#bb5577')
+  await click('完成')
+  expect(await vm.save()).toBe(true)
+  expect(vi.mocked(saveConfig).mock.calls.at(-1)?.[0].annotationColor).toBeUndefined()
 })
 
 it('领域改名失败保留旧配置，成功后才更新名称', async () => {

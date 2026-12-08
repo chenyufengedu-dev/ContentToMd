@@ -6,6 +6,7 @@ import type { EditInfo } from './ConfirmPage.vue'
 import type { NoteRecovery, RecoveryMedia } from '../core/noteRecovery'
 import NotePage from './NotePage.vue'
 import { defaultConfig, notesRoot, type Config } from '../core/config'
+import { current as currentToast, dismiss, TOAST_ACTION_MS } from '../components/useToast'
 import { parseNoteFile } from '../core/note'
 import {
   clearEditRecovery,
@@ -32,12 +33,20 @@ vi.mock('../shell/tauri', () => ({
   readCover: vi.fn(),
   readEditRecoveryMedia: vi.fn(),
 }))
+const { overwriteFile } = vi.hoisted(() => ({ overwriteFile: vi.fn() }))
 vi.mock('./ConfirmPage.vue', () => {
   const editor = {
-    props: ['config', 'job', 'edit', 'recovery', 'recoveryMedia'],
-    emits: ['configChanged', 'back', 'dirty', 'remove', 'fileConflict'],
+    props: ['config', 'job', 'edit', 'recovery', 'recoveryMedia', 'recoveryPaused'],
+    emits: ['configChanged', 'back', 'dirty', 'remove', 'fileConflict', 'acceptVersion'],
     setup(
-      props: { config: Config; job: Job; edit: EditInfo; recovery?: NoteRecovery; recoveryMedia?: RecoveryMedia },
+      props: {
+        config: Config
+        job: Job
+        edit: EditInfo
+        recovery?: NoteRecovery
+        recoveryMedia?: RecoveryMedia
+        recoveryPaused?: boolean
+      },
       {
         emit,
         expose,
@@ -47,10 +56,19 @@ vi.mock('./ConfirmPage.vue', () => {
         dirty: [boolean]
         remove: []
         fileConflict: []
+        acceptVersion: []
       }>,
     ) {
       const openedAttachment = props.recoveryMedia?.attachments[0]?.name
-      expose({ discardRecovery: () => Promise.resolve(true) })
+      expose({
+        overwriteFile,
+        discardRecovery: () => Promise.resolve(true),
+        currentDraft: () => ({ ...props.job.draft, domain: '其他', source: '' }),
+        saveChanges: () => {
+          emit('dirty', false)
+          return Promise.resolve(true)
+        },
+      })
       return () =>
         h('div', [
           h(
@@ -65,6 +83,7 @@ vi.mock('./ConfirmPage.vue', () => {
               'data-image-name': props.job.images?.[0]?.file.name,
               'data-image-count': props.job.images?.length,
               'data-image-texts': JSON.stringify(props.job.draft?.image_texts ?? null),
+              'data-paused': String(!!props.recoveryPaused),
               'data-body': props.job.draft?.body,
               'data-mode': props.job.mode,
               onClick: () =>
@@ -75,6 +94,7 @@ vi.mock('./ConfirmPage.vue', () => {
             },
             props.config.domains.map((d: Config['domains'][number]) => d.name).join(','),
           ),
+          h('button', { class: 'test-accept', onClick: () => emit('acceptVersion') }, '接受版本'),
           h('button', { class: 'test-back', onClick: () => emit('back') }, '返回'),
           h('button', { class: 'test-edit', onClick: () => emit('dirty', true) }, '修改'),
           h('button', { class: 'test-remove', onClick: () => emit('remove') }, '删除入口'),
@@ -140,10 +160,10 @@ it('切回窗口时只在没有本地编辑时自动载入外部版本', async (
   expect(root.querySelector('[role=alertdialog]')).toBeNull()
   vi.mocked(readNote).mockResolvedValueOnce(version('又在其他软件修改了'))
   root.querySelector<HTMLButtonElement>('.test-save')!.click()
-  await vi.waitFor(() => expect(root.querySelector('[role=alertdialog]')?.textContent).toContain('另存我的修改'))
+  await vi.waitFor(() => expect(root.querySelector('[role=alertdialog]')?.textContent).toContain('另存为副本'))
   const dialog = root.querySelector('[role=alertdialog]')!
-  expect(dialog.textContent).toContain('你还没保存的修改仍在。')
-  expect(dialog.textContent).toContain('另存我的修改')
+  expect(dialog.textContent).toContain('怎么保存你的修改？')
+  expect(dialog.textContent).toContain('另存为副本')
   dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
   await nextTick()
   expect(root.querySelector('[role=alertdialog]')).toBeNull()
@@ -168,26 +188,53 @@ it('自动检查在读盘时发生的本地编辑，避免迟到的结果替换�
   expect(root.querySelector('[role=alertdialog]')).toBeNull()
   vi.mocked(readNote).mockResolvedValueOnce(version('外部更新'))
   root.querySelector<HTMLButtonElement>('.test-save')!.click()
-  await vi.waitFor(() => expect(root.textContent).toContain('查看文件里的版本'))
+  await vi.waitFor(() => expect(root.textContent).toContain('查看外部修改版本'))
 })
 
 it('保存时发现外部改动，打开冲突弹窗并保留当前编辑器', async () => {
-  const latest = version('### 刚写入的外部版本\n\n**外部正文**')
-  vi.mocked(readNote).mockResolvedValueOnce(version('旧内容')).mockResolvedValue(latest)
+  const original = '### 原标题\n\n这段完全相同。\n\n**尾段甲1丙**'
+  const latest = version('### 新标题\n\n这段完全相同。\n\n**尾段乙1丁**')
+  vi.mocked(readNote).mockResolvedValueOnce(version(original)).mockResolvedValue(latest)
   const root = await mountNote('其他/笔记.md')
   root.querySelector<HTMLButtonElement>('.test-edit')!.click()
   await nextTick()
   root.querySelector<HTMLButtonElement>('.test-save')!.click()
   await vi.waitFor(() => expect(root.querySelector('[role=alertdialog]')?.textContent).toContain('其他软件中修改'))
-  expect(root.querySelector('[data-body]')?.getAttribute('data-body')).toBe('旧内容')
+  expect(root.querySelector('[data-body]')?.getAttribute('data-body')).toBe(original)
   const click = (label: string) =>
     [...root.querySelectorAll<HTMLButtonElement>('[role=alertdialog] button')]
       .find((button) => button.textContent?.trim() === label)!
       .click()
-  click('查看文件里的版本')
-  await vi.waitFor(() => expect(root.querySelector('[role=alertdialog] h3')?.textContent).toBe('刚写入的外部版本'))
-  expect(root.querySelector('[role=alertdialog] strong')?.textContent).toBe('外部正文')
-  click('使用此版本')
+  click('查看外部修改版本')
+  await vi.waitFor(() => expect(root.querySelector('[role=alertdialog] .diff-before')?.textContent).toBe('原'))
+  expect(root.querySelector('[role=alertdialog] h3 .diff-after')?.textContent).toBe('新')
+  expect([...root.querySelectorAll('.diff-block')].map((block) => block.textContent)).toEqual([
+    '原标题',
+    '尾段甲1丙',
+    '新标题',
+    '尾段乙1丁',
+  ])
+  expect([...root.querySelectorAll('.diff-after')].map((span) => span.textContent)).toEqual(['新', '乙1丁'])
+  expect([...root.querySelectorAll('.diff-before')].map((span) => span.textContent)).toEqual(['原', '甲1丙'])
+  const preview = root.querySelector('[role=alertdialog]')
+  expect(preview?.textContent).toContain('上次编辑（未保存）')
+  expect(preview?.textContent).toContain('外部修改版本')
+  expect(preview?.querySelector('details')).toBeNull()
+  expect(root.querySelector('[role=alertdialog]')?.textContent).not.toContain('###')
+  expect(root.querySelector('[role=alertdialog] strong')?.textContent).toBe('尾段甲1丙')
+  expect(getDialogButton(root, '打开选中版本').disabled).toBe(true)
+  await selectVersion(root, '上次编辑（未保存）')
+  click('打开选中版本')
+  await nextTick()
+  expect(root.querySelector('[role=alertdialog]')).toBeNull()
+  expect(root.querySelector('[data-body]')?.getAttribute('data-body')).toBe(original)
+  root.querySelector<HTMLButtonElement>('.test-save')!.click()
+  await vi.waitFor(() => expect(root.textContent).toContain('查看外部修改版本'))
+  click('查看外部修改版本')
+  await vi.waitFor(() => expect(root.querySelectorAll('input[type=radio]')).toHaveLength(2))
+  await selectVersion(root, '外部修改版本')
+  expect(root.querySelector('[data-body]')?.getAttribute('data-body')).toBe(original)
+  click('打开选中版本')
   await nextTick()
   expect(root.querySelector('[role=alertdialog]')?.textContent).toContain('使用此版本会放弃你未保存的修改。')
   click('放弃修改')
@@ -326,7 +373,7 @@ it('编辑器返回请求复用未保存确认，取消留在页面，确认后�
   await nextTick()
   expect(back).not.toHaveBeenCalled()
   expect(root.textContent).toContain('修改尚未保存')
-  const cancel = root.querySelector<HTMLButtonElement>('[role="alertdialog"] button.soft')
+  const cancel = root.querySelector<HTMLButtonElement>('[role="alertdialog"] button.neutral')
   if (!cancel) throw new Error('缺少继续编辑按钮')
   cancel.click()
   await nextTick()
@@ -334,12 +381,26 @@ it('编辑器返回请求复用未保存确认，取消留在页面，确认后�
   expect(back).not.toHaveBeenCalled()
   requestBack.click()
   await nextTick()
-  const leave = root.querySelector<HTMLButtonElement>('[role="alertdialog"] button.primary')
+  const leave = root.querySelector<HTMLButtonElement>('[role="alertdialog"] button.soft')
   if (!leave) throw new Error('缺少不保存离开按钮')
-  expect(leave.textContent).toBe('不保存，离开')
+  expect(root.querySelector('[role=alertdialog] button.primary')?.textContent).toBe('保存并返回')
+  expect(leave.textContent).toBe('放弃修改')
   leave.click()
   await new Promise((resolve) => setTimeout(resolve, 0))
   expect(back).toHaveBeenCalledExactlyOnceWith(false)
+})
+
+it('保存并返回在编辑器确认保存之后才离开笔记', async () => {
+  vi.mocked(readNote).mockResolvedValue(version('正文'))
+  const back = vi.fn()
+  const root = await mountNote('其他/笔记.md', vi.fn(), back)
+  root.querySelector<HTMLButtonElement>('.test-edit')!.click()
+  root.querySelector<HTMLButtonElement>('.test-back')!.click()
+  await nextTick()
+  const saveAndBack = root.querySelector<HTMLButtonElement>('[role=alertdialog] button.primary')!
+  expect(saveAndBack.textContent).toBe('保存并返回')
+  saveAndBack.click()
+  await vi.waitFor(() => expect(back).toHaveBeenCalledExactlyOnceWith(true))
 })
 function recoveryRecord(): NoteRecovery {
   return {
@@ -384,14 +445,27 @@ it('重开有恢复副本的笔记先询问，恢复只打开编辑器不保存�
   )
   vi.mocked(parseNoteSnapshot).mockResolvedValueOnce(version('上次打开时完整文件'))
   const root = await mountNote('其他/测试.md')
-  expect(root.textContent).toContain('恢复未保存的修改？')
-  expect(root.textContent).toContain('恢复后，请保存笔记。')
-  expect(root.textContent).toContain('文件已在其他软件中修改')
-  const restore = [...root.querySelectorAll('button')].find((b) => b.textContent === '恢复修改')
-  if (!restore) throw new Error('缺少恢复入口')
-  restore.click()
-  for (let i = 0; i < 8; i++) await nextTick()
-  expect(root.querySelector('[data-recovered-body]')?.getAttribute('data-recovered-body')).toBe('恢复正文')
+  expect(root.textContent).toContain('打开哪个版本？')
+  const paragraphs = [...root.querySelectorAll('[role=alertdialog] p')].map((p) => p.textContent?.trim())
+  expect(paragraphs).toContain('测试')
+  expect(paragraphs).toContain('这篇笔记有未保存的修改，文件也在其他软件中改过。')
+  expect(root.textContent).not.toContain('打开后，你没保存的修改会丢弃')
+  const compare = [...root.querySelectorAll('button')].find((b) => b.textContent === '对比两个版本')
+  compare?.click()
+  await nextTick()
+  await vi.waitFor(() => expect(root.textContent).toContain('恢复正文'))
+  const close = [...root.querySelectorAll('button')].find((b) => b.textContent === '返回版本选择')
+  close?.click()
+  await nextTick()
+  expect(root.textContent).toContain('打开哪个版本？')
+  expect(getDialogButton(root, '打开选中版本').disabled).toBe(true)
+  await selectVersion(root, '上次编辑（未保存）')
+  expect(parseNoteSnapshot).not.toHaveBeenCalled()
+  expect(root.querySelector('[data-recovered-body]')).toBeNull()
+  getDialogButton(root, '打开选中版本').click()
+  await vi.waitFor(() =>
+    expect(root.querySelector('[data-recovered-body]')?.getAttribute('data-recovered-body')).toBe('恢复正文'),
+  )
   expect(clearEditRecovery).not.toHaveBeenCalled()
 })
 
@@ -470,3 +544,165 @@ it.each([true, false])('恢复裁剪匹配正确源图，裁剪已保存=%s', as
   expect(root.querySelector('[data-recovered-crop]')?.getAttribute('data-recovered-crop')).toBe('null')
   expect(readCover).toHaveBeenCalledTimes(alreadySaved ? 1 : 2)
 })
+
+it('文件版本可以撤销，继续编辑期间旧副本保留到撤销期结束', async () => {
+  vi.useFakeTimers()
+  try {
+    const record = recoveryRecord()
+    vi.mocked(listEditRecoveries).mockResolvedValue([record])
+    vi.mocked(readNote).mockResolvedValue(version('外部改动'))
+    const root = await mountNote(record.path)
+    const openFile = async () => {
+      await selectVersion(root, '外部修改版本')
+      expect(currentToast.value).toBeNull()
+      getDialogButton(root, '打开选中版本').click()
+      await nextTick()
+      expect(root.textContent).toContain('打开后，你没保存的修改会丢弃。')
+      expect(clearEditRecovery).not.toHaveBeenCalled()
+      getDialogButton(root, '打开外部修改版本').click()
+    }
+    await openFile()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(currentToast.value?.text).toBe('已打开外部修改版本。')
+    expect(clearEditRecovery).not.toHaveBeenCalled()
+    currentToast.value?.action?.run()
+    await nextTick()
+    expect(root.textContent).toContain('打开哪个版本？')
+    await openFile()
+    await vi.advanceTimersByTimeAsync(0)
+    root.querySelector<HTMLButtonElement>('.test-edit')?.click()
+    await vi.advanceTimersByTimeAsync(TOAST_ACTION_MS - 1)
+    expect(clearEditRecovery).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(clearEditRecovery).toHaveBeenCalledWith(record.root, record.path)
+  } finally {
+    dismiss()
+    vi.useRealTimers()
+  }
+})
+
+it('恢复版本和文件内容相同，直接打开并清理副本', async () => {
+  const record = recoveryRecord()
+  record.domainName = '其他'
+  vi.mocked(listEditRecoveries).mockResolvedValue([record])
+  vi.mocked(readNote).mockResolvedValue(
+    parseNoteFile({
+      originalText: '外部已存完整文件',
+      title: record.draft.title,
+      stem: '测试',
+      domain: '其他',
+      content: record.draft.body,
+    }),
+  )
+  const root = await mountNote(record.path)
+  expect(root.textContent).not.toContain('打开哪个版本？')
+  expect(root.querySelector('[data-body]')?.getAttribute('data-body')).toBe(record.draft.body)
+  expect(clearEditRecovery).toHaveBeenCalledWith(record.root, record.path)
+})
+
+it('覆盖前发现文件再次变化，重新确认才允许覆盖新版本', async () => {
+  const record = recoveryRecord()
+  vi.mocked(listEditRecoveries).mockResolvedValue([record])
+  vi.mocked(readNote).mockResolvedValue(version('第一次外部修改', '文件标识'))
+  vi.mocked(parseNoteSnapshot).mockResolvedValue(version(record.originalText))
+  const root = await mountNote(record.path)
+  const button = (label: string) =>
+    [...root.querySelectorAll('button')].find((item) => item.textContent?.includes(label))
+  await selectVersion(root, '上次编辑（未保存）')
+  getDialogButton(root, '打开选中版本').click()
+  await vi.waitFor(() => expect(root.querySelector('.test-save')).not.toBeNull())
+  root.querySelector<HTMLButtonElement>('.test-edit')?.click()
+  root.querySelector<HTMLButtonElement>('.test-save')?.click()
+  await vi.waitFor(() => expect(button('覆盖文件')?.disabled).toBe(false))
+  vi.mocked(readNote).mockResolvedValue(version('第二次外部修改', '文件标识'))
+  button('覆盖文件')?.click()
+  await vi.waitFor(() => expect(currentToast.value?.text).toContain('重新确认'))
+  expect(overwriteFile).not.toHaveBeenCalled()
+  button('覆盖文件')?.click()
+  await vi.waitFor(() => expect(overwriteFile).toHaveBeenCalledWith('第二次外部修改', '文件标识'))
+  dismiss()
+})
+
+async function openFileVersion(root: HTMLElement) {
+  await selectVersion(root, '外部修改版本')
+  getDialogButton(root, '打开选中版本').click()
+  await nextTick()
+  getDialogButton(root, '打开外部修改版本').click()
+  await vi.waitFor(() => expect(currentToast.value?.text).toContain('已打开外部修改版本'))
+}
+
+it('撤销期内保存就结束撤销期；旧副本清理失败只提示，不挡住后面的保存', async () => {
+  const record = recoveryRecord()
+  vi.mocked(listEditRecoveries).mockResolvedValue([record])
+  vi.mocked(readNote).mockResolvedValue(version('外部改动'))
+  vi.mocked(clearEditRecovery).mockRejectedValueOnce(new Error('拒绝访问'))
+  const root = await mountNote(record.path)
+  await openFileVersion(root)
+  expect(root.querySelector('[data-paused]')?.getAttribute('data-paused')).toBe('true')
+  root.querySelector<HTMLButtonElement>('.test-accept')?.click()
+  await vi.waitFor(() => expect(root.querySelector('[data-paused]')?.getAttribute('data-paused')).toBe('false'))
+  expect(clearEditRecovery).toHaveBeenCalledOnce()
+  expect(currentToast.value?.kind).toBe('error')
+  dismiss()
+})
+
+it('离开笔记时收起撤销提示条', async () => {
+  const record = recoveryRecord()
+  vi.mocked(listEditRecoveries).mockResolvedValue([record])
+  vi.mocked(readNote).mockResolvedValue(version('外部改动'))
+  const root = await mountNote(record.path)
+  await openFileVersion(root)
+  app?.unmount()
+  app = undefined
+  expect(currentToast.value).toBeNull()
+})
+
+it('正文相同时，对比里列出不同的属性', async () => {
+  const record = recoveryRecord()
+  record.draft.tags = ['读书']
+  vi.mocked(listEditRecoveries).mockResolvedValue([record])
+  vi.mocked(readNote).mockResolvedValue(
+    parseNoteFile({
+      originalText: '外部改了标签',
+      title: record.draft.title,
+      stem: '测试',
+      domain: '其他',
+      tags: ['写作', '方法'],
+      content: record.draft.body,
+    }),
+  )
+  const root = await mountNote(record.path)
+  getDialogButton(root, '对比两个版本').click()
+  await vi.waitFor(() => expect(root.querySelectorAll('.version-fields')).toHaveLength(2))
+  const fields = [...root.querySelectorAll('.version-fields')].map((item) => item.textContent)
+  expect(fields[0]).toContain('标签：读书')
+  expect(fields[1]).toContain('标签：写作、方法')
+  expect(fields[0]).not.toContain('标题')
+})
+
+it('笔记开着时遇到外部修改，保存也可以覆盖文件', async () => {
+  vi.mocked(readNote).mockResolvedValueOnce(version('原文')).mockResolvedValue(version('外部改动', '文件标识'))
+  const root = await mountNote('其他/笔记.md')
+  root.querySelector<HTMLButtonElement>('.test-edit')?.click()
+  root.querySelector<HTMLButtonElement>('.test-save')?.click()
+  await vi.waitFor(() => expect(getDialogButton(root, '覆盖文件').disabled).toBe(false))
+  getDialogButton(root, '覆盖文件').click()
+  await vi.waitFor(() => expect(overwriteFile).toHaveBeenCalledWith('外部改动', '文件标识'))
+})
+
+function getDialogButton(root: HTMLElement, label: string) {
+  const button = [...root.querySelectorAll<HTMLButtonElement>('[role=alertdialog] button')].find(
+    (item) => item.textContent?.trim() === label,
+  )
+  if (!button) throw new Error(`缺少按钮：${label}`)
+  return button
+}
+async function selectVersion(root: HTMLElement, label: string) {
+  const option = [...root.querySelectorAll('[role=alertdialog] label')].find((item) =>
+    item.textContent?.includes(label),
+  )
+  const radio = option?.querySelector<HTMLInputElement>('input[type=radio]')
+  if (!radio) throw new Error(`缺少版本选项：${label}`)
+  radio.click()
+  await nextTick()
+}

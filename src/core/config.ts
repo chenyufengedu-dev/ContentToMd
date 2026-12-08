@@ -50,15 +50,6 @@ const DomainSchema = z.object({
 })
 
 const HighlightColorSchema = z.enum(['yellow', 'green', 'blue'])
-const HIGHLIGHT_COLOR_LABELS: Record<z.infer<typeof HighlightColorSchema>, string> = {
-  yellow: '浅黄',
-  green: '浅绿',
-  blue: '浅蓝',
-}
-export const HIGHLIGHT_COLOR_OPTIONS = HighlightColorSchema.options.map((value) => ({
-  value,
-  label: HIGHLIGHT_COLOR_LABELS[value],
-}))
 
 /**
  * 配置文件的结构。读取时缺的或坏掉的字段用默认值补上（方便以后加字段）；
@@ -67,6 +58,12 @@ export const HIGHLIGHT_COLOR_OPTIONS = HighlightColorSchema.options.map((value) 
 const ConfigSchema = z.object({
   schema: z.literal(1).catch(1),
   highlightColor: HighlightColorSchema.catch('yellow'),
+  annotationStyle: z.enum(['background', 'underline', 'wavy']).catch('background'),
+  annotationColor: z
+    .string()
+    .regex(/^#[0-9a-f]{6}$/i)
+    .optional()
+    .catch(undefined),
   interfaceFont: z.string().trim().max(128).optional().catch(undefined),
   promptFiles: z
     .array(
@@ -116,6 +113,29 @@ const ConfigSchema = z.object({
 })
 
 export type Config = z.infer<typeof ConfigSchema>
+
+const annotationColors = { yellow: '#f3d45c', green: '#7bc29a', blue: '#6dafe0' }
+const waveColors = { yellow: '#aa781c', green: '#438363', blue: '#437ca5' }
+
+/** 色块和选色板显示的颜色：自选色优先，没选过就是当前样式的默认色 */
+export const annotationBaseColor = ({ annotationStyle, annotationColor, highlightColor }: Config) =>
+  annotationColor ?? (annotationStyle === 'wavy' ? waveColors : annotationColors)[highlightColor]
+
+export function annotationCss({ annotationStyle, annotationColor, highlightColor }: Config) {
+  if (annotationStyle !== 'wavy') {
+    return {
+      '--annotation-custom': annotationColor,
+      // 底色和默认高亮一样半透明，选了深色也看得清字
+      '--annotation-fill': annotationColor && `color-mix(in srgb, ${annotationColor} 35%, transparent)`,
+    }
+  }
+  const stroke = annotationColor ?? waveColors[highlightColor]
+  const wave = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 4"><path d="M0 2C2 2 2 .8 4 .8S6 2 8 2S10 3.2 12 3.2S14 2 16 2" fill="none" stroke="${stroke}" stroke-width="1.25"/></svg>`
+  return {
+    '--annotation-custom': annotationColor,
+    '--annotation-wave': `url("${'data:image/svg+xml,'}${encodeURIComponent(wave)}")`,
+  }
+}
 export type ServiceConfig = Config['services'][ServiceKind]
 export type Domain = z.infer<typeof DomainSchema>
 

@@ -19,7 +19,15 @@ import {
   AudioLines,
   ImageOff,
 } from '../components/icons'
-import { type Config, addDomain, checkDomainName, OTHER_DOMAIN_ID, notesRoot, storeLabel } from '../core/config'
+import {
+  type Config,
+  addDomain,
+  annotationCss,
+  checkDomainName,
+  OTHER_DOMAIN_ID,
+  notesRoot,
+  storeLabel,
+} from '../core/config'
 import type { Job } from '../core/pipeline'
 import { resolveAttachment } from '../core/library'
 import {
@@ -100,6 +108,7 @@ const props = withDefaults(
     recovery?: NoteRecovery
     recoveryMedia?: RecoveryMedia
     fileBlocked?: boolean
+    recoveryPaused?: boolean
   }>(),
   { active: true, edit: undefined, recovery: undefined, recoveryMedia: undefined, videoFile: undefined },
 )
@@ -120,6 +129,8 @@ const emit = defineEmits<{
   configChanged: [Config]
   updated: [string, string]
   fileConflict: []
+  /** 撤销期内保存：等于确认用刚打开的版本 */
+  acceptVersion: []
   back: []
   remove: []
   dirty: [boolean]
@@ -128,6 +139,7 @@ const emit = defineEmits<{
 const d = props.job.draft!
 /** 从草稿恢复时接着上次改到的地方（F10） */
 const start = props.job.edits ?? d
+const savedTitle = ref(start.title.trim())
 const form = reactive({
   title: start.title,
   domainId: start.domainId,
@@ -547,11 +559,7 @@ function resizeKey(i: number, event: KeyboardEvent) {
   const direction = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[event.key]
   if (!direction) return
   event.preventDefault()
-  setPicWidth(
-    i,
-    figure,
-    (pics[i].width ?? figure.getBoundingClientRect().width) + direction * (event.shiftKey ? 50 : 10),
-  )
+  setPicWidth(i, figure, (pics[i].width ?? figure.getBoundingClientRect().width) + direction * 10)
 }
 const sameRect = (a?: Rect | null, b?: Rect | null) =>
   !!a && !!b && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h
@@ -669,6 +677,11 @@ const editor = useEditor({
   contentType: 'markdown',
   editorProps: {
     handleDOMEvents: {
+      keydown: (_view, event) => {
+        if (event.key !== 'Escape') return false
+        onKey(event)
+        return event.defaultPrevented
+      },
       dragover: (_view, event) => {
         if (!props.edit || !event.dataTransfer?.types.includes('Files')) return false
         event.preventDefault()
@@ -722,8 +735,24 @@ const showNoSpeech = computed(() => {
   void bodyTick.value
   return videoWithoutText && !props.edit && editor.value?.isEmpty
 })
+/** 文件名正在输入的原文：输入期间照原样显示，末尾空格也不吃掉 */
+const nameInput = ref<string | null>(null)
+/** 标题没变，但在文件名一栏改了名（比如「笔记（2）」改回「笔记」） */
+const renamed = ref(false)
+const fileName = computed(
+  () =>
+    nameInput.value ??
+    (props.edit && form.title.trim() === savedTitle.value && !renamed.value ? props.edit.stem : form.title),
+)
+function typeFileName(event: Event) {
+  const value = (event.target as HTMLInputElement).value
+  nameInput.value = value
+  const original = !!props.edit && value.trim() === props.edit.stem
+  renamed.value = !!props.edit && !original
+  form.title = original ? savedTitle.value : value
+}
 const snapshotFields = (includePendingFrames = true, attachments = savedAttachments.value) => [
-  form.title,
+  form.title.trim(),
   form.domainId,
   form.tags,
   form.keywords,
@@ -734,6 +763,7 @@ const snapshotFields = (includePendingFrames = true, attachments = savedAttachme
   pics.map((p) => [p.crop ?? null, p.width ?? null]),
   includePendingFrames ? videoFrames.value.map((f) => [f.caption, f.crop]) : [],
   includePendingFrames ? removedFrames.value : [],
+  renamed.value,
 ]
 const snapshot = () => JSON.stringify(snapshotFields()) + editorBody()
 const baseline = ref<string | null>(null)
@@ -821,7 +851,8 @@ function reportRecoveryError(error: unknown) {
   recoveryError.value = `本地恢复副本未能更新：${String(error)}。请检查磁盘空间或权限。`
 }
 function persistRecovery(): Promise<void> {
-  if (!props.edit || recoveryDiscarded || saving.value || baseline.value === null) return Promise.resolve()
+  if (!props.edit || props.recoveryPaused || recoveryDiscarded || saving.value || baseline.value === null)
+    return Promise.resolve()
   const root = notesRoot(props.config)
   const pending: { src: string; file: File }[] = []
   const body = inlineImageLinks(bodyToSave(), (src) => {
@@ -886,7 +917,14 @@ watch(
     }, 800)
   },
 )
+watch(
+  () => props.recoveryPaused,
+  (paused) => {
+    if (!paused && dirty.value) void persistRecovery()
+  },
+)
 async function discardRecovery(): Promise<boolean> {
+  if (props.recoveryPaused) return true
   window.clearTimeout(recoveryTimer)
   recoveryTimer = undefined
   recoveryDiscarded = true
@@ -1046,6 +1084,17 @@ const saving = ref(false)
 defineExpose({
   discardRecovery,
   saving,
+  saveChanges: () => save(),
+  overwriteFile: (expected: string, fileId?: string | null) => save(undefined, false, { expected, fileId }),
+  currentDraft: () => ({
+    title: form.title.trim(),
+    domain: domainName.value,
+    tags: form.tags,
+    keywords: form.keywords,
+    summary: form.summary,
+    source: sourceLink.value,
+    body: bodyToSave(),
+  }),
   saveCopy: (domainId?: number, onlyIfUnchanged = false) => {
     if (domainId !== undefined && (!onlyIfUnchanged || form.domainId === start.domainId)) form.domainId = domainId
     return save(undefined, true)
@@ -1151,9 +1200,8 @@ async function writeImages(
   return { images, written, failed }
 }
 
-let savedTitle = start.title.trim()
 /** 打开已有笔记再保存：改原来的文件；领域或文件名变了，外壳会把它挪到新位置（不覆盖别的笔记） */
-async function saveEdit(e: EditInfo, copy = false) {
+async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: string; fileId?: string | null }) {
   if (!editor.value) return
   const title = form.title.trim()
   const domain = domainName.value
@@ -1163,7 +1211,7 @@ async function saveEdit(e: EditInfo, copy = false) {
   const submittedBody = bodyToSave()
   const root = notesRoot(props.config)
   const submitted: NoteDraft = {
-    title,
+    title: copy ? `${title}（副本）` : title,
     domainId: form.domainId,
     tags: [...form.tags],
     keywords: [...form.keywords],
@@ -1269,11 +1317,19 @@ async function saveEdit(e: EditInfo, copy = false) {
     })
     const md = buildMarkdown(submitted, meta, images, attachments)
     // 文件名跟着标题走；标题没改过就不动文件名（笔记可能重名时加过日期，或在 Obsidian 里改过名）
-    const stem = title === savedTitle ? e.stem : safeFileTitle(title)
+    const stem = title === savedTitle.value && !renamed.value ? e.stem : safeFileTitle(title)
     if (recoveryWrite) await recoveryWrite
     const result = copy
       ? await writeNote(root, destination, `${stem}（副本）`, today(), md)
-      : await saveNote(root, e.path, destination, stem, md, savedFileContent, e.fileId)
+      : await saveNote(
+          root,
+          e.path,
+          destination,
+          stem,
+          md,
+          overwrite?.expected ?? savedFileContent,
+          overwrite ? overwrite.fileId : e.fileId,
+        )
     const rel = typeof result === 'string' ? result : result.path
     for (const [src, stored] of newInlineImages) {
       const image = inlineImages.get(src)
@@ -1315,10 +1371,12 @@ async function saveEdit(e: EditInfo, copy = false) {
     savedImages = images
     savedCrops = submittedCrops
     savedCover = meta.cover
-    savedTitle = title
+    if (copy && form.title.trim() === title) form.title = submitted.title
+    savedTitle.value = submitted.title
+    renamed.value = false
     savedAttachments.value = attachments
     pendingAttachments.value = []
-    baseline.value = JSON.stringify(submittedFields) + submittedEditorBody
+    baseline.value = JSON.stringify([submitted.title, ...submittedFields.slice(1, -1), false]) + submittedEditorBody
     originalBody = submitted.body
     originalEditorBody = submittedEditorBody
     // 点完保存告诉用户结果：改了领域就说移到了哪里，改了文件名就说新名字
@@ -1326,7 +1384,7 @@ async function saveEdit(e: EditInfo, copy = false) {
       typeof result !== 'string'
         ? result.notice
         : copy
-          ? '已另存一份。'
+          ? `已另存并打开「${rel.split('/').at(-1)}」。`
           : rel.split('/')[0] !== e.path.split('/')[0]
             ? `已保存，并移至“${domain}”。`
             : stem !== e.stem
@@ -1334,6 +1392,7 @@ async function saveEdit(e: EditInfo, copy = false) {
               : '已保存。',
     )
     emit('updated', rel, md)
+    return true
   } catch (err) {
     // 只清理本次新建的副本，旧附件可能还被其他笔记引用。
     for (const rel of written) await removeAttachment(root, rel).catch(() => {})
@@ -1358,10 +1417,11 @@ async function appendVideoFrames(root: string, title: string, images: NoteImage[
   }
 }
 
-async function save(videoChoice?: boolean, copy = false) {
+async function save(videoChoice?: boolean, copy = false, overwrite?: { expected: string; fileId?: string | null }) {
   if (saving.value || capturing.value || titleMissing.value || !editor.value) return
   if (props.edit && !dirty.value && !copy) return
-  if (props.fileBlocked && !copy) {
+  if (props.recoveryPaused) emit('acceptVersion')
+  if (props.fileBlocked && !copy && !overwrite) {
     emit('fileConflict')
     return
   }
@@ -1380,12 +1440,11 @@ async function save(videoChoice?: boolean, copy = false) {
     window.clearTimeout(recoveryTimer)
     recoveryTimer = undefined
     try {
-      await saveEdit(props.edit, copy)
+      return await saveEdit(props.edit, copy, overwrite)
     } finally {
       saving.value = false
       if (dirty.value) void persistRecovery()
     }
-    return
   }
   const title = form.title.trim()
   const root = notesRoot(props.config)
@@ -1523,6 +1582,8 @@ onBeforeUnmount(() => {
     class="confirm"
     :class="{ comparing }"
     :data-highlight-color="config.highlightColor"
+    :data-annotation-style="config.annotationStyle"
+    :style="annotationCss(config)"
     :inert="saving && !edit"
     :aria-busy="saving"
   >
@@ -1605,7 +1666,9 @@ onBeforeUnmount(() => {
             <button
               class="pic-resize"
               aria-label="调整图片大小"
-              title="拖动调整大小；方向键微调，Shift 加速"
+              title="拖动这个角，放大或缩小图片"
+              data-focus-title="按右箭头放大，按左箭头缩小"
+              aria-description="按右箭头放大，按左箭头缩小"
               @pointerdown.stop.prevent="startResize(i, $event)"
               @pointermove="moveResize"
               @pointerup="endResize"
@@ -1968,7 +2031,13 @@ onBeforeUnmount(() => {
             <label class="file-field">
               <h3>文件名</h3>
               <span class="name-input">
-                <input v-model="form.title" spellcheck="false" aria-label="文件名" />
+                <input
+                  :value="fileName"
+                  spellcheck="false"
+                  aria-label="文件名"
+                  @input="typeFileName"
+                  @blur="nameInput = null"
+                />
                 <span class="ext">.md</span>
               </span>
             </label>
@@ -2175,7 +2244,7 @@ onBeforeUnmount(() => {
           <button
             v-press="'tactile'"
             class="btn btn-secondary btn-delete"
-            :disabled="saving || fileBlocked"
+            :disabled="saving || fileBlocked || recoveryPaused"
             @click="emit('remove')"
           >
             <Trash2 :size="16" aria-hidden="true" />删除

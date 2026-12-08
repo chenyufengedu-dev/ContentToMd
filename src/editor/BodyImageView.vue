@@ -113,7 +113,7 @@ function endResize() {
   dragWidth.value = null
 }
 function resizeKey(event: KeyboardEvent) {
-  const step = event.shiftKey ? 50 : 10
+  const step = 10
   const delta = { ArrowRight: step, ArrowUp: step, ArrowLeft: -step, ArrowDown: -step }[event.key]
   if (!delta) return
   event.preventDefault()
@@ -172,7 +172,9 @@ function restore() {
       <button
         class="pic-resize"
         aria-label="调整图片大小"
-        title="拖动调整大小；方向键微调，Shift 加速"
+        title="拖动这个角，放大或缩小图片"
+        data-focus-title="按右箭头放大，按左箭头缩小"
+        aria-description="按右箭头放大，按左箭头缩小"
         @pointerdown.stop.prevent="startResize"
         @pointermove="moveResize"
         @pointerup="endResize"

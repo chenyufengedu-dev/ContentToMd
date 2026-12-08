@@ -30,6 +30,7 @@
   --file-remove-hover-size: 33px;
   --collect-form-width: 760px;
   --note-preview-width: 400px;
+  --note-comparison-width: 620px;
   --note-preview-height: 260px;
   --icon-shoot-delay: 240ms;
   --page-fade-duration: 200ms;
@@ -170,10 +171,29 @@
 [data-highlight-color='blue'] {
   --highlight-color: var(--highlight-blue);
 }
-.tiptap mark {
-  background: var(--highlight-color, var(--highlight-yellow));
+.tiptap mark,
+.annotation-sample mark {
+  --annotation-ink: var(--annotation-custom, var(--highlight-color, var(--highlight-yellow)));
+  background: var(--annotation-fill, var(--annotation-ink));
   color: inherit;
   border-radius: var(--radius-sm);
+}
+[data-annotation-style='underline'] mark,
+[data-annotation-style='wavy'] mark {
+  background: transparent;
+  text-decoration: underline solid color-mix(in srgb, var(--annotation-ink), currentColor 35%);
+  text-underline-offset: 0.18em;
+}
+[data-annotation-style='wavy'] mark {
+  text-decoration: none;
+  padding-block-end: 0.2em;
+  background: var(--annotation-wave) left bottom / 1em 0.25em repeat-x;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+.tiptap mark::selection {
+  background: color-mix(in srgb, var(--annotation-fill, var(--annotation-ink)), var(--accent) 26%);
+  color: var(--fg-strong);
 }
 body {
   margin: 0;

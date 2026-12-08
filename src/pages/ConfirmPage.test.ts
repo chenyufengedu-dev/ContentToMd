@@ -89,6 +89,7 @@ afterEach(() => {
   editor = undefined
   vi.unstubAllGlobals()
 })
+let editStem = '旧标题'
 async function mount(
   body = '原始正文',
   editMode = true,
@@ -128,7 +129,7 @@ async function mount(
   const edit: EditInfo = {
     originalText: '打开时完整文件',
     path: '为人处世/旧标题.md',
-    stem: '旧标题',
+    stem: editStem,
     meta: {
       domain: '为人处世',
       type: '文字',
@@ -148,7 +149,8 @@ async function mount(
   const back = vi.fn()
   const edited = vi.fn()
   const fileConflict = vi.fn()
-  const fileState = reactive({ blocked: false })
+  const acceptVersion = vi.fn()
+  const fileState = reactive({ blocked: false, recoveryPaused: false })
   const root = document.createElement('div')
   document.body.append(root)
   const componentProps = {
@@ -164,6 +166,7 @@ async function mount(
     onBack: back,
     onEdited: edited,
     onFileConflict: fileConflict,
+    onAcceptVersion: acceptVersion,
     onConfigChanged: (next: typeof config) => Object.assign(config, next),
   }
   let controller: InstanceType<typeof ConfirmPage> | null = null
@@ -172,6 +175,7 @@ async function mount(
       h(ConfirmPage, {
         ...componentProps,
         fileBlocked: fileState.blocked,
+        recoveryPaused: fileState.recoveryPaused,
         ref: (instance) => {
           controller = instance as InstanceType<typeof ConfirmPage> | null
         },
@@ -205,6 +209,7 @@ async function mount(
     back,
     edited,
     fileConflict,
+    acceptVersion,
     fileState,
     save,
     setTitle,
@@ -212,6 +217,7 @@ async function mount(
     editor: currentEditor,
     job,
     config,
+    overwriteFile: (text: string, id: string) => controller?.overwriteFile(text, id),
     discardRecovery: () => {
       if (!controller) throw new Error('确认页已卸载')
       return controller.discardRecovery()
@@ -357,9 +363,9 @@ it('选中文字可以加高亮，保存为 Markdown 后重开还能取消', asy
   const view = await mount('这段值得回顾。')
   editor!.commands.setTextSelection({ from: 3, to: 7 })
   await nextTick()
-  const highlight = view.root.querySelector<HTMLButtonElement>('[aria-label="高亮"]')!
+  const highlight = view.root.querySelector<HTMLButtonElement>('[aria-label="标注"]')!
   expect(highlight.disabled).toBe(false)
-  expect(highlight.title).toBe('高亮（Ctrl+H）')
+  expect(highlight.title).toBe('标注（Ctrl+H）')
   editor!.view.dom.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', ctrlKey: true, bubbles: true }))
   await nextTick()
   expect(view.root.querySelector('mark')?.textContent).toBe('值得回顾')
@@ -372,7 +378,7 @@ it('选中文字可以加高亮，保存为 Markdown 后重开还能取消', asy
   expect(reopened.root.querySelector('mark')?.textContent).toBe('值得回顾')
   editor!.commands.setTextSelection({ from: 3, to: 7 })
   await nextTick()
-  reopened.root.querySelector<HTMLButtonElement>('[aria-label="高亮"]')!.click()
+  reopened.root.querySelector<HTMLButtonElement>('[aria-label="标注"]')!.click()
   await nextTick()
   expect(reopened.root.querySelector('mark')).toBeNull()
 })
@@ -1214,12 +1220,15 @@ it('收藏库丢失时保存失败提示只显示一次设置入口，继续编�
 
 it('笔记编辑页 Esc 与返回按钮发出同一个返回事件', async () => {
   const view = await mount()
-  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+  await view.setTitle('没保存的标题')
+  view.editor.view.dom.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
   expect(view.back).toHaveBeenCalledTimes(1)
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }))
+  expect(view.back).toHaveBeenCalledTimes(2)
   const backButton = view.root.querySelector<HTMLButtonElement>('button.back')
   if (!backButton) throw new Error('缺少返回按钮')
   backButton.click()
-  expect(view.back).toHaveBeenCalledTimes(2)
+  expect(view.back).toHaveBeenCalledTimes(3)
 })
 it('新增确认页 Esc 不触发笔记返回', async () => {
   const view = await mount('原始正文', false)
@@ -1503,4 +1512,84 @@ it('无声视频的提示只在编辑区显示，保留原视频后可保存空�
   const markdown = vi.mocked(writeNote).mock.calls[0][4]
   expect(markdown).not.toContain(notice)
   expect(markdown).not.toContain('没识别到视频里的文本内容。')
+})
+
+it('撤销期编辑不写旧恢复副本，结束后才记录新编辑', async () => {
+  const page = await mount()
+  page.fileState.recoveryPaused = true
+  await nextTick()
+  await page.setTitle('新编辑')
+  await new Promise((resolve) => setTimeout(resolve, 850))
+  expect(saveEditRecovery).not.toHaveBeenCalled()
+  expect(clearEditRecovery).not.toHaveBeenCalled()
+  page.fileState.recoveryPaused = false
+  await vi.waitFor(() => expect(saveEditRecovery).toHaveBeenCalled())
+  expect(vi.mocked(saveEditRecovery).mock.calls[0][0].draft.title).toBe('新编辑')
+})
+
+it('确认覆盖时把用户确认过的完整文件和身份传给保存接口', async () => {
+  vi.mocked(saveNote).mockResolvedValue('为人处世/新编辑.md')
+  const page = await mount()
+  page.fileState.blocked = true
+  await page.setTitle('新编辑')
+  await page.overwriteFile('用户确认过的外部文件', '外部文件身份')
+  expect(vi.mocked(saveNote).mock.calls[0].slice(5)).toEqual(['用户确认过的外部文件', '外部文件身份'])
+})
+
+async function typeFileName(view: Awaited<ReturnType<typeof mount>>, value: string) {
+  const field = view.root.querySelector<HTMLInputElement>('input[aria-label="文件名"]')
+  if (!field) throw new Error('缺少文件名')
+  field.value = value
+  field.dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+  return field
+}
+
+it('文件名输入时保留末尾空格，能接着输入后面的字', async () => {
+  const view = await mount()
+  expect((await typeFileName(view, '旧标题 ')).value).toBe('旧标题 ')
+  expect((await typeFileName(view, '旧标题 新')).value).toBe('旧标题 新')
+})
+
+it('文件名比标题多了编号时，能改回和标题一样的名字并保存；改回原名则不算修改', async () => {
+  vi.mocked(saveNote).mockClear()
+  vi.mocked(saveNote).mockResolvedValue('为人处世/旧标题.md')
+  editStem = '旧标题（2）'
+  const view = await mount()
+  editStem = '旧标题'
+  await typeFileName(view, '旧标题（')
+  expect((await typeFileName(view, '旧标题（2）')).value).toBe('旧标题（2）')
+  expect(view.save.disabled).toBe(true)
+  await typeFileName(view, '旧标题（')
+  const field = await typeFileName(view, '旧标题')
+  field.dispatchEvent(new Event('blur'))
+  await nextTick()
+  expect(field.value).toBe('旧标题')
+  expect(view.save.disabled).toBe(false)
+  view.save.click()
+  await view.flush()
+  expect(vi.mocked(saveNote).mock.calls[0][3]).toBe('旧标题')
+  expect(view.save.disabled).toBe(true)
+})
+
+it('标题末尾带空格，保存后算已保存', async () => {
+  vi.mocked(saveNote).mockResolvedValue('为人处世/新标题.md')
+  const view = await mount()
+  await view.setTitle('新标题 ')
+  view.save.click()
+  await view.flush()
+  expect(view.dirty).toHaveBeenLastCalledWith(false)
+})
+
+it('撤销期内保存，先通知结束撤销期再照常保存', async () => {
+  vi.mocked(saveNote).mockClear()
+  vi.mocked(saveNote).mockResolvedValue('为人处世/新标题.md')
+  const view = await mount()
+  view.fileState.recoveryPaused = true
+  await view.setTitle('新标题')
+  expect(view.save.disabled).toBe(false)
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, cancelable: true }))
+  await view.flush()
+  expect(view.acceptVersion).toHaveBeenCalledOnce()
+  expect(saveNote).toHaveBeenCalledOnce()
 })
