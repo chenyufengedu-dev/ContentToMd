@@ -2483,7 +2483,7 @@ input:focus {
   color: var(--fg);
 }
 .save-bar .primary {
-  min-width: 112px;
+  min-width: 88px;
 }
 /* 浮起和落下：只动平移和透明度，快出慢停 */
 .bar-enter-active,

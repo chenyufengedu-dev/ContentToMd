@@ -135,6 +135,7 @@ h2.error {
   margin-top: var(--sp-5);
 }
 .buttons button {
+  height: var(--h-dialog);
   padding: 0 var(--px-md);
 }
 .neutral:not(.grouped) {

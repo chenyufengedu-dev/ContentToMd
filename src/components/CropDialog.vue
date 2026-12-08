@@ -555,6 +555,6 @@ onBeforeUnmount(() => {
 }
 .buttons .primary,
 .buttons .secondary {
-  min-width: 96px;
+  height: var(--h-dialog);
 }
 </style>
