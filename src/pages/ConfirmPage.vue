@@ -18,6 +18,7 @@ import {
   User,
   AudioLines,
   ImageOff,
+  ExternalLink,
 } from '../components/icons'
 import {
   type Config,
@@ -2238,22 +2239,25 @@ onBeforeUnmount(() => {
           </template>
         </p>
         <!-- 保存前就知道会存到哪：跟着领域变 -->
-        <p v-else-if="!confirmingDiscard" class="save-to" :title="`${storeLabel(config)} / ${domainName}`">
+        <component
+          :is="edit ? 'button' : 'p'"
+          v-else-if="!confirmingDiscard"
+          class="save-to"
+          :class="{ 'reveal-note': edit }"
+          :type="edit ? 'button' : undefined"
+          :title="
+            edit
+              ? `在资源管理器中显示「${storeLabel(config)} / ${domainName}」`
+              : `${storeLabel(config)} / ${domainName}`
+          "
+          :disabled="edit ? saving : undefined"
+          @click="edit && revealMarkdown()"
+        >
           <Folder :size="14" aria-hidden="true" />
           <span class="save-location">存到：{{ storeLabel(config) }}</span>
           <span class="save-domain">/ {{ domainName }}</span>
-          <button
-            v-if="edit"
-            v-press
-            type="button"
-            class="link reveal-note"
-            title="在资源管理器中显示"
-            :disabled="saving"
-            @click="revealMarkdown"
-          >
-            打开位置
-          </button>
-        </p>
+          <ExternalLink v-if="edit" :size="12" aria-hidden="true" />
+        </component>
         <div v-if="edit" class="action-row">
           <button v-press="'tactile'" class="btn btn-secondary btn-delete" :disabled="saving" @click="requestRemove">
             <Trash2 :size="16" aria-hidden="true" />删除
@@ -3447,11 +3451,21 @@ button.video-thumb {
   font-size: var(--fs-sm);
   color: var(--faint);
 }
-.save-to .reveal-note {
-  flex: none;
-  margin-inline-start: auto;
-  padding-inline-end: 0;
-  font-size: inherit;
+/* 已有笔记：整行可点，在资源管理器中显示这篇笔记 */
+.save-to.reveal-note {
+  max-width: 100%;
+  height: auto;
+  margin-inline: auto;
+  padding: 0 var(--sp-1);
+  border: 0;
+  background: none;
+}
+.save-to.reveal-note:hover:not(:disabled) {
+  background: none;
+  color: var(--accent);
+}
+.save-to.reveal-note:hover:not(:disabled) .save-domain {
+  color: inherit;
 }
 .save-to svg {
   flex: none;
