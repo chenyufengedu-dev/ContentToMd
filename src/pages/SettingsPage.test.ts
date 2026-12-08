@@ -650,7 +650,7 @@ it('标注颜色可以恢复默认', async () => {
   }
   await click('正文标注')
   await click('自选颜色')
-  await click('恢复默认颜色')
+  await click('恢复默认')
   expect(root.querySelector('.annotation-sample')?.getAttribute('style') ?? '').not.toContain('#bb5577')
   await click('完成')
   expect(await vm.save()).toBe(true)

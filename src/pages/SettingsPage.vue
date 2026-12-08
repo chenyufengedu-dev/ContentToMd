@@ -93,6 +93,9 @@ const annotationPreview = computed(() => ({
   annotationColor: annotationColorChoice.value,
 }))
 const annotationSwatch = computed(() => ({ '--annotation-swatch': annotationBaseColor(draft) }))
+const defaultAnnotationSwatch = computed(() => ({
+  '--annotation-swatch': annotationBaseColor({ ...annotationPreview.value, annotationColor: undefined }),
+}))
 const colorPickerValue = computed(() => annotationBaseColor(annotationPreview.value))
 function openAnnotationEditor() {
   annotationPickerOpen.value = false
@@ -1644,10 +1647,10 @@ onMounted(() => {
                   v-if="annotationColorChoice"
                   v-press
                   type="button"
-                  class="link"
+                  class="link annotation-reset"
                   @click="annotationColorChoice = undefined"
                 >
-                  恢复默认颜色
+                  <span class="annotation-swatch" :style="defaultAnnotationSwatch" aria-hidden="true" />恢复默认
                 </button>
               </AnnotationColorPicker>
             </div>
@@ -1817,6 +1820,18 @@ onMounted(() => {
   border-radius: var(--radius-sm);
   background: var(--annotation-swatch);
 }
+.annotation-picker-popover .annotation-reset {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: 0;
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+.annotation-reset .annotation-swatch {
+  inline-size: var(--fs-xs);
+  block-size: var(--fs-xs);
+}
 .annotation-control {
   display: grid;
   grid-template-columns: 1fr auto;
@@ -1830,16 +1845,14 @@ onMounted(() => {
 .annotation-picker-popover {
   position: absolute;
   z-index: 1;
-  /* 放在弹窗右侧，预览和「完成」都不被挡住 */
-  inset-block-start: 0;
-  inset-inline-start: calc(100% + var(--sp-6) + var(--sp-2));
-  inline-size: 13rem;
+  inset-block-start: calc(100% + var(--sp-1));
+  inset-inline-start: 0;
+  inline-size: 16rem;
   box-sizing: border-box;
   box-shadow: var(--shadow-pop);
 }
-@media (max-width: 940px) {
+@media (max-width: 720px) {
   .annotation-picker-popover {
-    inset-block-start: calc(100% + var(--sp-1));
     inset-inline: auto 0;
     max-inline-size: min(16rem, 50vw);
   }
