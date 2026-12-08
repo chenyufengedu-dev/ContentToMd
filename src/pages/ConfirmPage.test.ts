@@ -354,7 +354,7 @@ it('附件为空显示无，Obsidian 收藏库也只提供定位源文件', asyn
   view.config.vault.kind = 'obsidian'
   await nextTick()
   expect(view.root.querySelector('.attachment-empty')?.textContent?.trim()).toBe('无')
-  expect(view.root.querySelector('.note-file-actions')?.textContent).toContain('Markdown 源文件')
+  expect(view.root.querySelector('.note-file-actions')?.textContent).toContain('笔记源文件')
   expect(view.root.querySelector('.note-file-actions')?.textContent).not.toContain('在 Obsidian 中打开')
 })
 

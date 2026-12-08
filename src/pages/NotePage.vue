@@ -1184,10 +1184,7 @@ async function remove() {
     @ok="openSelectedVersion"
     @cancel="comparingRecovery = true"
   >
-    <p class="recovery-context">
-      <strong>{{ recoveryFile?.title }}</strong>
-    </p>
-    <p>这篇笔记有未保存的修改，文件也在其他软件中改过。</p>
+    <p class="recovery-context">《{{ recoveryFile?.title }}》有未保存的修改，文件也在其他软件中改过。</p>
     <div class="recovery-options">
       <label>
         <input

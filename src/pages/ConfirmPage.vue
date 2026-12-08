@@ -2186,8 +2186,8 @@ onBeforeUnmount(() => {
                 <p v-else class="attachment-empty">无</p>
               </template>
             </div>
-            <div v-if="edit" class="note-file-actions" role="group" aria-label="Markdown 源文件">
-              <h3>Markdown 源文件</h3>
+            <div v-if="edit" class="note-file-actions" role="group" aria-label="笔记源文件">
+              <h3>笔记源文件</h3>
               <button
                 v-press
                 type="button"
@@ -3264,7 +3264,7 @@ button.video-thumb {
   list-style: none;
 }
 .attachment-empty {
-  margin: 0;
+  margin: var(--sp-2) 0 0;
   color: var(--muted);
   font-size: var(--fs-sm);
 }
