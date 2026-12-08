@@ -77,7 +77,7 @@
   --warn: #b25e09;
   --tag: #2b8577; /* 标签的颜色（青绿），领域用强调色 */
   --attention: #f59e0b; /* 提醒用的亮橙色小点（比如价格改了还没保存） */
-  --highlight-yellow: rgb(243 212 92 / 35%);
+  --highlight-yellow: rgb(242 153 108 / 35%); /* 默认标注色：杏橙（配置值仍叫 yellow，兼容旧设置） */
   --highlight-green: rgb(123 194 154 / 33%);
   --highlight-blue: rgb(109 175 224 / 31%);
   --warn-bg: #fff5e8;
@@ -181,7 +181,7 @@
 [data-annotation-style='underline'] mark,
 [data-annotation-style='wavy'] mark {
   background: transparent;
-  text-decoration: underline solid color-mix(in srgb, var(--annotation-ink), currentColor 35%);
+  text-decoration: underline solid 0.1em var(--annotation-ink);
   text-underline-offset: 0.18em;
 }
 [data-annotation-style='wavy'] mark {

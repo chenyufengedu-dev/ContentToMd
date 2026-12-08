@@ -1261,7 +1261,7 @@ async function remove() {
 }
 .view-external {
   margin-block-start: var(--sp-2);
-  margin-inline-start: calc(-1 * var(--sp-1));
+  padding-inline: 0;
 }
 .version-fields {
   margin-block-end: var(--sp-2);

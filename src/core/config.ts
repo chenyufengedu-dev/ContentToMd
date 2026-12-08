@@ -114,22 +114,24 @@ const ConfigSchema = z.object({
 
 export type Config = z.infer<typeof ConfigSchema>
 
-const annotationColors = { yellow: '#f3d45c', green: '#7bc29a', blue: '#6dafe0' }
-const waveColors = { yellow: '#aa781c', green: '#438363', blue: '#437ca5' }
+const annotationColors = { yellow: '#f2996c', green: '#7bc29a', blue: '#6dafe0' }
+/** 下划线和波浪线很细，默认用深一些的同色 */
+const lineColors = { yellow: '#d9713f', green: '#438363', blue: '#437ca5' }
 
 /** 色块和选色板显示的颜色：自选色优先，没选过就是当前样式的默认色 */
 export const annotationBaseColor = ({ annotationStyle, annotationColor, highlightColor }: Config) =>
-  annotationColor ?? (annotationStyle === 'wavy' ? waveColors : annotationColors)[highlightColor]
+  annotationColor ?? (annotationStyle === 'background' ? annotationColors : lineColors)[highlightColor]
 
 export function annotationCss({ annotationStyle, annotationColor, highlightColor }: Config) {
-  if (annotationStyle !== 'wavy') {
+  if (annotationStyle === 'underline') return { '--annotation-custom': annotationColor ?? lineColors[highlightColor] }
+  if (annotationStyle === 'background') {
     return {
       '--annotation-custom': annotationColor,
       // 底色和默认高亮一样半透明，选了深色也看得清字
       '--annotation-fill': annotationColor && `color-mix(in srgb, ${annotationColor} 35%, transparent)`,
     }
   }
-  const stroke = annotationColor ?? waveColors[highlightColor]
+  const stroke = annotationColor ?? lineColors[highlightColor]
   const wave = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 4"><path d="M0 2C2 2 2 .8 4 .8S6 2 8 2S10 3.2 12 3.2S14 2 16 2" fill="none" stroke="${stroke}" stroke-width="1.25"/></svg>`
   return {
     '--annotation-custom': annotationColor,
