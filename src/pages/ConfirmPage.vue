@@ -3464,8 +3464,15 @@ button.video-thumb {
   background: none;
   color: var(--accent);
 }
+/* 平时收藏库浅、领域深；悬停时都偏向主题色，但保留这个深浅差，变化幅度才一致 */
+.save-to.reveal-note:hover:not(:disabled) .save-location {
+  color: color-mix(in srgb, var(--accent) 55%, var(--faint));
+}
 .save-to.reveal-note:hover:not(:disabled) .save-domain {
-  color: inherit;
+  color: var(--accent);
+}
+.reveal-note :is(.save-location, .save-domain) {
+  transition: color var(--ease);
 }
 /* 像里程表数字一样上下滚：平时是文件夹，悬停或键盘聚焦时往上滚到“打开”，离开滚回来 */
 .roll-icon {
