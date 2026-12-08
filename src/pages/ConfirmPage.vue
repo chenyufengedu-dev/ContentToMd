@@ -2253,7 +2253,7 @@ onBeforeUnmount(() => {
           :disabled="edit ? saving : undefined"
           @click="edit && revealMarkdown()"
         >
-          <span v-if="edit" class="flip-icon" aria-hidden="true"><Folder :size="14" /><ExternalLink :size="14" /></span>
+          <span v-if="edit" class="roll-icon" aria-hidden="true"><Folder :size="14" /><ExternalLink :size="14" /></span>
           <Folder v-else :size="14" aria-hidden="true" />
           <span class="save-location">存到：{{ storeLabel(config) }}</span>
           <span class="save-domain">/ {{ domainName }}</span>
@@ -3467,26 +3467,25 @@ button.video-thumb {
 .save-to.reveal-note:hover:not(:disabled) .save-domain {
   color: inherit;
 }
-/* 像硬币翻面：平时是文件夹，悬停或键盘聚焦时翻到“打开” */
-.flip-icon {
+/* 像里程表数字一样上下滚：平时是文件夹，悬停或键盘聚焦时往上滚到“打开”，离开滚回来 */
+.roll-icon {
   flex: none;
-  display: grid;
-  perspective: 80px;
+  display: flex;
+  flex-direction: column;
+  width: 14px;
+  height: 14px;
+  overflow: hidden;
 }
-.flip-icon svg {
-  grid-area: 1 / 1;
-  backface-visibility: hidden;
+.reveal-note:is(:hover, :focus-visible):not(:disabled) .roll-icon svg {
+  transform: translateY(-100%);
 }
-.flip-icon svg:last-child,
-.reveal-note:is(:hover, :focus-visible):not(:disabled) .flip-icon svg:first-child {
-  transform: rotateY(180deg);
-}
-.reveal-note:is(:hover, :focus-visible):not(:disabled) .flip-icon svg:last-child {
-  transform: rotateY(360deg);
+/* 文件夹自带的悬停动画会和滚动叠在一起 */
+.roll-icon :deep(svg *) {
+  animation: none !important;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .flip-icon svg {
-    transition: transform 280ms ease;
+  .roll-icon svg {
+    transition: transform 280ms cubic-bezier(0.2, 0, 0, 1);
   }
 }
 .save-to svg {
