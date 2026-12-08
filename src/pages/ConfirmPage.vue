@@ -744,6 +744,15 @@ const fileName = computed(
     nameInput.value ??
     (props.edit && form.title.trim() === savedTitle.value && !renamed.value ? props.edit.stem : form.title),
 )
+/** 文件有外部改动或读取问题时不能删，点了说明原因，不只是把按钮变灰 */
+function requestRemove() {
+  if (props.fileBlocked) {
+    toast('文件有改动还没处理，暂时不能删除。', { kind: 'error' })
+    return
+  }
+  if (props.recoveryPaused) emit('acceptVersion')
+  emit('remove')
+}
 function typeFileName(event: Event) {
   const value = (event.target as HTMLInputElement).value
   nameInput.value = value
@@ -2186,18 +2195,6 @@ onBeforeUnmount(() => {
                 <p v-else class="attachment-empty">无</p>
               </template>
             </div>
-            <div v-if="edit" class="note-file-actions" role="group" aria-label="笔记源文件">
-              <h3>笔记源文件</h3>
-              <button
-                v-press
-                type="button"
-                class="link attachment-add reveal-note"
-                :disabled="saving"
-                @click="revealMarkdown"
-              >
-                <Folder :size="14" aria-hidden="true" />在资源管理器中显示
-              </button>
-            </div>
           </div>
         </Transition>
         <Transition name="sidebar-tab">
@@ -2245,14 +2242,20 @@ onBeforeUnmount(() => {
           <Folder :size="14" aria-hidden="true" />
           <span class="save-location">存到：{{ storeLabel(config) }}</span>
           <span class="save-domain">/ {{ domainName }}</span>
+          <button
+            v-if="edit"
+            v-press
+            type="button"
+            class="link reveal-note"
+            title="在资源管理器中显示"
+            :disabled="saving"
+            @click="revealMarkdown"
+          >
+            打开位置
+          </button>
         </p>
         <div v-if="edit" class="action-row">
-          <button
-            v-press="'tactile'"
-            class="btn btn-secondary btn-delete"
-            :disabled="saving || fileBlocked || recoveryPaused"
-            @click="emit('remove')"
-          >
+          <button v-press="'tactile'" class="btn btn-secondary btn-delete" :disabled="saving" @click="requestRemove">
             <Trash2 :size="16" aria-hidden="true" />删除
           </button>
           <button
@@ -3444,6 +3447,12 @@ button.video-thumb {
   font-size: var(--fs-sm);
   color: var(--faint);
 }
+.save-to .reveal-note {
+  flex: none;
+  margin-inline-start: auto;
+  padding-inline-end: 0;
+  font-size: inherit;
+}
 .save-to svg {
   flex: none;
 }
@@ -3584,19 +3593,6 @@ button.video-thumb {
   background: var(--card-muted);
   color: var(--muted);
   font-size: var(--fs-sm);
-}
-.note-file-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-2);
-  margin-top: var(--sp-4);
-  padding-top: var(--sp-4);
-  border-top: 1px solid var(--line);
-}
-.note-file-actions h3 {
-  margin: 0;
-  font-size: var(--fs-md);
 }
 .btn-delete {
   color: var(--err);

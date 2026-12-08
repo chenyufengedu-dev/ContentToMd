@@ -150,6 +150,7 @@ async function mount(
   const edited = vi.fn()
   const fileConflict = vi.fn()
   const acceptVersion = vi.fn()
+  const remove = vi.fn()
   const fileState = reactive({ blocked: false, recoveryPaused: false })
   const root = document.createElement('div')
   document.body.append(root)
@@ -167,6 +168,7 @@ async function mount(
     onEdited: edited,
     onFileConflict: fileConflict,
     onAcceptVersion: acceptVersion,
+    onRemove: remove,
     onConfigChanged: (next: typeof config) => Object.assign(config, next),
   }
   let controller: InstanceType<typeof ConfirmPage> | null = null
@@ -210,6 +212,7 @@ async function mount(
     edited,
     fileConflict,
     acceptVersion,
+    remove,
     fileState,
     save,
     setTitle,
@@ -354,8 +357,24 @@ it('附件为空显示无，Obsidian 收藏库也只提供定位源文件', asyn
   view.config.vault.kind = 'obsidian'
   await nextTick()
   expect(view.root.querySelector('.attachment-empty')?.textContent?.trim()).toBe('无')
-  expect(view.root.querySelector('.note-file-actions')?.textContent).toContain('笔记源文件')
-  expect(view.root.querySelector('.note-file-actions')?.textContent).not.toContain('在 Obsidian 中打开')
+  expect(view.root.querySelector('.actions .reveal-note')?.textContent?.trim()).toBe('打开位置')
+  expect(view.root.textContent).not.toContain('在 Obsidian 中打开')
+})
+
+it('文件有改动没处理时，点删除说明原因，不直接删除', async () => {
+  const view = await mount()
+  view.fileState.blocked = true
+  await nextTick()
+  const button = view.root.querySelector<HTMLButtonElement>('.btn-delete')
+  expect(button?.disabled).toBe(false)
+  button?.click()
+  expect(current.value?.text).toContain('暂时不能删除')
+  expect(view.remove).not.toHaveBeenCalled()
+  view.fileState.blocked = false
+  await nextTick()
+  button?.click()
+  expect(view.remove).toHaveBeenCalledOnce()
+  dismiss()
 })
 
 it('选中文字可以加高亮，保存为 Markdown 后重开还能取消', async () => {
