@@ -2384,9 +2384,12 @@ input:focus {
 }
 .fields {
   display: grid;
-  grid-template-columns: 1fr 1fr 1fr;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--sp-3);
   margin-bottom: var(--sp-2);
+}
+.fields input {
+  width: 100%;
 }
 .field {
   display: flex;

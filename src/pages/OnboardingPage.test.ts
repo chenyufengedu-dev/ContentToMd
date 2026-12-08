@@ -4,6 +4,7 @@ import { createApp, h, nextTick, type App } from 'vue'
 import OnboardingPage from './OnboardingPage.vue'
 import { defaultConfig, type Config } from '../core/config'
 import {
+  defaultCollectionFolder,
   saveConfig,
   saveOnboarding,
   writeNote,
@@ -81,6 +82,34 @@ it('未选目录直接跳过使用默认目录，仍写欢迎笔记，不保存�
   expect(done).toHaveBeenCalledWith(saved, '其他/欢迎使用 ContentToMd.md')
   expect(testService).not.toHaveBeenCalled()
   expect(writeNote).toHaveBeenCalledTimes(1)
+})
+
+it('只有默认收藏库提示自动创建，确认时请求创建默认目录', async () => {
+  await click('开始')
+  await vi.advanceTimersByTimeAsync(40)
+  expect(document.body.textContent).toContain('默认文件夹不存在时会自动创建。')
+  await click('下一步')
+  await vi.advanceTimersByTimeAsync(40)
+  await click('暂时跳过')
+  expect(defaultCollectionFolder).toHaveBeenCalledWith(true)
+})
+
+it('手选目录消失时提示返回重选，保留引导且不写入配置或笔记', async () => {
+  vi.mocked(pickFolder).mockResolvedValueOnce('/Users/test/测试收藏库')
+  vi.mocked(dirExists).mockResolvedValueOnce(false)
+  await click('开始')
+  await vi.advanceTimersByTimeAsync(40)
+  await click('更换')
+  expect(document.body.textContent).not.toContain('自动创建')
+  await click('下一步')
+  await vi.advanceTimersByTimeAsync(40)
+  await click('暂时跳过')
+  expect(document.querySelector('.content-scroll [role="alert"]')?.textContent).toBe(
+    '找不到所选文件夹。请返回上一步，重新选择文件夹。',
+  )
+  expect(defaultCollectionFolder).not.toHaveBeenCalledWith(true)
+  expect(saveConfig).not.toHaveBeenCalled()
+  expect(writeNote).not.toHaveBeenCalled()
 })
 
 it('已选择收藏库但跳过密钥，保留所选目录并返回欢迎笔记实际路径', async () => {

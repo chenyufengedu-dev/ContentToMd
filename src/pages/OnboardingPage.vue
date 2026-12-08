@@ -54,6 +54,7 @@ const heading = ref<HTMLElement>()
 const result = ref(false)
 const askSkip = ref(false)
 const folder = ref('')
+const usingDefaultFolder = computed(() => !folder.value || folder.value === defaultFolder.value)
 const locationKind = ref<'folder' | 'obsidian'>('folder')
 const needsVault = computed(() => locationKind.value === 'obsidian' && !vault.value)
 const contentScroll = ref<HTMLElement>()
@@ -219,12 +220,20 @@ watch(vault, async (path) => {
   }
 })
 watch(step, resumeTests)
+watch(
+  saveError,
+  (message) => {
+    if (message && contentScroll.value) contentScroll.value.scrollTop = contentScroll.value.scrollHeight
+  },
+  { flush: 'post' },
+)
 onBeforeUnmount(cancelTests)
 
 function go(next: number) {
   if (saving.value) return
   if (next < 0 || next > 2) return
   if (next === 2 && needsVault.value) return
+  saveError.value = ''
   direction.value = next > step.value ? 'forward' : 'back'
   step.value = next
 }
@@ -236,14 +245,16 @@ async function finish(skip = false) {
   try {
     const base = parseConfig(JSON.stringify(props.config))
     const chosenVault = locationKind.value === 'obsidian' ? vault.value : ''
-    const usingDefault = !chosenVault && (!folder.value || folder.value === defaultFolder.value)
-    const defaultPath = usingDefault ? await defaultCollectionFolder(true) : defaultFolder.value
-    base.vaultPath = chosenVault || folder.value || defaultPath
+    base.vaultPath = chosenVault || (usingDefaultFolder.value ? await defaultCollectionFolder(true) : folder.value)
     base.vault = {
       kind: chosenVault ? 'obsidian' : 'folder',
       subfolder: chosenVault ? subfolder.value : '',
     }
-    if (!(await dirExists(base.vaultPath))) throw new Error('找不到收藏库文件夹，请重新选择。')
+    if (!(await dirExists(base.vaultPath))) {
+      saveError.value =
+        step.value === 2 ? '找不到所选文件夹。请返回上一步，重新选择文件夹。' : '找不到所选文件夹。请重新选择文件夹。'
+      return
+    }
     if (base.vault.kind === 'obsidian') {
       if (!(await dirExists(joinCollectionPath(base.vaultPath, '.obsidian'))))
         throw new Error('这个文件夹已不是 Obsidian 仓库，请重新选择。')
@@ -283,7 +294,7 @@ async function finish(skip = false) {
     emit('done', base, welcomePath)
     if (welcomeFailure) toast(welcomeFailure, { kind: 'error' })
   } catch (error) {
-    saveError.value = String(error)
+    saveError.value = error instanceof Error ? error.message : String(error)
   } finally {
     saving.value = false
   }
@@ -459,7 +470,7 @@ function chooseVault(path: string) {
                     </div>
                     <button v-press class="soft" aria-haspopup="dialog" @click="openFolderPicker">更换</button>
                   </div>
-                  <p class="helper">文件夹不存在时会自动创建。</p>
+                  <p v-if="usingDefaultFolder" class="helper">默认文件夹不存在时会自动创建。</p>
                 </div>
                 <div v-else class="obsidian-section">
                   <div class="obsidian-heading">
@@ -726,8 +737,8 @@ function chooseVault(path: string) {
                 </Transition>
               </div>
             </Transition>
+            <p v-if="saveError" class="save-error" role="alert">{{ saveError }}</p>
           </div>
-          <p v-if="saveError" class="save-error" role="alert">{{ saveError }}</p>
           <button
             v-if="!result && step === 2"
             v-press="'tactile'"
@@ -1429,10 +1440,8 @@ input:focus-visible {
   }
 }
 .save-error {
-  position: absolute;
-  bottom: calc(var(--h-md) + var(--sp-6));
-  left: var(--guide-gutter);
-  right: var(--guide-gutter);
+  margin-top: var(--sp-3);
+  text-align: left;
   color: var(--err);
   font-size: var(--fs-md);
 }
