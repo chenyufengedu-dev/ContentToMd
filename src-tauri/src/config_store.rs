@@ -9,15 +9,19 @@ use std::{
 };
 
 static CONFIG_LOCK: Mutex<()> = Mutex::new(());
+#[cfg(target_os = "macos")]
+const CREDENTIAL_STORE: &str = "钥匙串";
+#[cfg(not(target_os = "macos"))]
+const CREDENTIAL_STORE: &str = "Windows 凭据管理器";
 
-struct WindowsSecrets(keyring::Entry);
+struct NativeSecrets(keyring::Entry);
 
-impl Secrets for WindowsSecrets {
+impl Secrets for NativeSecrets {
     fn read(&self) -> Result<Option<String>, String> {
         match self.0.get_password() {
             Ok(value) => Ok(Some(value)),
             Err(keyring::Error::NoEntry) => Ok(None),
-            Err(_) => Err("无法从 Windows 凭据管理器读取密钥，请稍后重试。".into()),
+            Err(_) => Err(format!("无法从{CREDENTIAL_STORE}读取密钥，请稍后重试。")),
         }
     }
     fn write(&self, value: Option<&str>) -> Result<(), String> {
@@ -28,34 +32,35 @@ impl Secrets for WindowsSecrets {
                 result => result,
             },
         };
-        result.map_err(|_| "无法保存到 Windows 凭据管理器，原配置未删除，请稍后重试。".into())
+        result.map_err(|_| format!("无法保存到{CREDENTIAL_STORE}，原配置未删除，请稍后重试。"))
     }
 }
 
-fn windows_secrets(dir: &Path) -> Result<WindowsSecrets, String> {
+fn native_secrets(dir: &Path) -> Result<NativeSecrets, String> {
     // 凭据随配置目录隔离，测试安装重定向 APPDATA 时不会碰正式用户的密钥。
     let account = dir.to_string_lossy().to_lowercase();
     keyring::Entry::new("ContentToMd", &account)
-        .map(WindowsSecrets)
-        .map_err(|_| "无法打开 Windows 凭据管理器。".into())
+        .map(NativeSecrets)
+        .map_err(|_| format!("无法打开{CREDENTIAL_STORE}。"))
 }
 
 pub fn load(dir: &Path) -> Result<Option<String>, String> {
     let _guard = CONFIG_LOCK
         .lock()
         .map_err(|_| "配置正忙，请重启软件后重试。")?;
-    load_at(dir, &windows_secrets(dir)?)
+    load_at(dir, &native_secrets(dir)?)
 }
 
 pub fn save(dir: &Path, json: &str) -> Result<(), String> {
     let _guard = CONFIG_LOCK
         .lock()
         .map_err(|_| "配置正忙，请重启软件后重试。")?;
-    save_at(dir, json, &windows_secrets(dir)?)
+    save_at(dir, json, &native_secrets(dir)?)
 }
 
+#[cfg(any(windows, test))]
 pub fn clear_secrets(dir: &Path) -> Result<(), String> {
-    windows_secrets(dir)?.write(None)
+    native_secrets(dir)?.write(None)
 }
 
 trait Secrets {
@@ -441,11 +446,11 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn native_credentials_use_only_isolated_test_directory() {
         let dir = TempConfig::new();
-        let secrets = windows_secrets(&dir.0).unwrap();
+        let secrets = native_secrets(&dir.0).unwrap();
         assert_eq!(secrets.read().unwrap(), None);
         let outcome = (|| -> Result<_, String> {
             fs::write(dir.0.join("config.json"), LEGACY).map_err(|e| e.to_string())?;

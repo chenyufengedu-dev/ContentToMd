@@ -6,6 +6,7 @@ import { computed } from 'vue'
 import { Check, CircleAlert, Coins, ExternalLink, Folder } from './icons'
 import type { SavedNote } from '../pages/ConfirmPage.vue'
 import { formatYuan } from '../core/cost'
+import { collectShortcut } from '../shell/platform'
 
 const props = defineProps<{
   note: SavedNote
@@ -65,7 +66,7 @@ const lines = computed(() =>
           <ExternalLink :size="14" aria-hidden="true" />打开笔记
         </button>
         <button v-press="'tactile'" class="primary" @click="emit('next')">
-          继续收藏<span class="kbd">Ctrl+Enter</span>
+          继续收藏<span class="kbd">{{ collectShortcut }}</span>
         </button>
       </div>
     </div>

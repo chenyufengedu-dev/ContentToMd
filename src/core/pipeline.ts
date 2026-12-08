@@ -119,6 +119,7 @@ export interface RunContext {
   existingTags: string[]
   fetch: Fetch
   readFile: () => Promise<ArrayBuffer>
+  readFallbackAudio?: () => Promise<ArrayBuffer>
   videoHasPicture?: Promise<boolean>
   /** 图片压缩成发给看图服务的 data URL（可只取一个识别范围）、读出像素：要用 WebView 的画布，由界面注入（见 image.ts） */
   toAiUrl: (b: Blob, crop?: Rect | null) => Promise<string>
@@ -208,7 +209,16 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState) => Prom
   async extract(job, ctx) {
     const bytes = await ctx.readFile()
     try {
-      const { samples, duration } = await decodeTo16kMono(bytes)
+      const { samples, duration } = await decodeTo16kMono(bytes).catch(async (error: unknown) => {
+        if (!ctx.readFallbackAudio || !isAppError(error, 'decode')) throw error
+        try {
+          return await decodeTo16kMono(await ctx.readFallbackAudio())
+        } catch {
+          if (ctx.cancel.aborted) throw new AppError('cancelled', '已取消')
+          throw error
+        }
+      })
+      if (ctx.cancel.aborted) throw new AppError('cancelled', '已取消')
       job.wavChunks =
         isVisualVideo(job) && !samples.some((sample) => Math.abs(sample) >= 1 / 32768)
           ? []

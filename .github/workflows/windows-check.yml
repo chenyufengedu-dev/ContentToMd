@@ -1,0 +1,31 @@
+name: Windows checks
+
+on:
+  push:
+    branches:
+      - mac
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: windows-2025
+    steps:
+      - name: Preserve repository line endings on checkout
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.14.0'
+          cache: npm
+      - name: Install Rust components
+        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - name: Install JavaScript dependencies
+        run: npm ci --no-audit
+      - name: Run project checks
+        env:
+          NODE_OPTIONS: --no-webstorage
+        run: npm run check

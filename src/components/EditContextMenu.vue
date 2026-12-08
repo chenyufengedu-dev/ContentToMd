@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { shortcutLabel } from '../shell/platform'
+
 defineProps<{ x: number; y: number; selected: boolean; writable: boolean; password: boolean }>()
 const emit = defineEmits<{ action: [command: string] }>()
 </script>
@@ -12,14 +14,18 @@ const emit = defineEmits<{ action: [command: string] }>()
     @mousedown.prevent
   >
     <button role="menuitem" :disabled="!selected || !writable || password" @click="emit('action', 'cut')">
-      剪切<kbd>Ctrl+X</kbd>
+      剪切<kbd>{{ shortcutLabel('Ctrl+X') }}</kbd>
     </button>
     <button role="menuitem" :disabled="!selected || password" @click="emit('action', 'copy')">
-      复制<kbd>Ctrl+C</kbd>
+      复制<kbd>{{ shortcutLabel('Ctrl+C') }}</kbd>
     </button>
-    <button role="menuitem" :disabled="!writable" @click="emit('action', 'paste')">粘贴<kbd>Ctrl+V</kbd></button>
+    <button role="menuitem" :disabled="!writable" @click="emit('action', 'paste')">
+      粘贴<kbd>{{ shortcutLabel('Ctrl+V') }}</kbd>
+    </button>
     <hr />
-    <button role="menuitem" @click="emit('action', 'selectAll')">全选<kbd>Ctrl+A</kbd></button>
+    <button role="menuitem" @click="emit('action', 'selectAll')">
+      全选<kbd>{{ shortcutLabel('Ctrl+A') }}</kbd>
+    </button>
   </div>
 </template>
 

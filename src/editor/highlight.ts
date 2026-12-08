@@ -1,14 +1,17 @@
 import BaseHighlight from '@tiptap/extension-highlight'
 
-export const HIGHLIGHT_KEY = 'Ctrl+H'
+import { isMac, shortcutLabel } from '../shell/platform'
+
+const highlightShortcut = isMac ? 'Ctrl+Shift+H' : 'Ctrl+H'
+export const HIGHLIGHT_KEY = shortcutLabel(highlightShortcut)
+export const HIGHLIGHT_ARIA_KEY = highlightShortcut.replace('Ctrl', isMac ? 'Meta' : 'Control')
 
 // 官方分词器不接受正文里混有单个等号的高亮，保留旧笔记的写法。
 export const Highlight = BaseHighlight.extend({
   addKeyboardShortcuts() {
-    return {
-      [HIGHLIGHT_KEY.replace('+', '-').toLowerCase()]: () =>
-        !this.editor.state.selection.empty && this.editor.commands.toggleHighlight(),
-    }
+    const key = HIGHLIGHT_ARIA_KEY.replaceAll('+', '-')
+    const toggle = () => !this.editor.state.selection.empty && this.editor.commands.toggleHighlight()
+    return isMac ? { [key]: toggle, [key.toLowerCase()]: toggle } : { [key.toLowerCase()]: toggle }
   },
   markdownTokenizer: {
     name: 'highlight',

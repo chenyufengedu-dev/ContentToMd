@@ -1,6 +1,7 @@
 use std::{fs, io::ErrorKind, path::Path};
 
 /// 不启动 WebView 或单实例插件，避免卸载清理被转交给正在运行的窗口。
+#[cfg(windows)]
 pub fn run() -> Result<(), String> {
     let data = super::data_dir()?;
     let config: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))

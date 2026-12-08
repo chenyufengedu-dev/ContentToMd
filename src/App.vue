@@ -18,6 +18,7 @@ import {
   onCollectionChanged,
   saveConfig,
   watchCollection,
+  restartAfterUpdate,
 } from './shell/tauri'
 import type { Prompts } from './core/note'
 import { loadImportedFont } from './core/importedFont'
@@ -28,6 +29,7 @@ import WelcomeCelebration from './components/WelcomeCelebration.vue'
 import SettingsPage from './pages/SettingsPage.vue'
 import CollectPage from './pages/CollectPage.vue'
 import TitleBar, { type Page } from './components/TitleBar.vue'
+import { isMac, trashName } from './shell/platform'
 import LibraryPage from './pages/LibraryPage.vue'
 import NotePage from './pages/NotePage.vue'
 import NoticeDialog from './components/NoticeDialog.vue'
@@ -168,6 +170,7 @@ async function downloadUpdate() {
     }
     await update.value.install?.()
     updateVisible.value = false
+    if (isMac) await restartAfterUpdate()
   } catch {
     updateDownloadFailed.value = true
   } finally {
@@ -219,7 +222,7 @@ function onNoteDeleted(info: { root: string; path: string; images: string[]; rec
   closeNote(true)
   const n = info.images.length
   const ids = info.recycleIds
-  toast(`已移入回收站：笔记${n ? `及 ${n} 张图片` : ''}。`, {
+  toast(`已移入${trashName}：笔记${n ? `及 ${n} 张图片` : ''}。`, {
     action: ids
       ? {
           label: '撤销',

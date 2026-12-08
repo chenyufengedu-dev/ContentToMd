@@ -63,6 +63,7 @@ import {
   writeClipboard,
   writeNote,
 } from '../shell/tauri'
+import { hasPrimaryModifier, saveShortcut, systemFileManagerName } from '../shell/platform'
 import type { NoteRecovery, RecoveryMedia } from '../core/noteRecovery'
 import FileHandler from '@tiptap/extension-file-handler'
 import { editorExtensions, fixCallouts } from '../editor/extensions'
@@ -190,7 +191,7 @@ async function revealMarkdown() {
   try {
     await revealNoteFile(notesRoot(props.config), props.edit.path)
   } catch {
-    toast('无法在资源管理器中显示这篇笔记。', { kind: 'error' })
+    toast(`无法在${systemFileManagerName}中显示这篇笔记。`, { kind: 'error' })
   }
 }
 
@@ -1559,7 +1560,7 @@ const confirmingDiscard = ref(false)
 // Esc 优先收起局部状态，笔记编辑模式再复用返回入口。
 function onKey(e: KeyboardEvent) {
   if (!props.active || videoExpanded.value) return
-  if (e.ctrlKey && e.key.toLowerCase() === 's') {
+  if (hasPrimaryModifier(e) && e.key.toLowerCase() === 's') {
     if (askKeepVideo.value || zoomFrame.value || videoExpanded.value) return
     e.preventDefault()
     save()
@@ -2247,7 +2248,7 @@ onBeforeUnmount(() => {
           :type="edit ? 'button' : undefined"
           :title="
             edit
-              ? `在资源管理器中显示「${storeLabel(config)} / ${domainName}」`
+              ? `在${systemFileManagerName}中显示「${storeLabel(config)} / ${domainName}」`
               : `${storeLabel(config)} / ${domainName}`
           "
           :disabled="edit ? saving : undefined"
@@ -2268,7 +2269,7 @@ onBeforeUnmount(() => {
             :disabled="saving || titleMissing || !dirty"
             @click="save()"
           >
-            {{ saving ? '保存中…' : saveError ? '重新保存' : '保存修改' }}<span class="kbd">Ctrl+S</span>
+            {{ saving ? '保存中…' : saveError ? '重新保存' : '保存修改' }}<span class="kbd">{{ saveShortcut }}</span>
           </button>
         </div>
         <template v-else-if="confirmingDiscard">
@@ -2281,7 +2282,7 @@ onBeforeUnmount(() => {
         <div v-else class="action-row">
           <button v-press class="btn btn-secondary" :disabled="saving" @click="confirmingDiscard = true">放弃</button>
           <button v-press="'tactile'" class="btn btn-primary" :disabled="saving || titleMissing" @click="save()">
-            {{ saving ? '保存中…' : saveError ? '重新保存' : '保存' }}<span class="kbd">Ctrl+S</span>
+            {{ saving ? '保存中…' : saveError ? '重新保存' : '保存' }}<span class="kbd">{{ saveShortcut }}</span>
           </button>
         </div>
       </footer>

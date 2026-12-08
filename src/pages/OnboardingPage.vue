@@ -32,6 +32,7 @@ import {
   writeNote,
 } from '../shell/tauri'
 import { buildWelcomeNote, WELCOME_TITLE } from '../core/welcome'
+import { isMac } from '../shell/platform'
 import { today } from '../core/note'
 import { testService } from '../core/services'
 import CopyErrorButton from '../components/CopyErrorButton.vue'
@@ -271,7 +272,7 @@ async function finish(skip = false) {
           await noteDestination(root, domain),
           WELCOME_TITLE,
           date,
-          buildWelcomeNote(domain, date),
+          buildWelcomeNote(domain, date, isMac ? 'macOS' : 'Windows'),
         )
       } catch (error) {
         welcomeFailure = `配置已保存，但欢迎笔记写入失败：${String(error)}。`

@@ -9,6 +9,7 @@ import { vPress } from './pressFeedback'
 import { Minus, Square, X } from './icons'
 import { minimizeWindow, toggleMaximizeWindow, closeWindow } from '../shell/tauri'
 import { toast } from './useToast'
+import { isMac } from '../shell/platform'
 
 /** onlySettings：第一次使用、还没配置完时只能停在设置页 */
 const props = defineProps<{ page: Page; onlySettings: boolean; hideNavigation?: boolean }>()
@@ -29,8 +30,8 @@ const PAGES: { id: Page; label: string }[] = [
 </script>
 
 <template>
-  <header class="titlebar" data-tauri-drag-region>
-    <div class="brand" :data-tauri-drag-region="updates?.update.value ? undefined : true">
+  <header class="titlebar" :class="{ 'mac-titlebar': isMac }" :data-tauri-drag-region="!isMac || undefined">
+    <div class="brand" :data-tauri-drag-region="!isMac && !updates?.update.value ? true : undefined">
       <button
         v-if="updates?.update.value"
         class="update-entry brand-update"
@@ -43,7 +44,7 @@ const PAGES: { id: Page; label: string }[] = [
       </button>
       <template v-else>
         <img class="logo" src="../assets/app-mark.svg" alt="" />
-        <span class="brand-name" data-tauri-drag-region>ContentToMd</span>
+        <span class="brand-name" :data-tauri-drag-region="!isMac || undefined">ContentToMd</span>
       </template>
     </div>
     <nav v-if="!hideNavigation" class="nav" aria-label="页面">
@@ -61,7 +62,7 @@ const PAGES: { id: Page; label: string }[] = [
         {{ x.label }}
       </button>
     </nav>
-    <div class="window-controls">
+    <div v-if="!isMac" class="window-controls">
       <button v-press class="win" aria-label="最小化" @click="controlWindow(minimizeWindow)">
         <Minus :size="16" />
       </button>
@@ -108,11 +109,18 @@ const PAGES: { id: Page; label: string }[] = [
   transform: translateX(100%);
 }
 .brand-name {
+  line-height: 1;
+}
+.titlebar:not(.mac-titlebar) .brand-name {
   /* 艺术体：Gabriola（Windows 自带，装饰书法、基本直立），不用斜体字，免得和向右斜的羽毛方向叠在一起 */
   font-family: 'Gabriola', 'Palatino Linotype', serif;
   font-size: var(--brand-font-size);
-  line-height: 1;
   transform: translateY(var(--brand-baseline-offset));
+}
+.mac-titlebar .brand-name {
+  font-family: system-ui, sans-serif;
+  font-size: var(--fs-xl);
+  font-weight: var(--fw-label);
 }
 .nav {
   --nav-item-height: calc(var(--h-xs) + var(--sp-1));
