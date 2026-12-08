@@ -107,6 +107,7 @@ it('手选目录消失时提示返回重选，保留引导且不写入配置或�
   expect(document.querySelector('.content-scroll [role="alert"]')?.textContent).toBe(
     '找不到所选文件夹。请返回上一步，重新选择文件夹。',
   )
+  expect(document.querySelector('[role="alert"] > svg[aria-hidden="true"]')).not.toBeNull()
   expect(defaultCollectionFolder).not.toHaveBeenCalledWith(true)
   expect(saveConfig).not.toHaveBeenCalled()
   expect(writeNote).not.toHaveBeenCalled()

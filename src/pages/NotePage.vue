@@ -1720,10 +1720,17 @@ async function remove() {
 .difference-preview p + p {
   margin-block-start: var(--sp-2);
 }
-.difference-preview mark {
+.difference-preview mark,
+.external-preview :deep(:is(.diff-before, .diff-after)) {
   color: inherit;
-  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  background: color-mix(in srgb, var(--attention) 36%, var(--card));
   border-radius: var(--radius-sm);
+  text-decoration: underline;
+  text-decoration-color: var(--warn);
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.14em;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 .difference-preview span {
   display: -webkit-box;
@@ -1780,12 +1787,6 @@ async function remove() {
 }
 .version-summary strong {
   display: block;
-}
-.external-preview :deep(:is(.diff-before, .diff-after)) {
-  background: color-mix(in srgb, var(--accent) 22%, transparent);
-  border-radius: var(--radius-sm);
-  -webkit-box-decoration-break: clone;
-  box-decoration-break: clone;
 }
 .external-preview :deep(.tiptap > :first-child) {
   margin-block-start: 0;

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { Check, ChevronRight, Folder } from '../components/icons'
+import { Check, ChevronRight, ErrorCircle, Folder } from '../components/icons'
 import { vPress } from '../components/pressFeedback'
 import SelectBox from '../components/SelectBox.vue'
 import NoticeDialog from '../components/NoticeDialog.vue'
@@ -737,7 +737,9 @@ function chooseVault(path: string) {
                 </Transition>
               </div>
             </Transition>
-            <p v-if="saveError" class="save-error" role="alert">{{ saveError }}</p>
+            <p v-if="saveError" class="save-error" role="alert">
+              <ErrorCircle :size="15" aria-hidden="true" /><span>{{ saveError }}</span>
+            </p>
           </div>
           <button
             v-if="!result && step === 2"
@@ -1440,9 +1442,17 @@ input:focus-visible {
   }
 }
 .save-error {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-2);
   margin-top: var(--sp-3);
   text-align: left;
   color: var(--err);
   font-size: var(--fs-md);
+  line-height: 1.6;
+}
+.save-error > svg {
+  flex: none;
+  margin-top: calc((1.6em - 15px) / 2);
 }
 </style>
