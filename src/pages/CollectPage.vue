@@ -42,14 +42,12 @@ import {
   httpFetch,
   listVaultTags,
   loadDraft,
-  openNote,
   readMacMovieAudio,
   saveDraft,
 } from '../shell/tauri'
 import { collectShortcut, hasPrimaryModifier, isMac } from '../shell/platform'
 import { fromDraft, type DraftData } from '../core/draft'
 import NoticeDialog from '../components/NoticeDialog.vue'
-import { toast } from '../components/useToast'
 import ConfirmPage, { type SavedNote } from './ConfirmPage.vue'
 import SavedView from '../components/SavedView.vue'
 import ProcessingView from '../components/ProcessingView.vue'
@@ -711,13 +709,6 @@ function onSaved(note: SavedNote) {
 }
 /** 保存成功页的「打开文档」：进软件里的笔记页（F22），不再用 Obsidian 或别的程序 */
 const open = () => emit('openNote', saved.value!.path)
-async function openInObsidian() {
-  try {
-    await openNote(notesRoot(props.config), saved.value!.path, true)
-  } catch {
-    toast('无法在 Obsidian 中打开这篇笔记。', { kind: 'error' })
-  }
-}
 function next() {
   clearContent()
   phase.value = 'drop'
@@ -782,9 +773,7 @@ onBeforeUnmount(() => {
         :cost="job?.costUnknown ? undefined : job?.cost"
         :note="saved"
         :location="storeLabel(config)"
-        :obsidian="config.vault.kind === 'obsidian'"
         @open="open"
-        @open-obsidian="openInObsidian"
         @next="next"
       />
     </main>

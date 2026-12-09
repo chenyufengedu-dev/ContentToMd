@@ -14,10 +14,8 @@ const props = defineProps<{
   location: string
   /** 这一条的估算花费（元，F14）；没填价格、算不出来时不显示 */
   cost?: number
-  /** 收藏库是 Obsidian 仓库时，多给一个“在 Obsidian 中打开”（F13、F31） */
-  obsidian?: boolean
 }>()
-const emit = defineEmits<{ open: []; openObsidian: []; next: [] }>()
+const emit = defineEmits<{ open: []; next: [] }>()
 
 const parts = computed(() => props.note.path.split(/[\\/]/))
 const fileName = computed(() => parts.value.at(-1) ?? '')
@@ -66,9 +64,6 @@ const lines = computed(() =>
       <div class="buttons">
         <button v-press class="soft" @click="emit('open')">
           <ExternalLink :size="14" aria-hidden="true" />打开笔记
-        </button>
-        <button v-if="obsidian" v-press class="soft" @click="emit('openObsidian')">
-          <ExternalLink :size="14" aria-hidden="true" />在 Obsidian 中打开
         </button>
         <button v-press="'tactile'" class="primary" @click="emit('next')">
           继续收藏<span class="kbd">{{ collectShortcut }}</span>
