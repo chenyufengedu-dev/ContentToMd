@@ -67,7 +67,7 @@ import {
   writeNote,
   type AttachmentsHome,
 } from '../shell/tauri'
-import { hasPrimaryModifier, saveShortcut, systemFileManagerName } from '../shell/platform'
+import { hasPrimaryModifier, saveShortcut, systemFileManagerName, trashName } from '../shell/platform'
 import type { NoteRecovery, RecoveryMedia } from '../core/noteRecovery'
 import FileHandler from '@tiptap/extension-file-handler'
 import { editorExtensions, fixCallouts } from '../editor/extensions'
@@ -459,10 +459,30 @@ const missingFrames = computed(() =>
       )
     : [],
 )
+/** 正文里读不到文件的图片（按图片地址记），和顶部图片一起算失效图片 */
+const missingInline = reactive(new Set<string>())
+const missingCount = computed(() => missingFrames.value.length + missingInline.size)
+const missingLabel = () =>
+  props.edit?.attachmentsHome?.kind === 'moved'
+    ? '附件文件夹不在原处'
+    : props.edit?.attachmentsHome
+      ? '附件文件夹不见了'
+      : '图片文件不存在'
 /** 附件文件夹不在原处时，打开笔记先弹窗说明；关掉后不再弹 */
 const attachDialogClosed = ref(false)
 function removeMissingFrames() {
   removedFrames.value.push(...missingFrames.value)
+  const current = editor.value
+  if (current && missingInline.size) {
+    const spots: [number, number][] = []
+    current.state.doc.descendants((node, pos) => {
+      if (node.type.name === 'image' && missingInline.has(node.attrs.src)) spots.push([pos, node.nodeSize])
+    })
+    const tr = current.state.tr
+    for (const [pos, size] of spots.reverse()) tr.delete(pos, pos + size)
+    current.view.dispatch(tr)
+    missingInline.clear()
+  }
   attachDialogClosed.value = true
 }
 const frameCount = computed(() => savedFrames.value.length - removedFrames.value.length + videoFrames.value.length)
@@ -664,8 +684,17 @@ async function loadInlineImage(src: string, wiki = false) {
   if (!props.edit || /^[a-z][a-z0-9+.-]*:|^[/\\]/i.test(src)) return
   const root = notesRoot(props.config)
   const path = wiki ? src : resolveAttachment(props.edit.path, imageFilePath(src))
-  if (!wiki && path.startsWith('附件/')) return readCover(root, path)
-  return readNotePicture(root, props.edit.path, path, wiki)
+  try {
+    const blob =
+      !wiki && path.startsWith('附件/')
+        ? await readCover(root, path)
+        : await readNotePicture(root, props.edit.path, path, wiki)
+    missingInline.delete(src)
+    return blob
+  } catch (error) {
+    missingInline.add(src)
+    throw error
+  }
 }
 
 const editor = useEditor({
@@ -675,6 +704,7 @@ const editor = useEditor({
       open: (url) => (zoomFrame.value = url),
       copy: (blob) => void copyImage(blob, null),
       crop: cropBodyImage,
+      missingLabel,
     }),
     // 官方文件处理扩展：拖入和粘贴的图片都插到对应位置。只有已有笔记能补图，新笔记不接管粘贴
     ...(props.edit
@@ -1765,16 +1795,10 @@ onBeforeUnmount(() => {
         <p v-if="missingImagesText" class="body-notice" role="status">{{ missingImagesText }}</p>
         <div v-if="missingFrames.length" class="pics">
           <div v-for="n in missingFrames" :key="n" class="pic-missing">
-            <ImageOff :size="22" aria-hidden="true" />{{
-              edit?.attachmentsHome?.kind === 'moved'
-                ? '附件文件夹不在原处'
-                : edit?.attachmentsHome
-                  ? '附件文件夹不见了'
-                  : '图片文件不存在'
-            }}
+            <ImageOff :size="22" aria-hidden="true" />{{ missingLabel() }}
           </div>
         </div>
-        <div v-if="edit?.attachmentsHome && missingFrames.length" class="missing-actions">
+        <div v-if="edit?.attachmentsHome && missingCount" class="missing-actions">
           <button
             v-if="edit.attachmentsHome.kind === 'moved'"
             v-press
@@ -2353,14 +2377,16 @@ onBeforeUnmount(() => {
       title="找不到附件文件夹"
       dismiss-to-neutral
       :cancel-text="'知道了'"
-      :ok-text="missingFrames.length ? '删除失效图片' : undefined"
+      :ok-text="missingCount ? '删除失效图片' : undefined"
       danger
       @neutral="attachDialogClosed = true"
       @cancel="attachDialogClosed = true"
       @ok="removeMissingFrames"
     >
       <p>
-        附件文件夹可能已被移动或删除。移回原位或从回收站还原后，图片会恢复显示。也可以不处理，之后保存图片时会自动新建。
+        附件文件夹可能已被移动或删除。移回原位或从{{
+          trashName
+        }}还原后，图片会恢复显示。也可以不处理，之后保存图片时会自动新建。
       </p>
     </NoticeDialog>
     <NoticeDialog

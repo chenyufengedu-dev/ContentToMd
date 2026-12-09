@@ -42,6 +42,8 @@ export function imageMarkup(attrs: Record<string, unknown>): string {
 
 export type ImageActions = {
   load: (src: string, wiki?: boolean) => Promise<Blob | undefined>
+  /** 图片文件读不到时格子里写什么；不给时写“图片文件不存在” */
+  missingLabel?: () => string
   /** 以下由确认页提供；不给时正文图片只显示，不带操作 */
   view?: Component
   open?: (url: string) => void

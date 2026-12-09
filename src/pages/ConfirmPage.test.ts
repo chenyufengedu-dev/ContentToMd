@@ -94,6 +94,8 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 let editStem = '旧标题'
+/** 个别用例要给打开的笔记补充字段（如附件文件夹状态） */
+let editExtra: Partial<EditInfo> = {}
 async function mount(
   body = '原始正文',
   editMode = true,
@@ -147,6 +149,7 @@ async function mount(
     },
     images: pictures?.saved ?? [],
     missing: 0,
+    ...editExtra,
   }
   const dirty = vi.fn()
   const saved = vi.fn()
@@ -1641,4 +1644,26 @@ it('笔记开着时不清理旧图，关闭笔记才清理', async () => {
   expect(cleanReplacedAttachments).not.toHaveBeenCalled()
   app.unmount()
   await vi.waitFor(() => expect(cleanReplacedAttachments).toHaveBeenCalledOnce())
+})
+
+it('附件文件夹不见了时，正文任何位置读不到的图片都显示灰格子，删除失效图片一次删掉', async () => {
+  vi.mocked(readCover).mockRejectedValue(new Error('not found'))
+  vi.mocked(saveNote).mockResolvedValue('为人处世/旧标题.md')
+  editExtra = { attachmentsHome: { kind: 'missing' } }
+  const body = '第一段 ![截图](../附件/a.png)。\n\n<img src="../附件/b.png" alt="界面" width="220" />\n\n最后一段'
+  const view = await mount(body)
+  editExtra = {}
+  await view.flush()
+  const placeholders = [...view.root.querySelectorAll('.tiptap .body-pic-failed')]
+  expect(placeholders.map((p) => p.textContent?.trim())).toEqual(['附件文件夹不见了', '附件文件夹不见了'])
+  const remove = [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === '删除失效图片')!
+  remove.click()
+  await view.flush()
+  expect(view.root.querySelector('.tiptap .body-pic')).toBeNull()
+  view.save.click()
+  await view.flush()
+  const written = vi.mocked(saveNote).mock.calls[0][4]
+  expect(written).not.toContain('附件/a.png')
+  expect(written).not.toContain('附件/b.png')
+  expect(written).toContain('最后一段')
 })

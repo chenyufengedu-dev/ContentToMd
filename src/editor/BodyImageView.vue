@@ -3,7 +3,7 @@
 // 操作的实际处理（放大窗口、裁剪框、剪贴板）由确认页通过扩展选项提供
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NodeViewWrapper, nodeViewProps } from '@tiptap/vue-3'
-import { X } from '../components/icons'
+import { ImageOff, X } from '../components/icons'
 import { vPress } from '../components/pressFeedback'
 import { editedImageAttrs, restoredImageAttrs, type ImageActions } from './inlineImage'
 
@@ -17,13 +17,17 @@ const blob = ref<Blob>()
 const natural = ref(0)
 const menu = ref(false)
 const dragWidth = ref<number | null>(null)
+/** 图片文件读不到（如附件文件夹被挪走）：显示和顶部图片一样的灰格子 */
+const failed = ref(false)
 let disposed = false
 
 watch(
   () => [props.node.attrs.src, props.node.attrs.wiki] as const,
   async ([src, wiki]) => {
-    const loaded = await actions.value.load(src, wiki).catch(() => undefined)
+    let missing = false
+    const loaded = await actions.value.load(src, wiki).catch(() => ((missing = true), undefined))
     if (disposed || src !== props.node.attrs.src) return
+    failed.value = missing
     if (url.value) URL.revokeObjectURL(url.value)
     blob.value = loaded
     url.value = loaded ? URL.createObjectURL(loaded) : ''
@@ -166,6 +170,9 @@ function restore() {
         draggable="false"
         @load="natural = ($event.target as HTMLImageElement).naturalWidth"
       />
+      <span v-else-if="failed" class="body-pic-failed">
+        <ImageOff :size="22" aria-hidden="true" />{{ actions.missingLabel?.() ?? '图片文件不存在' }}
+      </span>
       <span v-else class="body-pic-missing">{{ node.attrs.alt || '图片未加载' }}</span>
     </span>
     <template v-if="editable && actions.open">
@@ -240,6 +247,21 @@ function restore() {
   position: static;
   width: 100%;
   height: auto;
+}
+.body-pic-failed {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  width: 240px;
+  max-width: 100%;
+  height: 160px;
+  border-radius: var(--radius-md);
+  background: var(--card-muted);
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  line-height: 1.6;
 }
 .body-pic-missing {
   display: block;
