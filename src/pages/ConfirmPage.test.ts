@@ -1659,9 +1659,8 @@ it('附件文件夹不见了时，正文任何位置读不到的图片都显示�
   // 没写宽度的图片读不到时，外框不能缩成 0 把灰格子裁掉
   const frame = placeholders[0].closest('.body-pic') as HTMLElement
   expect(frame.style.width).toBe('min(100%, 240px)')
-  // 读不到的图片只能删除，不能复制、裁剪或调大小
-  expect(frame.querySelector('.pic-tools, .pic-menu, .pic-resize')).toBeNull()
-  expect(frame.querySelector('.frame-remove')).not.toBeNull()
+  // 读不到的图片和顶部灰格子一样，不带任何按钮
+  expect(frame.querySelector('.pic-tools, .pic-menu, .pic-resize, .frame-remove')).toBeNull()
   const remove = [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === '删除失效图片')!
   remove.click()
   await view.flush()

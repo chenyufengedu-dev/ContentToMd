@@ -178,7 +178,7 @@ function restore() {
       <span v-else class="body-pic-missing">{{ node.attrs.alt || '图片未加载' }}</span>
     </span>
     <template v-if="editable && actions.open">
-      <!-- 读不到的图片只能删除，不能调大小、复制或裁剪 -->
+      <!-- 读不到的图片不带任何按钮，和顶部的灰格子一致；用“删除失效图片”或选中后按删除键删掉 -->
       <button
         v-if="!failed"
         class="pic-resize"
@@ -195,7 +195,14 @@ function restore() {
       >
         <span aria-hidden="true"></span>
       </button>
-      <button type="button" class="frame-remove" aria-label="删除图片" title="删除图片" @click="deleteNode()">
+      <button
+        v-if="!failed"
+        type="button"
+        class="frame-remove"
+        aria-label="删除图片"
+        title="删除图片"
+        @click="deleteNode()"
+      >
         <X :size="12" aria-hidden="true" data-ai-no-spin />
       </button>
       <button
