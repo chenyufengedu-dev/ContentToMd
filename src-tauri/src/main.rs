@@ -3622,6 +3622,9 @@ fn main() {
             // 沉浸式标题栏：网页内容铺到窗口最顶部，原生红绿灯浮在顶栏左侧。
             window.title_bar_style = tauri::TitleBarStyle::Overlay;
             window.hidden_title = true;
+            // 网页顶栏高 52，红黄绿按钮下移到和导航同一条中线。
+            window.traffic_light_position =
+                Some(tauri::utils::config::LogicalPosition { x: 16.0, y: 27.0 });
         }
         context
     };

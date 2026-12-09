@@ -385,6 +385,16 @@ button.update-entry {
   content: '';
 }
 
+/* Mac 的 ⌘、↩ 不在自带字体里，整段快捷键改用系统字体，免得符号和字母粗细不一 */
+:root.mac .kbd,
+:root.mac .edit-menu kbd {
+  font-family: system-ui, sans-serif;
+  letter-spacing: calc(var(--sp-1) / 4);
+}
+:root.mac .kbd {
+  font-size: var(--fs-sm);
+}
+
 /* 提示气泡：ⓘ 说明（InfoTip）和全软件的悬停提示（TooltipHost）共用。
    用 popover 放到最上层时要清掉浏览器给 popover 的默认外边距、边框和居中定位 */
 .tooltip-bubble {

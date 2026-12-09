@@ -890,7 +890,7 @@ onBeforeUnmount(() => {
             <Link2 v-if="!source" :size="16" aria-hidden="true" />
             <input
               v-model="source"
-              placeholder="粘贴来源链接或分享文字（选填）"
+              placeholder="粘贴来源链接或分享文字"
               spellcheck="false"
               @paste="onSourcePaste"
               @input="onSourceInput"
@@ -952,7 +952,7 @@ onBeforeUnmount(() => {
           >
             <template v-if="missingService && hasContent">去配置服务</template>
             <template v-else
-              >开始处理 <span class="muted-on-primary">{{ collectShortcut }}</span></template
+              >开始处理 <span class="muted-on-primary kbd">{{ collectShortcut }}</span></template
             >
           </button>
         </div>

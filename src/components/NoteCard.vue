@@ -69,7 +69,16 @@ const { pull, onFocus, now } = usePull(card, apply)
 
 // 尺寸提前量好（卡片出现时、窗口变大小时），放上去那一刻不再让浏览器排版
 let sizer: ResizeObserver | undefined
+/** 摘要最多三行，放不下就少一行，不贴着下面的“领域 · 日期” */
+function fitExcerpt() {
+  const el = excerptEl.value
+  if (!el || !front.value || !foot.value) return
+  const line = parseFloat(getComputedStyle(el).lineHeight)
+  const space = foot.value.offsetTop - front.value.offsetTop - el.offsetTop - 4
+  if (line > 0) el.style.setProperty('-webkit-line-clamp', String(Math.min(3, Math.max(1, Math.floor(space / line)))))
+}
 function measure() {
+  fitExcerpt()
   move = (clipEl.value?.clientHeight ?? 0) * MOVE
   shift = tagsEl.value ? tagsEl.value.offsetHeight + 4 : 0
   apply(now())
@@ -82,6 +91,7 @@ onMounted(() => {
 onBeforeUnmount(() => sizer?.disconnect())
 // 封面图是卡片出现后才加载进来的，进来后按当前抽出程度摆一次（不然清楚的那张会一直盖在模糊图上面）
 watch(thumbUrl, () => apply(now()), { flush: 'post' })
+watch(() => [props.note.title, excerpt.value, tags.value.length], measure, { flush: 'post' })
 </script>
 
 <template>
@@ -296,11 +306,19 @@ watch(thumbUrl, () => apply(now()), { flush: 'post' })
   line-height: 1.5;
   color: var(--faint);
 }
+/* 只露出一行；放不下的标签换到第二行，整个藏起来，不切断文字 */
 .tags {
   display: flex;
-  gap: var(--sp-2);
+  flex-wrap: wrap;
+  gap: 0 var(--sp-2);
+  height: 1.5em;
   overflow: hidden;
   white-space: nowrap;
+}
+.tags span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* 只有正在动的那张卡片把会动的几层交给显卡，停稳后还回去，平时不多占内存 */
