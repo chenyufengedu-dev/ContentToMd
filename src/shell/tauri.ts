@@ -3,6 +3,7 @@
 import { getVersion } from '@tauri-apps/api/app'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import type { HistoryAction } from '../editor/menuHistory'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { open } from '@tauri-apps/plugin-dialog'
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
@@ -140,6 +141,8 @@ export async function inspectCollection(config: Config): Promise<{ config: Confi
 export const watchCollection = (root: string) => invoke<void>('watch_collection', { root })
 export const onCollectionChanged = (handle: (root: string, directories: boolean) => void) =>
   listen<[string, boolean]>('collection-changed', ({ payload }) => handle(...payload))
+export const onMenuHistory = (handle: (action: HistoryAction) => void) =>
+  listen<HistoryAction>('menu-history', ({ payload }) => handle(payload))
 
 export async function pickFolder(defaultPath?: string): Promise<string | null> {
   const r = await open({

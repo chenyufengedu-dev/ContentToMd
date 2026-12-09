@@ -127,7 +127,7 @@ fn directwrite_finds_installed_pingfang() {
     println!("DirectWrite 字体名称：{pingfang:?}");
 }
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use tauri_plugin_window_state::AppHandleExt;
 
 // 软件名还没定（方案第 17 节），先用 ContentToMd
@@ -402,7 +402,6 @@ fn watch_collection(
     watchers: tauri::State<'_, std::sync::Mutex<Option<CollectionWatcher>>>,
     root: String,
 ) -> Result<(), String> {
-    use tauri::Emitter;
     let mut watcher = watchers.lock().map_err(|e| e.to_string())?;
     *watcher = if root.is_empty() {
         None
@@ -3564,9 +3563,15 @@ fn app_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
         .separator()
         .item(&quit)
         .build()?;
+    // 系统自带的撤销不认识编辑器用程序做的修改（如删图），改由网页执行。
+    let undo = MenuItemBuilder::with_id("undo", "撤销")
+        .accelerator("Cmd+Z")
+        .build(app)?;
+    let redo = MenuItemBuilder::with_id("redo", "重做")
+        .accelerator("Cmd+Shift+Z")
+        .build(app)?;
     let edit = SubmenuBuilder::new(app, "编辑")
-        .undo_with_text("撤销")
-        .redo_with_text("重做")
+        .items(&[&undo, &redo])
         .separator()
         .cut_with_text("剪切")
         .copy_with_text("复制")
@@ -3633,10 +3638,14 @@ fn main() {
     let builder = builder
         .manage(media_macos::MediaImports::default())
         .menu(app_menu)
-        .on_menu_event(|app, event| {
-            if event.id() == "quit" {
-                quit_from_menu(app);
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "quit" => quit_from_menu(app),
+            action @ ("undo" | "redo") => {
+                if let Err(error) = app.emit("menu-history", action) {
+                    eprintln!("无法执行菜单操作：{error}");
+                }
             }
+            _ => {}
         });
     builder
         .manage(std::sync::Mutex::new(None::<CollectionWatcher>))
