@@ -191,10 +191,8 @@
 }
 [data-annotation-style='wavy'] mark {
   text-decoration: none;
-  padding-block-end: 0.2em;
+  /* 在字下画波浪线，避免 WebKit 为跨行标注改用普通换行。 */
   background: var(--annotation-wave) left bottom / 1em 0.25em repeat-x;
-  -webkit-box-decoration-break: clone;
-  box-decoration-break: clone;
 }
 .tiptap mark::selection {
   background: color-mix(in srgb, var(--annotation-fill, var(--annotation-ink)), var(--accent) 26%);
