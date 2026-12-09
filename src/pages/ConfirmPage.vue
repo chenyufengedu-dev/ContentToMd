@@ -2505,8 +2505,8 @@ onBeforeUnmount(() => {
   view-transition-name: paper;
 }
 .paper-inner {
-  /* 正文一行约 45 个中文字，读着不累；窗口再宽也只加两边留白 */
-  max-width: 760px;
+  /* 正文一行约 41 个中文字（作者 2026-12-08 对照后选定，比原来窄 10%）；窗口再宽也只加两边留白 */
+  max-width: 692px;
   margin: 0 auto;
   /* 窄窗口时留白跟着收小 */
   padding: var(--sp-5) clamp(var(--sp-5), 3.2vw, var(--sp-7)) var(--sp-7);
