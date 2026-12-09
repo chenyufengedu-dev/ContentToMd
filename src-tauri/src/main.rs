@@ -3624,7 +3624,7 @@ fn main() {
             window.hidden_title = true;
             // 网页顶栏高 52，红黄绿按钮下移到和导航同一条中线。
             window.traffic_light_position =
-                Some(tauri::utils::config::LogicalPosition { x: 16.0, y: 27.0 });
+                Some(tauri::utils::config::LogicalPosition { x: 16.0, y: 28.0 });
         }
         context
     };
