@@ -153,7 +153,7 @@ function restore() {
     :class="{ 'pic-menu-open': menu, 'body-pic-selected': selected && !dragging, 'body-pic-dragging': dragging }"
     :style="{ width }"
     contenteditable="false"
-    @contextmenu.prevent.stop="menu = editable"
+    @contextmenu.prevent.stop="menu = editable && !failed"
     @focusout="(e: FocusEvent) => !(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node) && (menu = false)"
   >
     <!-- 单击由编辑器选中整张图（可拖动换位置、剪切、复制、粘贴、按删除键删掉），双击看大图 -->
@@ -162,7 +162,7 @@ function restore() {
       class="pic-crop body-pic-handle"
       data-drag-handle
       draggable="true"
-      title="双击查看大图；按住拖动可移动位置"
+      :title="failed ? '按住拖动可移动位置' : '双击查看大图；按住拖动可移动位置'"
       @dblclick="open"
     >
       <img
@@ -178,7 +178,9 @@ function restore() {
       <span v-else class="body-pic-missing">{{ node.attrs.alt || '图片未加载' }}</span>
     </span>
     <template v-if="editable && actions.open">
+      <!-- 读不到的图片只能删除，不能调大小、复制或裁剪 -->
       <button
+        v-if="!failed"
         class="pic-resize"
         aria-label="调整图片大小"
         title="拖动这个角，放大或缩小图片"
@@ -197,6 +199,7 @@ function restore() {
         <X :size="12" aria-hidden="true" data-ai-no-spin />
       </button>
       <button
+        v-if="!failed"
         v-press="'icon'"
         type="button"
         class="pic-menu"
@@ -207,7 +210,7 @@ function restore() {
       >
         ⋯
       </button>
-      <span class="pic-tools" :class="{ 'pic-tools-open': menu }" @keydown.esc.stop="menu = false">
+      <span v-if="!failed" class="pic-tools" :class="{ 'pic-tools-open': menu }" @keydown.esc.stop="menu = false">
         <button v-press type="button" title="复制图片" :disabled="!blob" @click="copy">复制</button>
         <button v-press type="button" title="调整裁剪" :disabled="!blob" @click="crop">裁剪</button>
         <button v-if="node.attrs.original" v-press type="button" title="恢复原图和原来的大小" @click="restore">
