@@ -27,6 +27,11 @@ export function preselectMode(type: SourceType): Mode {
   return '原文精修'
 }
 
+/** 视觉收藏整理的是画面，只有图片和视频能选；其余方式不限 */
+export function modeAvailable(mode: Mode, type: SourceType): boolean {
+  return mode !== '视觉收藏' || type === '图片' || type === '视频'
+}
+
 /** 指令文件：_通用.md + 每种整理方式一个 */
 export type Prompts = Record<'_通用' | Mode, string>
 

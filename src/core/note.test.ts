@@ -16,6 +16,7 @@ import {
   noteTitle,
   numberedNote,
   titleFromText,
+  modeAvailable,
 } from './note'
 import { DEFAULT_PROMPTS } from './defaultPrompts'
 
@@ -520,4 +521,13 @@ it('重名序号同时加进标题和全文，其他文件名不动', () => {
   expect(numberedNote(md, '甲', '甲', '其他/甲.md')).toBeNull()
   expect(noteTitle('甲-2', '甲-2026-12-01-2')).toBe('甲-2')
   expect(noteTitle('为什么?', '为什么-')).toBe('为什么?')
+})
+
+it('视觉收藏需要画面：纯文字、文档和音频不能选，图片和视频可以', () => {
+  expect(modeAvailable('视觉收藏', '文字')).toBe(false)
+  expect(modeAvailable('视觉收藏', '文档')).toBe(false)
+  expect(modeAvailable('视觉收藏', '图片')).toBe(true)
+  expect(modeAvailable('视觉收藏', '视频')).toBe(true)
+  expect(modeAvailable('视觉收藏', '音频')).toBe(false)
+  expect(modeAvailable('原文精修', '文字')).toBe(true)
 })

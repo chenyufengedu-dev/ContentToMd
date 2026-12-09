@@ -13,7 +13,15 @@ import {
   storeLabel,
   type ServiceKind,
 } from '../core/config'
-import { type Mode, MODES, type NoteDraft, type Prompts, type SourceType, preselectMode } from '../core/note'
+import {
+  type Mode,
+  MODES,
+  type NoteDraft,
+  type Prompts,
+  type SourceType,
+  modeAvailable,
+  preselectMode,
+} from '../core/note'
 import { resolvePrompts } from '../core/defaultPrompts'
 import { type Job, newImageJob, newJob, newTextJob, runJob } from '../core/pipeline'
 import { parseShareText, type ShareInfo } from '../core/shareText'
@@ -34,12 +42,14 @@ import {
   httpFetch,
   listVaultTags,
   loadDraft,
+  openNote,
   readMacMovieAudio,
   saveDraft,
 } from '../shell/tauri'
 import { collectShortcut, hasPrimaryModifier, isMac } from '../shell/platform'
 import { fromDraft, type DraftData } from '../core/draft'
 import NoticeDialog from '../components/NoticeDialog.vue'
+import { toast } from '../components/useToast'
 import ConfirmPage, { type SavedNote } from './ConfirmPage.vue'
 import SavedView from '../components/SavedView.vue'
 import ProcessingView from '../components/ProcessingView.vue'
@@ -122,7 +132,10 @@ function chooseMode(m: Mode) {
 }
 function chooseImportMode(type: SourceType, suggested = preselectMode(type)) {
   const preferred = manualMode.value
-  mode.value = preferred && (preferred !== '提取内容' || type === '图片' || type === '视频') ? preferred : suggested
+  mode.value =
+    preferred && (preferred !== '提取内容' || type === '图片' || type === '视频') && modeAvailable(preferred, type)
+      ? preferred
+      : suggested
 }
 const dragging = ref(false)
 const fileInput = ref<HTMLInputElement>()
@@ -698,6 +711,13 @@ function onSaved(note: SavedNote) {
 }
 /** 保存成功页的「打开文档」：进软件里的笔记页（F22），不再用 Obsidian 或别的程序 */
 const open = () => emit('openNote', saved.value!.path)
+async function openInObsidian() {
+  try {
+    await openNote(notesRoot(props.config), saved.value!.path, true)
+  } catch {
+    toast('无法在 Obsidian 中打开这篇笔记。', { kind: 'error' })
+  }
+}
 function next() {
   clearContent()
   phase.value = 'drop'
@@ -762,7 +782,9 @@ onBeforeUnmount(() => {
         :cost="job?.costUnknown ? undefined : job?.cost"
         :note="saved"
         :location="storeLabel(config)"
+        :obsidian="config.vault.kind === 'obsidian'"
         @open="open"
+        @open-obsidian="openInObsidian"
         @next="next"
       />
     </main>
@@ -913,6 +935,8 @@ onBeforeUnmount(() => {
               class="mode"
               :class="{ on: mode === m }"
               :aria-pressed="mode === m"
+              :disabled="!!kind && !modeAvailable(m, kind)"
+              :title="kind && !modeAvailable(m, kind) ? '视觉收藏需要图片或视频' : undefined"
               @click="chooseMode(m)"
             >
               <component :is="MODE_ICONS[m]" :size="17" aria-hidden="true" />{{ m }}
