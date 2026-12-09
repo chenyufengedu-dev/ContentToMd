@@ -191,6 +191,54 @@ fn dir_exists(path: String) -> bool {
     PathBuf::from(path).is_dir()
 }
 
+/// 收藏库最外层的“附件”文件夹在不在；不在时看是不是被挪进了某个领域文件夹
+#[derive(serde::Serialize)]
+struct AttachmentsHome {
+    /// ok：在原处；moved：在 folder 里找到；missing：找不到
+    kind: &'static str,
+    folder: Option<String>,
+}
+
+#[tauri::command]
+fn locate_attachments(root: String) -> AttachmentsHome {
+    let root = PathBuf::from(root);
+    if root.join("附件").is_dir() {
+        return AttachmentsHome {
+            kind: "ok",
+            folder: None,
+        };
+    }
+    let folder = fs::read_dir(&root).ok().and_then(|entries| {
+        entries.flatten().find_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            (!name.starts_with('.') && e.path().join("附件").is_dir()).then_some(name)
+        })
+    });
+    AttachmentsHome {
+        kind: if folder.is_some() { "moved" } else { "missing" },
+        folder,
+    }
+}
+
+/// 把挪进领域文件夹的“附件”移回收藏库最外层；原处已有同名文件夹时不动
+#[tauri::command]
+fn restore_attachments(root: String, folder: String) -> Result<(), String> {
+    let root = PathBuf::from(root);
+    let mut parts = std::path::Path::new(&folder).components();
+    if !matches!(
+        (parts.next(), parts.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    ) {
+        return Err("文件夹名称无效".into());
+    }
+    let from = root.join(&folder).join("附件");
+    let to = root.join("附件");
+    if to.exists() {
+        return Err("收藏库里已经有附件文件夹了。".into());
+    }
+    fs::rename(&from, &to).map_err(|e| io_msg(&from, e))
+}
+
 /// 领域文件夹里是否已有笔记；有的话不允许删除这个领域（方案第 10.2 节）
 #[tauri::command]
 fn folder_has_notes(path: String) -> bool {
@@ -3706,6 +3754,8 @@ fn main() {
             onboarding::default_collection_folder,
             save_config,
             dir_exists,
+            locate_attachments,
+            restore_attachments,
             folder_has_notes,
             inspect_collection,
             watch_collection,
@@ -3755,6 +3805,25 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn attachments_folder_found_and_moved_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_string_lossy().into_owned();
+        assert_eq!(super::locate_attachments(root.clone()).kind, "missing");
+        std::fs::create_dir_all(dir.path().join("工作/附件/2026-12")).unwrap();
+        let found = super::locate_attachments(root.clone());
+        assert_eq!(
+            (found.kind, found.folder.as_deref()),
+            ("moved", Some("工作"))
+        );
+        assert!(super::restore_attachments(root.clone(), "../工作".into()).is_err());
+        super::restore_attachments(root.clone(), "工作".into()).unwrap();
+        assert!(dir.path().join("附件/2026-12").is_dir());
+        assert_eq!(super::locate_attachments(root.clone()).kind, "ok");
+        std::fs::create_dir_all(dir.path().join("工作/附件")).unwrap();
+        assert!(super::restore_attachments(root, "工作".into()).is_err());
+    }
 
     #[test]
     fn legacy_prompt_matches_only_unedited_defaults() {

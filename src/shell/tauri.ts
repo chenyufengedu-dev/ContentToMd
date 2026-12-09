@@ -128,6 +128,11 @@ export const renameDomain = (root: string | null, old: string, name: string, con
   invoke<string[]>('rename_domain', { root, old, new: name, json: JSON.stringify(config, null, 2) })
 export const saveConfig = (c: Config) => invoke<void>('save_config', { json: JSON.stringify(c, null, 2) })
 export const dirExists = (path: string) => invoke<boolean>('dir_exists', { path })
+/** 附件文件夹在不在原处；被挪进领域文件夹时给出文件夹名 */
+export type AttachmentsHome = { kind: 'ok' | 'moved' | 'missing'; folder?: string }
+export const locateAttachments = (root: string) => invoke<AttachmentsHome>('locate_attachments', { root })
+export const restoreAttachments = (root: string, folder: string) =>
+  invoke<void>('restore_attachments', { root, folder })
 /** 新笔记归入“其他”时放进“其他”文件夹，缺了由外壳新建；已在库根目录的旧笔记原地保存。空目的地表示根目录。 */
 export async function noteDestination(_root: string, domain: string, staysAtRoot = false): Promise<string> {
   return staysAtRoot && domain === '其他' ? '' : domain

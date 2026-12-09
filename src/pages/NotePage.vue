@@ -38,6 +38,8 @@ import {
   readNotePicture,
   readEditRecoveryMedia,
   readNote,
+  locateAttachments,
+  restoreAttachments,
   parseNoteSnapshot,
   findMovedNote,
 } from '../shell/tauri'
@@ -773,6 +775,7 @@ async function loadVersion(f: FileVersion, accept = () => !loading.signal.aborte
   }
   editorVersion.value++
   state.value = pendingRecovery.value ? 'recovery' : 'ready'
+  void checkAttachmentsHome(edit.value, location)
   return true
 }
 
@@ -1117,6 +1120,36 @@ async function remove() {
     deleting.value = false
   }
 }
+
+/** 笔记引用了附件但附件文件夹不在原处时，在正文上方说明原因；被挪进领域文件夹时可一键移回 */
+async function checkAttachmentsHome(opened: EditInfo, location: string) {
+  if (!opened.originalText.includes('附件/')) return
+  try {
+    const home = await locateAttachments(location)
+    if (edit.value === opened && home.kind !== 'ok') opened.attachmentsHome = home
+  } catch {
+    // 检查失败时照常显示“图片文件不存在”。
+  }
+}
+
+async function moveAttachmentsBack(folder: string) {
+  try {
+    await restoreAttachments(root.value, folder)
+  } catch (error) {
+    toast(`没能移回：${String(error)}`, { kind: 'error' })
+    return
+  }
+  if (isDirty.value) {
+    toast('附件文件夹已移回。保存后重新打开这篇笔记，图片就会显示。')
+    return
+  }
+  try {
+    await loadVersion(await readNote(root.value, path.value))
+    toast('附件文件夹已移回原处。')
+  } catch {
+    toast('附件文件夹已移回。重新打开这篇笔记，图片就会显示。')
+  }
+}
 </script>
 
 <template>
@@ -1141,6 +1174,7 @@ async function remove() {
     @dirty="onDirty"
     @go-settings="emit('goSettings')"
     @config-changed="onConfigChanged"
+    @restore-attachments="moveAttachmentsBack"
   />
 
   <NoticeDialog

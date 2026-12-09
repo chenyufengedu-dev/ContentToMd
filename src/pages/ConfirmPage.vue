@@ -65,6 +65,7 @@ import {
   writeAttachment,
   writeClipboard,
   writeNote,
+  type AttachmentsHome,
 } from '../shell/tauri'
 import { hasPrimaryModifier, saveShortcut, systemFileManagerName } from '../shell/platform'
 import type { NoteRecovery, RecoveryMedia } from '../core/noteRecovery'
@@ -100,6 +101,8 @@ export interface EditInfo {
   images: NoteImage[]
   /** 读不到的图片数，在图片的位置提示“图片文件不存在” */
   missing: number
+  /** 笔记引用了附件，但收藏库最外层的附件文件夹不在 */
+  attachmentsHome?: AttachmentsHome
 }
 
 const props = withDefaults(
@@ -139,6 +142,7 @@ const emit = defineEmits<{
   back: []
   remove: []
   dirty: [boolean]
+  restoreAttachments: [string]
 }>()
 
 const d = props.job.draft!
@@ -447,6 +451,20 @@ const savedFrameUrls = reactive(
   ),
 )
 const savedFrames = ref(savedImages)
+/** 读不到文件的已存图片：在原位置显示“图片文件不存在”，可一次删掉 */
+const missingFrames = computed(() =>
+  props.edit
+    ? savedFrames.value.flatMap((_, i) =>
+        pics.some((p) => p.noteImageIndex === i) || removedFrames.value.includes(i) ? [] : [i],
+      )
+    : [],
+)
+/** 附件文件夹不在原处时，打开笔记先弹窗说明；关掉后不再弹 */
+const attachDialogClosed = ref(false)
+function removeMissingFrames() {
+  removedFrames.value.push(...missingFrames.value)
+  attachDialogClosed.value = true
+}
 const frameCount = computed(() => savedFrames.value.length - removedFrames.value.length + videoFrames.value.length)
 const naturals = ref(pics.map(() => ({ w: 0, h: 0 })))
 function onPicLoad(i: number, e: Event) {
@@ -1745,10 +1763,28 @@ onBeforeUnmount(() => {
           <p v-if="cropNote && !edit" class="pic-note">{{ cropNote }}</p>
         </div>
         <p v-if="missingImagesText" class="body-notice" role="status">{{ missingImagesText }}</p>
-        <div v-if="edit && edit.missing" class="pics">
-          <div v-for="n in edit.missing" :key="n" class="pic-missing">
-            <ImageOff :size="22" aria-hidden="true" />图片文件不存在
+        <div v-if="missingFrames.length" class="pics">
+          <div v-for="n in missingFrames" :key="n" class="pic-missing">
+            <ImageOff :size="22" aria-hidden="true" />{{
+              edit?.attachmentsHome?.kind === 'moved'
+                ? '附件文件夹不在原处'
+                : edit?.attachmentsHome
+                  ? '附件文件夹不见了'
+                  : '图片文件不存在'
+            }}
           </div>
+        </div>
+        <div v-if="edit?.attachmentsHome && missingFrames.length" class="missing-actions">
+          <button
+            v-if="edit.attachmentsHome.kind === 'moved'"
+            v-press
+            type="button"
+            class="link"
+            @click="emit('restoreAttachments', edit.attachmentsHome.folder!)"
+          >
+            移回原处
+          </button>
+          <button v-press type="button" class="link danger" @click="removeMissingFrames">删除失效图片</button>
         </div>
 
         <p v-if="recoveryError" class="body-notice" role="alert">{{ recoveryError }}</p>
@@ -2302,6 +2338,31 @@ onBeforeUnmount(() => {
       </footer>
     </aside>
 
+    <NoticeDialog
+      v-if="edit?.attachmentsHome?.kind === 'moved' && !attachDialogClosed"
+      title="附件文件夹被移动了"
+      cancel-text="暂不处理"
+      ok-text="移回原处"
+      @cancel="attachDialogClosed = true"
+      @ok="((attachDialogClosed = true), emit('restoreAttachments', edit.attachmentsHome.folder!))"
+    >
+      <p>附件文件夹被移到了「{{ edit.attachmentsHome.folder }}」里。移回原处后，图片会恢复显示。</p>
+    </NoticeDialog>
+    <NoticeDialog
+      v-else-if="edit?.attachmentsHome?.kind === 'missing' && !attachDialogClosed"
+      title="找不到附件文件夹"
+      dismiss-to-neutral
+      :cancel-text="'知道了'"
+      :ok-text="missingFrames.length ? '删除失效图片' : undefined"
+      danger
+      @neutral="attachDialogClosed = true"
+      @cancel="attachDialogClosed = true"
+      @ok="removeMissingFrames"
+    >
+      <p>
+        附件文件夹可能已被移动或删除。移回原位或从回收站还原后，图片会恢复显示。也可以不处理，之后保存图片时会自动新建。
+      </p>
+    </NoticeDialog>
     <NoticeDialog
       v-if="frameToDelete"
       :title="frameToDelete.picture ? '删除图片' : '删除截图'"
@@ -3627,6 +3688,12 @@ button.video-thumb {
 .back:hover {
   background: none;
   color: var(--fg);
+}
+.missing-actions {
+  display: flex;
+  gap: var(--sp-4);
+  margin: var(--sp-2) 0 var(--sp-4);
+  font-size: var(--fs-sm);
 }
 .pic-missing {
   display: flex;
