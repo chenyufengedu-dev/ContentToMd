@@ -1656,6 +1656,9 @@ it('附件文件夹不见了时，正文任何位置读不到的图片都显示�
   await view.flush()
   const placeholders = [...view.root.querySelectorAll('.tiptap .body-pic-failed')]
   expect(placeholders.map((p) => p.textContent?.trim())).toEqual(['附件文件夹不见了', '附件文件夹不见了'])
+  // 没写宽度的图片读不到时，外框不能缩成 0 把灰格子裁掉
+  const frame = placeholders[0].closest('.body-pic') as HTMLElement
+  expect(frame.style.width).toBe('min(100%, 240px)')
   const remove = [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === '删除失效图片')!
   remove.click()
   await view.flush()

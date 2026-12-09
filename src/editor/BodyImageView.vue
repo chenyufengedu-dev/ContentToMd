@@ -84,6 +84,8 @@ const width = computed(() => {
     dragWidth.value ??
     props.node.attrs.width ??
     (props.node.attrs.zoom && natural.value ? (natural.value * props.node.attrs.zoom) / 100 : natural.value)
+  // 外框按图片宽度定尺寸；读不到图片时宽度为 0，灰格子会被裁掉，改按灰格子的宽度显示
+  if (failed.value && !url.value) return 'min(100%, 240px)'
   return w ? `min(100%, ${Math.round(w)}px)` : undefined
 })
 
