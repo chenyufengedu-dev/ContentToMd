@@ -2659,8 +2659,7 @@ onBeforeUnmount(() => {
   font-size: var(--fs-lg);
   line-height: 1.7;
   color: var(--fg);
-  /* 段落最后一行不只剩一两个字 */
-  text-wrap: pretty;
+  /* 普通换行，每行排满再换（同 Obsidian、Typora）。不用 text-wrap: pretty：Mac 的 WebKit 会调整整段，中文每行长短差很多 */
 }
 .body :deep(.tiptap) {
   outline: none;
