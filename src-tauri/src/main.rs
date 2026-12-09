@@ -12,6 +12,8 @@ mod media_macos;
 mod onboarding;
 #[cfg(target_os = "macos")]
 mod recycle_macos;
+#[cfg(any(target_os = "macos", test))]
+mod secret_file;
 #[cfg(any(windows, test))]
 mod uninstall;
 mod window_state;
@@ -714,7 +716,7 @@ fn ensure_inside(root: &std::path::Path, path: &std::path::Path) -> Result<(), S
     }
 }
 
-/// 写入笔记：收藏库/领域/标题.md；重名时依次尝试 标题-日期.md、标题-日期-2.md……绝不覆盖（方案第 10.4 节）。
+/// 把写好的临时文件改名成正式文件；目标已存在时报错，不覆盖。
 fn publish_new_file(tmp: &std::path::Path, target: &std::path::Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
@@ -753,6 +755,12 @@ fn pending_file(dir: &std::path::Path, bytes: &[u8]) -> Result<tempfile::TempPat
         .tempfile_in(dir)
         .map_err(|e| io_msg(dir, e))?;
     file.write_all(bytes).map_err(|e| io_msg(dir, e))?;
+    // 临时文件默认只有本人可读，发布成笔记和附件后按普通文件的权限。
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(file.path(), fs::Permissions::from_mode(0o644));
+    }
     Ok(file.into_temp_path())
 }
 
@@ -788,6 +796,77 @@ fn publish_numbered(
     }
     unreachable!()
 }
+
+/// 重名编号同时写进标题，文件名和标题保持一致。前端 numberedNote 用同一规则推算写入的内容。
+fn with_numbered_title(content: &str, n: u32) -> String {
+    let Some(fm) = split_frontmatter(content).filter(|_| n > 1) else {
+        return content.to_string();
+    };
+    let start = fm.as_ptr() as usize - content.as_ptr() as usize;
+    let Some(end) = fm
+        .split_inclusive('\n')
+        .scan(0, |pos, line| {
+            *pos += line.len();
+            Some((*pos - line.len(), line.trim_end()))
+        })
+        .find(|(_, line)| line.starts_with("title: \"") && line.ends_with('"') && line.len() > 8)
+        .map(|(pos, line)| start + pos + line.len() - 1)
+    else {
+        return content.to_string();
+    };
+    format!("{}-{n}{}", &content[..end], &content[end..])
+}
+
+/// 写入笔记：标题.md；重名时依次尝试 标题-2.md、标题-3.md……绝不覆盖（方案第 10.4 节）。
+/// `source` 是移动前的原文件，Mac 上沿用它的创建日期和访达标签。
+fn publish_note(
+    root: &Path,
+    dir: &Path,
+    stem: &str,
+    content: &str,
+    source: Option<&Path>,
+) -> Result<String, String> {
+    let name = format!("{stem}.md");
+    for n in 1.. {
+        let file = numbered_filename(&name, n);
+        let target = dir.join(&file);
+        ensure_inside(root, &target)?;
+        let tmp = pending_file(dir, with_numbered_title(content, n).as_bytes())?;
+        if let Some(source) = source {
+            keep_file_metadata(source, &tmp);
+        }
+        match publish_new_file(&tmp, &target) {
+            Ok(()) => return Ok(file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(io_msg(&target, e)),
+        }
+    }
+    unreachable!()
+}
+
+/// Mac 用新文件替换旧文件，创建日期、访达标签和权限要自己带过去；带不过去不影响保存。
+#[cfg(target_os = "macos")]
+fn keep_file_metadata(from: &Path, to: &Path) {
+    use std::os::darwin::fs::FileTimesExt;
+    let Ok(meta) = fs::metadata(from) else { return };
+    let _ = fs::set_permissions(to, meta.permissions());
+    let mut names = vec![0u8; 64 * 1024];
+    if let Ok(len) = rustix::fs::listxattr(from, &mut names[..]) {
+        for name in names[..len].split(|b| *b == 0).filter(|n| !n.is_empty()) {
+            let mut value = vec![0u8; 64 * 1024];
+            if let Ok(len) = rustix::fs::getxattr(from, name, &mut value[..]) {
+                let _ =
+                    rustix::fs::setxattr(to, name, &value[..len], rustix::fs::XattrFlags::empty());
+            }
+        }
+    }
+    if let (Ok(created), Ok(file)) = (meta.created(), fs::OpenOptions::new().write(true).open(to)) {
+        let _ = file.set_times(fs::FileTimes::new().set_created(created));
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn keep_file_metadata(_from: &Path, _to: &Path) {}
 
 fn numbered_filename(name: &str, n: u32) -> String {
     if n == 1 {
@@ -826,14 +905,12 @@ fn write_note(
     vault: String,
     domain: String,
     title: String,
-    date: String,
     content: String,
 ) -> Result<String, String> {
     if !domain.is_empty() {
         check_segment(&domain)?;
     }
     check_segment(&title)?;
-    check_segment(&date)?;
     validate_note_output(&content)?;
     let vault = PathBuf::from(&vault);
     if !vault.is_dir() {
@@ -844,12 +921,7 @@ fn write_note(
     }
     let dir = vault.join(&domain);
     prepare_note_dir(&vault, &dir, &domain)?;
-    let tmp = pending_file(&dir, content.as_bytes())?;
-    let name = publish_numbered(&vault, &dir, &tmp, |n| match n {
-        1 => format!("{title}.md"),
-        2 => format!("{title}-{date}.md"),
-        _ => format!("{title}-{date}-{}.md", n - 1),
-    })?;
+    let name = publish_note(&vault, &dir, &title, &content, None)?;
     Ok(if domain.is_empty() {
         name
     } else {
@@ -1096,6 +1168,8 @@ fn list_vault_tags(vault: String) -> Vec<String> {
 struct NoteEntry {
     path: String,
     title: String,
+    /// 本软件写的笔记，标题跟着文件名走（见前端 noteTitle）
+    app_note: bool,
     domain: String,
     created: String,
     collected_at: String,
@@ -1168,6 +1242,8 @@ fn list_notes(root: String) -> Result<NoteList, String> {
             list.notes.push(NoteEntry {
                 path: rel,
                 title: note.title,
+                app_note: split_frontmatter(&note.original_text)
+                    .is_some_and(|fm| fm.lines().any(|line| line.trim_end() == "schema: 1")),
                 domain: domain.clone(),
                 created: note.created,
                 collected_at: note.collected_at,
@@ -1940,16 +2016,16 @@ fn save_note_at(
     let same = target.exists()
         && matches!((target.canonicalize(), old.canonicalize()), (Ok(a), Ok(b)) if a == b);
     prepare_note_dir(root, &dir, domain)?;
-    let tmp = pending_file(&dir, content.as_bytes())?;
-    check_note_unchanged(&old, expected)?;
     let (filename, notice) = if same {
+        let tmp = pending_file(&dir, content.as_bytes())?;
+        keep_file_metadata(&old, &tmp);
+        check_note_unchanged(&old, expected)?;
         (
             format!("{stem}.md"),
             replace_note_file(&dir, &target, &tmp, expected)?,
         )
     } else {
-        let name = format!("{stem}.md");
-        let filename = publish_numbered(root, &dir, &tmp, |n| numbered_filename(&name, n))?;
+        let filename = publish_note(root, &dir, stem, content, Some(&old))?;
         let notice = moved_source_notice(&old, expected);
         (filename, notice)
     };
@@ -1961,15 +2037,52 @@ fn save_note_at(
     if let Some(notice) = notice {
         return Ok(NoteSaveResult::BothKept { path, notice });
     }
-    // 笔记落盘后再清理旧引用；读不全其他笔记时保留图片，清理失败不回滚已保存的笔记。
-    if let Ok(images) = unreferenced_attachments(root, expected, "") {
-        for image in images {
-            if let Ok(path) = inside_root(root, &image) {
-                let _ = trash::delete(path);
-            }
+    Ok(NoteSaveResult::Saved(path))
+}
+
+/// 保存前的版本用到的附件，按收藏库分开记。编辑器还能撤销回这些图片，所以关掉笔记或退出软件时才清理。
+static REPLACED_ATTACHMENTS: std::sync::Mutex<std::collections::BTreeMap<PathBuf, Vec<String>>> =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// 不再被任何笔记引用的移入回收站；没保存的修改里还在用的留着并返回。读不全其他笔记时一张都不动。
+fn clean_attachments_at(root: &Path, candidates: Vec<String>, drafts: &[String]) -> Vec<String> {
+    let (in_drafts, candidates): (Vec<_>, Vec<_>) = candidates.into_iter().partition(|path| {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        drafts.iter().any(|draft| {
+            draft.contains(name)
+                || percent_decode(draft).is_ok_and(|text| text.contains(name))
+                || draft.contains(&percent_encode(name))
+        })
+    });
+    for image in unreferenced_paths(root, candidates, "").unwrap_or_default() {
+        if let Ok(path) = inside_root(root, &image) {
+            #[cfg(target_os = "macos")]
+            let _ = recycle_macos::move_item(&path);
+            #[cfg(not(target_os = "macos"))]
+            let _ = trash::delete(path);
         }
     }
-    Ok(NoteSaveResult::Saved(path))
+    in_drafts
+}
+
+#[tauri::command]
+fn clean_replaced_attachments() {
+    let Ok(mut replaced) = REPLACED_ATTACHMENTS.lock() else {
+        return;
+    };
+    if replaced.is_empty() {
+        return;
+    }
+    // 恢复副本读不出来时，不知道哪些图片还要用，先不清理。
+    let Ok(drafts) = edit_recovery_list() else {
+        return;
+    };
+    for (root, candidates) in std::mem::take(&mut *replaced) {
+        let kept = clean_attachments_at(&root, candidates, &drafts);
+        if !kept.is_empty() {
+            replaced.insert(root, kept);
+        }
+    }
 }
 
 #[tauri::command]
@@ -1985,7 +2098,18 @@ fn save_note(
     validate_note_output(&content)?;
     let root = PathBuf::from(root);
     check_file_identity(&root, &rel_path, file_id.as_deref())?;
-    save_note_at(&root, &rel_path, &domain, &stem, &content, &expected)
+    let result = save_note_at(&root, &rel_path, &domain, &stem, &content, &expected)?;
+    if matches!(result, NoteSaveResult::Saved(_)) {
+        if let Ok(mut replaced) = REPLACED_ATTACHMENTS.lock() {
+            let list = replaced.entry(root).or_default();
+            for path in attachment_refs(&expected) {
+                if !list.contains(&path) {
+                    list.push(path);
+                }
+            }
+        }
+    }
+    Ok(result)
 }
 
 fn check_file_identity(
@@ -2113,7 +2237,14 @@ fn unreferenced_attachments(
     text: &str,
     excluded_note: &str,
 ) -> Result<Vec<String>, String> {
-    let candidates = attachment_refs(text);
+    unreferenced_paths(root, attachment_refs(text), excluded_note)
+}
+
+fn unreferenced_paths(
+    root: &Path,
+    candidates: Vec<String>,
+    excluded_note: &str,
+) -> Result<Vec<String>, String> {
     if candidates.is_empty() || !can_scan_attachment_scope(root) {
         return Ok(Vec::new());
     }
@@ -3014,14 +3145,7 @@ fn missing_other_directory_is_not_recreated_by_a_stale_save() {
     let root = vault.path();
     fs::write(root.join("笔记.md"), "旧").unwrap();
     let name = root.to_string_lossy().into_owned();
-    assert!(write_note(
-        name,
-        "其他".into(),
-        "新笔记".into(),
-        "2026-12-02".into(),
-        "正文".into()
-    )
-    .is_err());
+    assert!(write_note(name, "其他".into(), "新笔记".into(), "正文".into()).is_err());
     assert!(!root.join("其他").exists());
     assert_eq!(fs::read_to_string(root.join("笔记.md")).unwrap(), "旧");
 }
@@ -3391,6 +3515,54 @@ fn restart_after_update(app: tauri::AppHandle) {
     app.request_restart();
 }
 
+/// 系统自带的「退出」直接结束程序，不问未保存的修改；换成关闭窗口，走同一套询问。
+#[cfg(target_os = "macos")]
+fn app_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{MenuBuilder, MenuItemBuilder, SubmenuBuilder};
+    let quit = MenuItemBuilder::with_id("quit", "退出 ContentToMd")
+        .accelerator("Cmd+Q")
+        .build(app)?;
+    let main = SubmenuBuilder::new(app, "ContentToMd")
+        .hide_with_text("隐藏 ContentToMd")
+        .hide_others_with_text("隐藏其他")
+        .show_all_with_text("全部显示")
+        .separator()
+        .item(&quit)
+        .build()?;
+    let edit = SubmenuBuilder::new(app, "编辑")
+        .undo_with_text("撤销")
+        .redo_with_text("重做")
+        .separator()
+        .cut_with_text("剪切")
+        .copy_with_text("复制")
+        .paste_with_text("粘贴")
+        .select_all_with_text("全选")
+        .build()?;
+    let window = SubmenuBuilder::new(app, "窗口")
+        .minimize_with_text("最小化")
+        .maximize_with_text("缩放")
+        .fullscreen_with_text("全屏")
+        .separator()
+        .close_window_with_text("关闭窗口")
+        .build()?;
+    MenuBuilder::new(app)
+        .items(&[&main, &edit, &window])
+        .build()
+}
+
+#[cfg(target_os = "macos")]
+fn quit_from_menu(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return app.exit(0);
+    };
+    // 最小化时先放出来，不然看不到询问。
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+    if let Err(error) = window.close() {
+        eprintln!("无法关闭窗口：{error}");
+    }
+}
+
 fn main() {
     #[cfg(windows)]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--uninstall-cleanup")) {
@@ -3420,7 +3592,14 @@ fn main() {
     };
     let builder = tauri::Builder::default();
     #[cfg(target_os = "macos")]
-    let builder = builder.manage(media_macos::MediaImports::default());
+    let builder = builder
+        .manage(media_macos::MediaImports::default())
+        .menu(app_menu)
+        .on_menu_event(|app, event| {
+            if event.id() == "quit" {
+                quit_from_menu(app);
+            }
+        });
     builder
         .manage(std::sync::Mutex::new(None::<CollectionWatcher>))
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -3497,6 +3676,7 @@ fn main() {
             parse_note_snapshot,
             find_moved_note,
             save_note,
+            clean_replaced_attachments,
             delete_note,
             restore_note,
             count_domain_notes,
@@ -3513,8 +3693,13 @@ fn main() {
             usage_append,
             usage_read
         ])
-        .run(context)
-        .expect("启动失败");
+        .build(context)
+        .expect("启动失败")
+        .run(|_, event| {
+            if let tauri::RunEvent::Exit = event {
+                clean_replaced_attachments();
+            }
+        });
 }
 
 #[cfg(test)]
@@ -3592,13 +3777,7 @@ mod tests {
         check_segment(domain)?;
         check_segment(title)?;
         fs::create_dir_all(v.0.join(domain)).unwrap();
-        write_note(
-            v.path(),
-            domain.into(),
-            title.into(),
-            "2026-10-20".into(),
-            content.into(),
-        )
+        write_note(v.path(), domain.into(), title.into(), content.into())
     }
 
     #[test]
@@ -3703,7 +3882,7 @@ mod tests {
     }
 
     #[test]
-    fn 重名时依次加日期和序号_已有文件不被覆盖() {
+    fn 重名时依次加序号_已有文件不被覆盖() {
         let v = TempVault::new("dup");
         assert_eq!(
             write(&v, "为人处世", "阅读计划", "第一篇").unwrap(),
@@ -3711,11 +3890,11 @@ mod tests {
         );
         assert_eq!(
             write(&v, "为人处世", "阅读计划", "第二篇").unwrap(),
-            "为人处世/阅读计划-2026-10-20.md"
+            "为人处世/阅读计划-2.md"
         );
         assert_eq!(
             write(&v, "为人处世", "阅读计划", "第三篇").unwrap(),
-            "为人处世/阅读计划-2026-10-20-2.md"
+            "为人处世/阅读计划-3.md"
         );
         let dir = v.0.join("为人处世");
         assert_eq!(
@@ -3723,7 +3902,7 @@ mod tests {
             "第一篇"
         );
         assert_eq!(
-            fs::read_to_string(dir.join("阅读计划-2026-10-20.md")).unwrap(),
+            fs::read_to_string(dir.join("阅读计划-2.md")).unwrap(),
             "第二篇"
         );
         // 不留下临时文件
@@ -4093,11 +4272,12 @@ aliases:
         let root = PathBuf::from(v.path());
         write(&v, "其他", "甲", "甲的内容").unwrap();
         write(&v, "设计UI", "甲", "别人的").unwrap();
-        let rel = save_note_at(&root, "其他/甲.md", "设计UI", "甲", "更新", "甲的内容").unwrap();
+        let next = "---\ntitle: \"甲\"\n---\n更新";
+        let rel = save_note_at(&root, "其他/甲.md", "设计UI", "甲", next, "甲的内容").unwrap();
         assert_eq!(rel, NoteSaveResult::Saved("设计UI/甲-2.md".into()));
         assert_eq!(
             fs::read_to_string(root.join("设计UI/甲-2.md")).unwrap(),
-            "更新"
+            "---\ntitle: \"甲-2\"\n---\n更新"
         );
         assert!(!root.join("其他/甲.md").exists());
         assert_eq!(
@@ -4123,6 +4303,13 @@ aliases:
         assert!(v.0.join("附件/旧图.png").exists());
         fs::create_dir(v.0.join("新领域")).unwrap();
         save_note_at(&v.0, &rel, "新领域", "甲", new, old).unwrap();
+        // 编辑器还能撤销，保存时不动旧图；没保存的修改还在用时也留着。
+        assert!(v.0.join("附件/旧图.png").exists());
+        let draft = r#"{"draft":{"body":"![](../附件/旧图.png)"}}"#.to_string();
+        let kept = clean_attachments_at(&v.0, attachment_refs(old), &[draft]);
+        assert_eq!(kept, ["附件/旧图.png"]);
+        assert!(v.0.join("附件/旧图.png").exists());
+        assert!(clean_attachments_at(&v.0, attachment_refs(old), &[]).is_empty());
         assert!(!v.0.join("附件/旧图.png").exists());
         for name in ["共享", "新图", "无关"] {
             assert!(v.0.join(format!("附件/{name}.png")).exists());
@@ -4137,6 +4324,7 @@ aliases:
             new,
         )
         .unwrap();
+        clean_attachments_at(&v.0, attachment_refs(new), &[]);
         assert!(!v.0.join("附件/新图.png").exists());
         assert!(v.0.join("附件/再裁剪.png").exists());
     }
@@ -4150,6 +4338,7 @@ aliases:
         let rel = write(&v, "其他", "甲", old).unwrap();
         fs::write(v.0.join("其他/无法读取.md"), [0xff]).unwrap();
         save_note_at(&v.0, &rel, "其他", "甲", "新正文", old).unwrap();
+        clean_attachments_at(&v.0, attachment_refs(old), &[]);
         assert!(v.0.join("附件/旧图.png").exists());
         assert_eq!(fs::read_to_string(v.0.join(rel)).unwrap(), "新正文");
     }
@@ -4527,7 +4716,6 @@ cover: \"../附件/2026-10/a.png\"
             r"Z:\不存在的收藏库".into(),
             "其他".into(),
             "t".into(),
-            "2026-10-20".into(),
             "c".into(),
         );
         assert!(err.unwrap_err().contains("找不到了"));

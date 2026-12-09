@@ -311,7 +311,7 @@ export function titleFromText(text: string, fileName: string): string {
         .trim(),
     )
     .find(Boolean)
-  return (first || fileName.replace(/\.[^.]+$/, '') || '未命名').slice(0, 30)
+  return cutText(first || fileName.replace(/\.[^.]+$/, '') || '未命名', 30)
 }
 
 /** YAML 里统一用 JSON 风格的双引号字符串，避免冒号、井号等特殊字符出错 */
@@ -426,18 +426,32 @@ const NoteFileSchema = z.object({
   content: z.string().catch(''),
 })
 
+/**
+ * 本软件写的笔记，标题跟着文件名走（收藏库列表和笔记页共用）。两种差异不算改名：
+ * 文件名清理过标点，以及旧版重名时加的“-日期”“-日期-2”
+ */
+export function noteTitle(title: string, stem: string): string {
+  const original = safeFileTitle(title)
+  const [, base, number = ''] = /^(.*)-\d{4}-\d{2}-\d{2}(-\d+)?$/.exec(stem) ?? []
+  return !stem || [stem, base, base && base + number].includes(original) ? title : stem
+}
+
+/** 外壳遇到重名会给文件名和标题一起加“-2”（main.rs 的 with_numbered_title）；这里推算出写入的标题和全文 */
+export function numberedNote(md: string, title: string, stem: string, path: string) {
+  const file = path.split('/').at(-1)!.replace(/\.md$/i, '')
+  const suffix = file.startsWith(stem) ? file.slice(stem.length) : ''
+  if (!/^-\d+$/.test(suffix)) return null
+  return { title: title + suffix, md: md.replace(/^title: ".*(?="$)/m, (line) => line + suffix) }
+}
+
 /** 外壳 read_note 的结果。类型、整理方式不认识（别的程序写的笔记）时按文字、要点提炼算 */
 export function parseNoteFile(raw: unknown) {
   const f = NoteFileSchema.parse(raw)
   const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(f.originalText)?.[1]
   const appNote = /^schema:\s*1\s*$/m.test(frontmatter ?? '')
-  const originalStem = safeFileTitle(f.title)
-  const autoStem = f.stem.replace(/-\d{4}-\d{2}-\d{2}(?:-\d+)?$/, '')
-  // 软件生成的文件名可能清理过标点或加过重名编号，只有其余差异视作外部改名。
-  const title = appNote && f.stem && f.stem !== originalStem && autoStem !== originalStem ? f.stem : f.title
   return {
     ...f,
-    title,
+    title: appNote ? noteTitle(f.title, f.stem) : f.title,
     kind: SOURCE_TYPES.find((t) => t === f.kind) ?? ('文字' as SourceType),
     mode: MODES.find((m) => m === f.mode) ?? ('要点提炼' as Mode),
   }
@@ -518,13 +532,13 @@ export function parseNoteBody(content: string): {
   return { summary, images, body: blocks.slice(i).join('').trimEnd(), attachments }
 }
 
+/** 截短文字，不把一个表情符号切成半个：半个表情不是合法文字，拿去当文件名会报错 */
+export const cutText = (text: string, max: number) => text.slice(0, max).replace(/[\uD800-\uDBFF]$/, '')
+
 /** 文件名：非法字符换成“-”，截短到 60 字以内（方案第 8 节） */
 export function safeFileTitle(title: string): string {
-  const t = title
-    .replace(/[\\/:*?"<>|\r\n\t]/g, '-')
-    .replace(/^[.\s]+|[.\s]+$/g, '')
-    .slice(0, 60)
-  return t || '未命名'
+  const t = title.replace(/[\\/:*?"<>|\r\n\t]/g, '-').replace(/^[.\s]+|[.\s]+$/g, '')
+  return cutText(t, 60) || '未命名'
 }
 
 export function today(): string {

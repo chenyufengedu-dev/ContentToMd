@@ -1,16 +1,21 @@
-name: Windows checks
+name: Checks
 
 on:
   push:
     branches:
       - mac
+      - win
 
 permissions:
   contents: read
 
 jobs:
   check:
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Preserve repository line endings on checkout
         run: git config --global core.autocrlf false

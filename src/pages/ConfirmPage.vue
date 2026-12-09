@@ -36,6 +36,8 @@ import {
   INLINE_IMAGE_FILE_PREFIX,
   rebaseBodyAttachments,
   safeFileTitle,
+  cutText,
+  numberedNote,
   today,
   type NoteDraft,
   type NoteImage,
@@ -59,6 +61,7 @@ import {
   removeAttachment,
   saveConfig,
   saveNote,
+  cleanReplacedAttachments,
   writeAttachment,
   writeClipboard,
   writeNote,
@@ -1167,7 +1170,7 @@ const EXT: Record<string, string> = {
 async function writeImage(title: string, root: string, picture: { file: File; crop: Rect | null }, index: number) {
   const blob = await cropForSave(picture.file, picture.crop)
   const ext = EXT[blob.type] ?? picture.file.name.split('.').pop() ?? 'png'
-  const name = `${created}-${safeFileTitle(title).slice(0, 20)}-${index + 1}.${ext}`
+  const name = `${created}-${cutText(safeFileTitle(title), 20)}-${index + 1}.${ext}`
   return writeAttachment(root, created.slice(0, 7), name, blob)
 }
 
@@ -1210,6 +1213,8 @@ async function writeImages(
   }
   return { images, written, failed }
 }
+
+const duplicateNotice = (title: string) => `已有同名笔记，已存为「${title}」。`
 
 /** 打开已有笔记再保存：改原来的文件；领域或文件名变了，外壳会把它挪到新位置（不覆盖别的笔记） */
 async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: string; fileId?: string | null }) {
@@ -1326,12 +1331,18 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
       const stored = inlineImages.get(src)?.stored ?? newInlineImages.get(src)
       return stored ? `${destination ? '../' : ''}${stored}` : src
     })
-    const md = buildMarkdown(submitted, meta, images, attachments)
+    let md = buildMarkdown(submitted, meta, images, attachments)
     // 文件名跟着标题走；标题没改过就不动文件名（笔记可能重名时加过日期，或在 Obsidian 里改过名）
-    const stem = title === savedTitle.value && !renamed.value ? e.stem : safeFileTitle(title)
+    const keepStem = title === savedTitle.value && !renamed.value
+    const stem =
+      copy && (!keepStem || e.meta.presentKeys?.includes('schema'))
+        ? safeFileTitle(submitted.title)
+        : keepStem
+          ? e.stem + (copy ? '（副本）' : '')
+          : safeFileTitle(title)
     if (recoveryWrite) await recoveryWrite
     const result = copy
-      ? await writeNote(root, destination, `${stem}（副本）`, today(), md)
+      ? await writeNote(root, destination, stem, md)
       : await saveNote(
           root,
           e.path,
@@ -1342,6 +1353,11 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
           overwrite ? overwrite.fileId : e.fileId,
         )
     const rel = typeof result === 'string' ? result : result.path
+    const numbered = numberedNote(md, submitted.title, stem, rel)
+    if (numbered) {
+      md = numbered.md
+      submitted.title = numbered.title
+    }
     for (const [src, stored] of newInlineImages) {
       const image = inlineImages.get(src)
       if (image) image.stored = stored
@@ -1382,7 +1398,7 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
     savedImages = images
     savedCrops = submittedCrops
     savedCover = meta.cover
-    if (copy && form.title.trim() === title) form.title = submitted.title
+    if (form.title.trim() === title) form.title = submitted.title
     savedTitle.value = submitted.title
     renamed.value = false
     savedAttachments.value = attachments
@@ -1396,11 +1412,13 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
         ? result.notice
         : copy
           ? `已另存并打开「${rel.split('/').at(-1)}」。`
-          : rel.split('/')[0] !== e.path.split('/')[0]
-            ? `已保存，并移至“${domain}”。`
-            : stem !== e.stem
-              ? `已保存，文件名改为“${stem}”。`
-              : '已保存。',
+          : numbered
+            ? duplicateNotice(numbered.title)
+            : rel.split('/')[0] !== e.path.split('/')[0]
+              ? `已保存，并移至“${domain}”。`
+              : stem !== e.stem
+                ? `已保存，文件名改为“${stem}”。`
+                : '已保存。',
     )
     emit('updated', rel, md)
     return true
@@ -1492,7 +1510,7 @@ async function save(videoChoice?: boolean, copy = false, overwrite?: { expected:
       const rel = await writeAttachment(
         root,
         created.slice(0, 7),
-        `${created}-${safeFileTitle(title).slice(0, 20)}-原文.txt`,
+        `${created}-${cutText(safeFileTitle(title), 20)}-原文.txt`,
         new Blob([transcript], { type: 'text/plain' }),
       )
       written.push(rel)
@@ -1504,7 +1522,7 @@ async function save(videoChoice?: boolean, copy = false, overwrite?: { expected:
       const rel = await writeAttachment(
         root,
         created.slice(0, 7),
-        `${created}-${safeFileTitle(title).slice(0, 20)}-原视频${ext}`,
+        `${created}-${cutText(safeFileTitle(title), 20)}-原视频${ext}`,
         props.videoFile,
       )
       written.push(rel)
@@ -1537,11 +1555,14 @@ async function save(videoChoice?: boolean, copy = false, overwrite?: { expected:
       },
       images,
     )
-    const rel = await writeNote(root, destination, safeFileTitle(title), created, md)
+    const stem = safeFileTitle(title)
+    const rel = await writeNote(root, destination, stem, md)
+    const numbered = numberedNote(md, title, stem, rel)
+    if (numbered) toast(duplicateNotice(numbered.title))
     emit('saved', {
       path: rel,
       failedImages: failed,
-      title,
+      title: numbered?.title ?? title,
       summary: submitted.summary,
       text,
     })
@@ -1578,7 +1599,9 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   window.clearTimeout(recoveryTimer)
-  void persistRecovery()
+  // 先写好恢复副本，清理时才知道哪些图片还在用
+  const recovered = persistRecovery()
+  if (props.edit) void recovered.then(() => cleanReplacedAttachments()).catch(() => {})
   window.removeEventListener('keydown', onKey)
   window.removeEventListener('resize', updateLink)
   clearTimeout(draftTimer)

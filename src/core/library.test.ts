@@ -148,3 +148,10 @@ describe('卡片显示', () => {
     expect(list.notes[0]).toEqual(note({ path: 'a/b.md', title: 'b' }))
   })
 })
+
+it('收藏库列表和笔记页一样，软件笔记的标题跟着文件名走', () => {
+  const note = { path: '其他/新名.md', title: '旧名', domain: '其他' }
+  const titles = (appNote: boolean) => parseNoteList({ notes: [{ ...note, appNote }] }).notes[0].title
+  expect(titles(true)).toBe('新名')
+  expect(titles(false)).toBe('旧名')
+})

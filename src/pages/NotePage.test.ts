@@ -21,6 +21,7 @@ import {
 } from '../shell/tauri'
 
 vi.mock('../shell/tauri', () => ({
+  cleanReplacedAttachments: vi.fn(),
   listEditRecoveries: vi.fn().mockResolvedValue([]),
   clearEditRecovery: vi.fn().mockResolvedValue(undefined),
   readNote: vi.fn(),

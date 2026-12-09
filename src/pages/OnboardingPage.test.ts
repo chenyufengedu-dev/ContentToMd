@@ -85,7 +85,7 @@ it('未选目录直接跳过使用默认目录，仍写欢迎笔记，不保存�
 
 it('已选择收藏库但跳过密钥，保留所选目录并返回欢迎笔记实际路径', async () => {
   vi.mocked(pickFolder).mockResolvedValueOnce('C:\\test\\朋友试用收藏库')
-  vi.mocked(writeNote).mockResolvedValueOnce('其他/欢迎使用 ContentToMd-2026-10-27.md')
+  vi.mocked(writeNote).mockResolvedValueOnce('其他/欢迎使用 ContentToMd-2.md')
   await click('开始')
   await vi.advanceTimersByTimeAsync(40)
   await click('更换')
@@ -94,14 +94,8 @@ it('已选择收藏库但跳过密钥，保留所选目录并返回欢迎笔记�
   await click('暂时跳过')
   await settle()
   expect(saveConfig).toHaveBeenCalledWith(expect.objectContaining({ vaultPath: 'C:\\test\\朋友试用收藏库' }))
-  expect(writeNote).toHaveBeenCalledWith(
-    'C:\\test\\朋友试用收藏库',
-    '其他',
-    '欢迎使用 ContentToMd',
-    expect.any(String),
-    expect.any(String),
-  )
-  expect(done).toHaveBeenCalledWith(expect.any(Object), '其他/欢迎使用 ContentToMd-2026-10-27.md')
+  expect(writeNote).toHaveBeenCalledWith('C:\\test\\朋友试用收藏库', '其他', '欢迎使用 ContentToMd', expect.any(String))
+  expect(done).toHaveBeenCalledWith(expect.any(Object), '其他/欢迎使用 ContentToMd-2.md')
 })
 
 it('连接已有笔记的收藏库时导入领域，不写欢迎笔记，也不返回欢迎入口', async () => {
@@ -156,11 +150,10 @@ it('文字和图片通过即可完成，音视频选填；实际保存所选服�
   expect(saved.services.vision.apiKey).toBe('example-not-a-real-key')
   expect(saved.services.asr.apiKey).toBe('')
   expect(writeNote).toHaveBeenCalledTimes(1)
-  const [root, domain, title, date, content] = vi.mocked(writeNote).mock.calls[0]
+  const [root, domain, title, content] = vi.mocked(writeNote).mock.calls[0]
   expect(root).toBe('C:\\test\\收藏库')
   expect(domain).toBe('其他')
   expect(title).toBe('欢迎使用 ContentToMd')
-  expect(date).toMatch(/^\d{4}-\d{2}-\d{2}$/)
   expect(content).toContain('title: "欢迎使用 ContentToMd"')
   expect(content).toContain('原文精修')
   expect(content).toContain('要点提炼')

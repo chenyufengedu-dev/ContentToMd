@@ -18,6 +18,7 @@ import {
   saveEditRecovery,
   clearEditRecovery,
   saveNote,
+  cleanReplacedAttachments,
   writeNote,
   noteDestination,
   writeAttachment,
@@ -56,6 +57,7 @@ vi.mock('../shell/tauri', () => ({
   saveEditRecovery: vi.fn().mockResolvedValue(undefined),
   clearEditRecovery: vi.fn().mockResolvedValue(undefined),
   saveNote: vi.fn(),
+  cleanReplacedAttachments: vi.fn(),
   writeNote: vi.fn(),
   noteDestination: vi.fn(async (_root: string, domain: string, staysAtRoot = false) =>
     staysAtRoot && domain === '其他' ? '' : domain,
@@ -763,7 +765,7 @@ it('提取内容多图正文可自由编辑，保存只写确认过的正文和�
   vi.mocked(writeNote).mockResolvedValue('其他/提取.md')
   view.save.click()
   await view.flush()
-  const md = vi.mocked(writeNote).mock.calls[0][4]
+  const md = vi.mocked(writeNote).mock.calls[0][3]
   expect(md).not.toContain('extract_texts')
   expect(md).not.toContain('第 1 张')
   expect(md).not.toContain('第 2 张')
@@ -1037,7 +1039,7 @@ it('其他文件夹缺失时，首次在收藏库根目录保存，图片链接�
   const view = await mount('正文', false, { files: [{ file, crop: null }], saved: [] })
   view.save.click()
   await view.flush()
-  const [, destination, , , md] = vi.mocked(writeNote).mock.calls[0]
+  const [, destination, , md] = vi.mocked(writeNote).mock.calls[0]
   expect(destination).toBe('')
   expect(md).toContain('附件/2026-10/新裁剪.png')
   expect(md).not.toContain('../附件/')
@@ -1113,7 +1115,7 @@ it('保存图片宽度供其他 Markdown 编辑器读取，重开后照原宽度
   await nextTick()
   view.save.click()
   await view.flush()
-  const written = vi.mocked(writeNote).mock.calls[0][4]
+  const written = vi.mocked(writeNote).mock.calls[0][3]
   expect(written).toContain('width="90"')
   const saved = parseNoteBody(written.replace(/^---[\s\S]*?\n---\n/, '')).images[0]
   expect(saved.width).toBe(90)
@@ -1132,7 +1134,7 @@ it.each([true, false])('表格与任务可直接编辑并保存，已有笔记=%
   await nextTick()
   view.save.click()
   await view.flush()
-  const md = edit ? vi.mocked(saveNote).mock.calls[0][4] : vi.mocked(writeNote).mock.calls[0][4]
+  const md = edit ? vi.mocked(saveNote).mock.calls[0][4] : vi.mocked(writeNote).mock.calls[0][3]
   expect(md).toContain('新增正文')
   expect(md).toContain('42')
   expect(md).toContain('- [x] 已完成')
@@ -1150,7 +1152,7 @@ it('导入结果的源码修改进入草稿并用于首次保存及成功页内�
   vi.mocked(writeNote).mockResolvedValue('为人处世/旧标题.md')
   view.save.click()
   await view.flush()
-  expect(vi.mocked(writeNote).mock.calls[0][4]).toContain(changed)
+  expect(vi.mocked(writeNote).mock.calls[0][3]).toContain(changed)
   expect(view.saved).toHaveBeenCalledWith(expect.objectContaining({ text: changed }))
 })
 it('表格工具只在单元格中出现，可增删行列且修改单元格后保存内容完整', async () => {
@@ -1389,7 +1391,7 @@ it('新笔记拖动限制在正文宽度内，取消拖动还原，保存带上�
   vi.mocked(writeNote).mockResolvedValue('为人处世/旧标题.md')
   view.save.click()
   await view.flush()
-  expect(decodeURIComponent(vi.mocked(writeNote).mock.calls[0][4])).toContain(
+  expect(decodeURIComponent(vi.mocked(writeNote).mock.calls[0][3])).toContain(
     '<img src="../附件/2026-10/新裁剪.png" alt="" width="400"',
   )
   expect(cropForSave).toHaveBeenCalledWith(pictures.files[0].file, null)
@@ -1429,7 +1431,7 @@ it('导入页调整尺寸后草稿恢复、笔记保存并重新打开均保留�
   vi.mocked(writeNote).mockResolvedValue('为人处世/旧标题.md')
   view.save.click()
   await view.flush()
-  const markdown = vi.mocked(writeNote).mock.calls[0][4]
+  const markdown = vi.mocked(writeNote).mock.calls[0][3]
   expect(markdown).toContain('cover: "../附件/2026-10/新裁剪.png"')
   const parsed = parseNoteBody(markdown.split('\n---\n')[1])
   expect(parsed.images).toEqual([{ path: '../附件/2026-10/新裁剪.png', caption: '', width: 330 }])
@@ -1528,7 +1530,7 @@ it('无声视频的提示只在编辑区显示，保留原视频后可保存空�
   vi.mocked(writeAttachment).mockResolvedValueOnce('附件/2026-10/原视频.mp4')
   vi.mocked(writeNote).mockResolvedValueOnce('为人处世/旧标题.md')
   await confirm(true)
-  const markdown = vi.mocked(writeNote).mock.calls[0][4]
+  const markdown = vi.mocked(writeNote).mock.calls[0][3]
   expect(markdown).not.toContain(notice)
   expect(markdown).not.toContain('没识别到视频里的文本内容。')
 })
@@ -1611,4 +1613,34 @@ it('撤销期内保存，先通知结束撤销期再照常保存', async () => {
   await view.flush()
   expect(view.acceptVersion).toHaveBeenCalledOnce()
   expect(saveNote).toHaveBeenCalledOnce()
+})
+
+it('重名时标题跟着文件名加序号，另存的内容与外壳写入的一致', async () => {
+  vi.mocked(saveNote).mockResolvedValue('为人处世/新名-2.md')
+  const view = await mount()
+  const title = view.root.querySelector<HTMLTextAreaElement>('textarea.title')!
+  title.value = '新名'
+  title.dispatchEvent(new Event('input'))
+  await nextTick()
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+  await vi.waitFor(() => expect(title.value).toBe('新名-2'))
+  vi.mocked(saveNote).mockClear()
+  title.value = '再改'
+  title.dispatchEvent(new Event('input'))
+  await nextTick()
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+  await vi.waitFor(() => expect(saveNote).toHaveBeenCalledOnce())
+  expect(vi.mocked(saveNote).mock.calls[0][5]).toContain('title: "新名-2"')
+})
+
+it('笔记开着时不清理旧图，关闭笔记才清理', async () => {
+  vi.mocked(saveNote).mockResolvedValue('为人处世/旧标题.md')
+  await mount()
+  editor!.commands.insertContent('改动')
+  await nextTick()
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true }))
+  await vi.waitFor(() => expect(saveNote).toHaveBeenCalledOnce())
+  expect(cleanReplacedAttachments).not.toHaveBeenCalled()
+  app.unmount()
+  await vi.waitFor(() => expect(cleanReplacedAttachments).toHaveBeenCalledOnce())
 })

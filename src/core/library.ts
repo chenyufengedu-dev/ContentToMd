@@ -1,9 +1,11 @@
 // 收藏库页（F21）：外壳读出的笔记列表 → 按领域、标签筛选，搜索，排序，计数；卡片上显示的文字
 import { z } from 'zod'
+import { noteTitle } from './note'
 
 const NoteSchema = z.object({
   path: z.string(), // 相对存放文件夹：领域/文件名.md
   title: z.string(),
+  appNote: z.boolean().optional(),
   domain: z.string(),
   created: z.string().catch(''),
   collectedAt: z.string().optional(),
@@ -22,7 +24,10 @@ export type NoteList = z.infer<typeof NoteListSchema>
 
 /** 外壳 list_notes 的结果 */
 export function parseNoteList(raw: unknown): NoteList {
-  return NoteListSchema.parse(raw)
+  const list = NoteListSchema.parse(raw)
+  for (const note of list.notes)
+    if (note.appNote) note.title = noteTitle(note.title, note.path.split('/').at(-1)!.replace(/\.md$/i, ''))
+  return list
 }
 
 export interface LibraryFilter {

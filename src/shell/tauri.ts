@@ -208,6 +208,8 @@ export const saveNote = (
     expected,
     fileId: fileId ?? null,
   })
+/** 把保存后不再用到的旧附件移入回收站；笔记还开着时不清理，撤销还能找回图片 */
+export const cleanReplacedAttachments = () => invoke<void>('clean_replaced_attachments')
 export type DeletedNote = { images: string[]; recycleIds: string[] | null }
 /** 撤销时核对这次删除的回收站项与原位置。 */
 export const deleteNote = (root: string, relPath: string, expected: string, fileId?: string | null) =>
@@ -225,8 +227,8 @@ export const restoreDomain = (root: string, domain: string, images: string[], re
   invoke<void>('restore_domain', { root, domain, images, recycleIds })
 export const listSubfolders = (vault: string) => invoke<string[]>('list_subfolders', { vault })
 export const ensureSubfolder = (vault: string, sub: string) => invoke<void>('ensure_subfolder', { vault, sub })
-export const writeNote = (vault: string, domain: string, title: string, date: string, content: string) =>
-  invoke<string>('write_note', { vault, domain, title, date, content })
+export const writeNote = (vault: string, domain: string, title: string, content: string) =>
+  invoke<string>('write_note', { vault, domain, title, content })
 /** 图片写进 收藏库/附件/年-月/；图片内容直接放在请求体里，参数放请求头（见 main.rs 的 write_attachment） */
 const ATTACHMENT_CHUNK = 4 * 1024 ** 2
 

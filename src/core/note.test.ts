@@ -12,6 +12,9 @@ import {
   preselectMode,
   previewText,
   safeFileTitle,
+  cutText,
+  noteTitle,
+  numberedNote,
   titleFromText,
 } from './note'
 import { DEFAULT_PROMPTS } from './defaultPrompts'
@@ -499,4 +502,22 @@ it('软件笔记在外部改名后使用新标题，自动重名后缀仍保留�
   expect(parseNoteFile({ ...note, stem: '原标题1' }).title).toBe('原标题1')
   expect(parseNoteFile({ ...note, stem: '原标题-2026-12-08-2' }).title).toBe('原标题')
   expect(parseNoteFile({ ...note, originalText: '外部笔记', stem: '外部文件名' }).title).toBe('原标题')
+})
+
+it('截短标题不切开表情符号，截出的名字能安全编码', () => {
+  const title = '一二三四五六七八九十一二三四五六七八九😀好用'
+  expect(cutText(title, 20)).toBe('一二三四五六七八九十一二三四五六七八九')
+  expect(cutText(title, 21)).toBe('一二三四五六七八九十一二三四五六七八九😀')
+  expect(() => encodeURIComponent(safeFileTitle('字'.repeat(59) + '😀'))).not.toThrow()
+})
+
+it('重名序号同时加进标题和全文，其他文件名不动', () => {
+  const md = ['---', 'title: "说 (好)"', 'domain: "其他"', '---', '', 'title: "正文"', ''].join('\n')
+  expect(numberedNote(md, '说 (好)', '说 (好)', '其他/说 (好)-2.md')).toEqual({
+    title: '说 (好)-2',
+    md: md.replace('(好)"', '(好)-2"'),
+  })
+  expect(numberedNote(md, '甲', '甲', '其他/甲.md')).toBeNull()
+  expect(noteTitle('甲-2', '甲-2026-12-01-2')).toBe('甲-2')
+  expect(noteTitle('为什么?', '为什么-')).toBe('为什么?')
 })

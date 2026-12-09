@@ -44,18 +44,79 @@ fn native_secrets(dir: &Path) -> Result<NativeSecrets, String> {
         .map_err(|_| format!("无法打开{CREDENTIAL_STORE}。"))
 }
 
+/// 硬件编号读取失败时报错，不能当成没有密钥，否则随后的保存会覆盖它。
+#[cfg(target_os = "macos")]
+fn machine_id() -> Result<String, String> {
+    let failed = || "无法读取这台 Mac 的硬件编号，请稍后重试。".to_string();
+    let output = std::process::Command::new("/usr/sbin/ioreg")
+        .args(["-rd1", "-c", "IOPlatformExpertDevice"])
+        .output()
+        .map_err(|_| failed())?;
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .find(|line| line.contains("\"IOPlatformUUID\""))
+        .and_then(|line| line.split('"').nth(3))
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(failed)
+}
+
+#[cfg(target_os = "macos")]
+struct FileSecrets {
+    path: PathBuf,
+    machine: String,
+    keychain: NativeSecrets,
+}
+
+#[cfg(target_os = "macos")]
+impl Secrets for FileSecrets {
+    fn read(&self) -> Result<Option<String>, String> {
+        use crate::secret_file::{read, write, Stored};
+        match read(&self.path, &self.machine)? {
+            Stored::Value(value) => Ok(Some(value)),
+            Stored::Empty => Ok(None),
+            Stored::Missing => {
+                // 旧版存在钥匙串里：先写好文件，再删掉旧的一份。
+                let old = self.keychain.read()?;
+                if let Some(value) = &old {
+                    write(&self.path, &self.machine, value)?;
+                    let _ = self.keychain.write(None);
+                }
+                Ok(old)
+            }
+        }
+    }
+    fn write(&self, value: Option<&str>) -> Result<(), String> {
+        crate::secret_file::write(&self.path, &self.machine, value.unwrap_or_default())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn stored_secrets(dir: &Path) -> Result<impl Secrets, String> {
+    Ok(FileSecrets {
+        path: dir.join("secrets.bin"),
+        machine: machine_id()?,
+        keychain: native_secrets(dir)?,
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn stored_secrets(dir: &Path) -> Result<impl Secrets, String> {
+    native_secrets(dir)
+}
+
 pub fn load(dir: &Path) -> Result<Option<String>, String> {
     let _guard = CONFIG_LOCK
         .lock()
         .map_err(|_| "配置正忙，请重启软件后重试。")?;
-    load_at(dir, &native_secrets(dir)?)
+    load_at(dir, &stored_secrets(dir)?)
 }
 
 pub fn save(dir: &Path, json: &str) -> Result<(), String> {
     let _guard = CONFIG_LOCK
         .lock()
         .map_err(|_| "配置正忙，请重启软件后重试。")?;
-    save_at(dir, json, &native_secrets(dir)?)
+    save_at(dir, json, &stored_secrets(dir)?)
 }
 
 #[cfg(any(windows, test))]

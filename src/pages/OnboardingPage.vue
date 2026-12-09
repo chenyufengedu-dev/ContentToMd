@@ -273,7 +273,6 @@ async function finish(skip = false) {
           root,
           await noteDestination(root, domain),
           WELCOME_TITLE,
-          date,
           buildWelcomeNote(domain, date, isMac ? 'macOS' : 'Windows'),
         )
       } catch (error) {

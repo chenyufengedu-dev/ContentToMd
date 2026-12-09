@@ -28,7 +28,7 @@ import { testService } from '../core/services'
 import CopyErrorButton from '../components/CopyErrorButton.vue'
 import AnnotationColorPicker from '../components/AnnotationColorPicker.vue'
 import { describeError } from '../core/errors'
-import { isMac, systemCredentialStoreName, systemTrashName, trashName } from '../shell/platform'
+import { isMac, systemTrashName, trashName } from '../shell/platform'
 import {
   saveConfig,
   pickFolder,
@@ -1759,8 +1759,8 @@ onMounted(() => {
       <ul class="privacy">
         <li>只把你放进来的内容和“本次要求”发给你自己配置的 AI 服务，其他笔记和电脑信息都不发送。</li>
         <li>软件没有自己的服务器，不收集任何使用数据。</li>
-        <li v-if="isMac">密钥只保存在本机的{{ systemCredentialStoreName }}里。</li>
-        <li v-else>密钥只保存在本机的 {{ systemCredentialStoreName }}里。</li>
+        <li v-if="isMac">密钥加密后只保存在这台 Mac 上，换电脑后要重新填写。</li>
+        <li v-else>密钥只保存在本机的 Windows 凭据管理器里。</li>
       </ul>
     </SettingCard>
 

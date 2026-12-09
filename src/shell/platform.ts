@@ -2,7 +2,6 @@ export const isMac = navigator.platform.startsWith('Mac')
 export const trashName = isMac ? '废纸篓' : '回收站'
 export const systemTrashName = isMac ? trashName : `Windows ${trashName}`
 export const systemFileManagerName = isMac ? '访达' : '资源管理器'
-export const systemCredentialStoreName = isMac ? '钥匙串' : 'Windows 凭据管理器'
 
 export function hasPrimaryModifier(event: KeyboardEvent): boolean {
   return isMac ? event.metaKey : event.ctrlKey
