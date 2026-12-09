@@ -356,7 +356,7 @@ function confirmVideoSave() {
   void save(keepVideo.value)
 }
 
-async function showVideo(play = false) {
+async function showVideo() {
   setComparing(false)
   videoPanel.value = true
   const edit = props.edit
@@ -370,15 +370,6 @@ async function showVideo(play = false) {
       if (!disposed) videoLoadError.value = true
     } finally {
       videoRead = undefined
-    }
-  }
-  if (play) {
-    await nextTick()
-    const player = videoPlayer.value
-    if (!disposed && videoPanel.value && player?.paused) {
-      void player.play().catch(() => {
-        if (!disposed && videoPlayer.value === player) videoToast('点播放按钮开始播放。', true)
-      })
     }
   }
 }
@@ -2179,7 +2170,7 @@ onBeforeUnmount(() => {
                     <button
                       class="attachment-name attachment-open"
                       :title="edit.meta.video.split('/').pop()"
-                      @click="showVideo(true)"
+                      @click="openNoteAttachment(edit.meta.video)"
                     >
                       {{ edit.meta.video.split('/').pop() }}
                     </button>

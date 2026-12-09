@@ -51,3 +51,12 @@ describe('guardClose', () => {
     expect(ask).not.toHaveBeenCalled()
   })
 })
+
+describe('noteDestination', () => {
+  it('新笔记归入“其他”时放进“其他”文件夹，已在根目录的旧笔记原地保存', async () => {
+    const { noteDestination } = await import('./tauri')
+    await expect(noteDestination('/库', '其他')).resolves.toBe('其他')
+    await expect(noteDestination('/库', '其他', true)).resolves.toBe('')
+    await expect(noteDestination('/库', '做饭')).resolves.toBe('做饭')
+  })
+})

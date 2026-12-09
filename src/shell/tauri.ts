@@ -8,7 +8,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { open } from '@tauri-apps/plugin-dialog'
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
 import type { Config } from '../core/config'
-import { inspectCollectionDomains, joinCollectionPath, notesRoot } from '../core/config'
+import { inspectCollectionDomains, notesRoot } from '../core/config'
 import type { Fetch } from '../core/services'
 import type { Job } from '../core/pipeline'
 import { DRAFT_JSON, toDraft, type DraftData } from '../core/draft'
@@ -128,10 +128,9 @@ export const renameDomain = (root: string | null, old: string, name: string, con
   invoke<string[]>('rename_domain', { root, old, new: name, json: JSON.stringify(config, null, 2) })
 export const saveConfig = (c: Config) => invoke<void>('save_config', { json: JSON.stringify(c, null, 2) })
 export const dirExists = (path: string) => invoke<boolean>('dir_exists', { path })
-/** “其他”可以对应库根目录。空目的地让外壳直接在根目录写入。 */
-export async function noteDestination(root: string, domain: string, staysAtRoot = false): Promise<string> {
-  if (domain !== '其他') return domain
-  return staysAtRoot || !(await dirExists(joinCollectionPath(root, domain))) ? '' : domain
+/** 新笔记归入“其他”时放进“其他”文件夹，缺了由外壳新建；已在库根目录的旧笔记原地保存。空目的地表示根目录。 */
+export async function noteDestination(_root: string, domain: string, staysAtRoot = false): Promise<string> {
+  return staysAtRoot && domain === '其他' ? '' : domain
 }
 export const folderHasNotes = (path: string) => invoke<boolean>('folder_has_notes', { path })
 export async function inspectCollection(config: Config): Promise<{ config: Config; hasNotes: boolean }> {

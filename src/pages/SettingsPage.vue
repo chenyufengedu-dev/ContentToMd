@@ -28,7 +28,7 @@ import { testService } from '../core/services'
 import CopyErrorButton from '../components/CopyErrorButton.vue'
 import AnnotationColorPicker from '../components/AnnotationColorPicker.vue'
 import { describeError } from '../core/errors'
-import { isMac, systemTrashName, trashName } from '../shell/platform'
+import { bundledFontOption, defaultFontLabel, isMac, systemTrashName, trashName } from '../shell/platform'
 import {
   saveConfig,
   pickFolder,
@@ -192,7 +192,9 @@ const promptOptions = computed(() => [
 ])
 const displayedFont = computed(
   () =>
-    draft.importedFonts?.find((font) => font.family === fontName.value)?.name || fontName.value || '思源黑体（默认）',
+    draft.importedFonts?.find((font) => font.family === fontName.value)?.name ||
+    fontName.value ||
+    (fontName.value === bundledFontOption?.family ? bundledFontOption.name : defaultFontLabel),
 )
 function openPromptEditor(mode: Mode) {
   invalidatePromptUndo()
@@ -401,7 +403,8 @@ const filteredFonts = computed(() =>
 const filteredImports = computed(
   () => draft.importedFonts?.filter((entry) => entry.name.toLowerCase().includes(fontQuery.value)) ?? [],
 )
-const showDefaultFont = computed(() => '思源黑体（默认）'.includes(fontQuery.value))
+const showDefaultFont = computed(() => defaultFontLabel.includes(fontQuery.value))
+const showBundledFont = computed(() => !!bundledFontOption?.name.includes(fontQuery.value))
 const fontListUnavailable = ref(false)
 async function listFonts() {
   try {
@@ -1695,7 +1698,16 @@ onMounted(() => {
               :aria-pressed="!fontName"
               @click="chooseFont('')"
             >
-              思源黑体（默认）<Check v-if="!fontName" :size="14" />
+              {{ defaultFontLabel }}<Check v-if="!fontName" :size="14" />
+            </button>
+            <button
+              v-if="bundledFontOption && showBundledFont"
+              type="button"
+              class="settings-entry"
+              :aria-pressed="fontName === bundledFontOption.family"
+              @click="chooseFont(bundledFontOption.family)"
+            >
+              {{ bundledFontOption.name }}<Check v-if="fontName === bundledFontOption.family" :size="14" />
             </button>
             <div v-for="font in filteredImports" :key="font.family" class="font-import-row">
               <button
@@ -1726,7 +1738,10 @@ onMounted(() => {
               {{ font }}<Check v-if="fontName === font || aliases.includes(fontName)" :size="14" />
             </button>
             <p v-if="fontListUnavailable" class="entry-value">无法读取本机字体，仍可导入字体文件。</p>
-            <p v-else-if="!showDefaultFont && !filteredFonts.length && !filteredImports.length" class="entry-value">
+            <p
+              v-else-if="!showDefaultFont && !showBundledFont && !filteredFonts.length && !filteredImports.length"
+              class="entry-value"
+            >
               未找到匹配的字体。
             </p>
           </div>

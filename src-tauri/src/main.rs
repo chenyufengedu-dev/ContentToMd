@@ -769,6 +769,10 @@ fn prepare_note_dir(
     domain: &str,
 ) -> Result<(), String> {
     ensure_inside(root, path)?;
+    // “其他”文件夹由软件按需新建，让归入其他的笔记不堆在收藏库最外层。
+    if domain == "其他" && !path.exists() {
+        return fs::create_dir(path).map_err(|e| io_msg(path, e));
+    }
     if !path.is_dir() {
         return Err(format!(
             "领域「{domain}」的文件夹已不存在。请在设置里重建，或选择另一个领域。"
@@ -3174,13 +3178,13 @@ fn saving_refuses_to_recreate_a_missing_domain() {
 }
 
 #[test]
-fn missing_other_directory_is_not_recreated_by_a_stale_save() {
+fn new_other_note_creates_the_other_folder() {
     let vault = tempfile::tempdir().unwrap();
     let root = vault.path();
     fs::write(root.join("笔记.md"), "旧").unwrap();
     let name = root.to_string_lossy().into_owned();
-    assert!(write_note(name, "其他".into(), "新笔记".into(), "正文".into()).is_err());
-    assert!(!root.join("其他").exists());
+    let rel = write_note(name, "其他".into(), "新笔记".into(), "正文".into()).unwrap();
+    assert_eq!(rel, "其他/新笔记.md");
     assert_eq!(fs::read_to_string(root.join("笔记.md")).unwrap(), "旧");
 }
 

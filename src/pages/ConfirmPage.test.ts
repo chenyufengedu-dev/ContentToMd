@@ -13,6 +13,7 @@ import { cropForSave } from '../core/image'
 import {
   openLink,
   readCover,
+  openNote,
   readVideoAttachment,
   revealNoteFile,
   saveEditRecovery,
@@ -52,6 +53,7 @@ vi.mock('../shell/tauri', () => ({
   ensureSubfolder: vi.fn().mockResolvedValue(undefined),
   openLink: vi.fn(),
   readCover: vi.fn(),
+  openNote: vi.fn(),
   readVideoAttachment: vi.fn(),
   revealNoteFile: vi.fn(),
   saveEditRecovery: vi.fn().mockResolvedValue(undefined),
@@ -230,10 +232,7 @@ async function mount(
   }
 }
 
-it('从笔记属性定位 Markdown，并从附件打开已保留的原视频', async () => {
-  const video = new Blob(['video'], { type: 'video/mp4' })
-  vi.mocked(readVideoAttachment).mockResolvedValue(video)
-  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined)
+it('从笔记属性定位 Markdown，并用系统默认播放器打开已保留的原视频', async () => {
   const view = await mount(
     undefined,
     true,
@@ -254,9 +253,8 @@ it('从笔记属性定位 Markdown，并从附件打开已保留的原视频', a
   expect(attachment.textContent?.trim()).toBe('网页动效.mp4')
   attachment.click()
   await view.flush()
-  expect(readVideoAttachment).toHaveBeenCalledWith('', '附件/2026-12/网页动效.mp4', expect.any(AbortSignal))
-  expect(view.root.querySelector('.video-player')).not.toBeNull()
-  expect(play).toHaveBeenCalledOnce()
+  expect(openNote).toHaveBeenCalledWith('', '附件/2026-12/网页动效.mp4', false)
+  expect(readVideoAttachment).not.toHaveBeenCalled()
 })
 
 it('在放大页内反馈截帧成功，关闭后普通视图保留相同的截图总数', async () => {

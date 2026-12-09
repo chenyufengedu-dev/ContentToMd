@@ -133,10 +133,14 @@
 
   /* 内置子集之外的生僻字交给微软雅黑。 */
   --default-interface-font: 'Noto Sans SC', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, sans-serif;
-  font-family: var(--interface-font, 'Noto Sans SC'), var(--default-interface-font);
+  font-family: var(--interface-font, var(--default-interface-font)), var(--default-interface-font);
   font-size: var(--fs-md);
   color: var(--fg);
   background: var(--bg);
+}
+/* Mac 默认用系统字体苹方；内置的思源黑体只在用户选择时使用。 */
+:root.mac {
+  --default-interface-font: 'PingFang SC', -apple-system, BlinkMacSystemFont, 'Noto Sans SC', sans-serif;
 }
 @media (prefers-color-scheme: dark) {
   :root {
