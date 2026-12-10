@@ -59,7 +59,6 @@ import {
   Clock,
   FilePlus2,
   FileText,
-  ImageIcon,
   Link2,
   ModeExtract,
   ModeKeyPoints,
@@ -138,6 +137,7 @@ function chooseMode(m: Mode) {
 const importChosen = ref(false)
 function chooseImport() {
   importChosen.value = true
+  skipImportImages.value = false
   job.value = null
 }
 function chooseImportMode(type: SourceType, suggested = preselectMode(type)) {
@@ -433,7 +433,9 @@ function clearFile() {
   job.value = null
   longOk = false
   notePath.value = undefined
-  foundImages.value = 0
+  skipImportImages.value = false
+  askImportImages.value = false
+  preparedImport = null
   importChosen.value = false
 }
 /** keepDraftFile：从草稿恢复前清空界面时，不能把草稿也删了 */
@@ -462,27 +464,54 @@ const autoPicked = computed(
 )
 /** 提取内容只对截图/照片和视频有意义 */
 const isMarkdown = computed(() => !!textFile.value && /\.(md|markdown)$/i.test(textFile.value.name))
-/** 导入笔记时正文里引用的本机图片：拖入、点选拿不到笔记在电脑上的位置，要用户「找到图片」才读得到 */
+/** 导入笔记时正文里引用的本机图片：点「开始处理」时弹窗确认是否先定位原笔记把图片一起带进来 */
 const localImages = computed(() => (isMarkdown.value ? localImagePaths(textFile.value!.text).length : 0))
 const notePath = ref<string>()
-const foundImages = ref(0)
+const askImportImages = ref(false)
+const skipImportImages = ref(false)
 const locating = ref(false)
-async function locateImages() {
+let preparedImport: {
+  file: NonNullable<typeof textFile.value>
+  path: string
+  note: Awaited<ReturnType<typeof prepareImportNote>>
+} | null = null
+
+async function locateAndStartImport() {
   const current = textFile.value
   if (!current || locating.value) return
   locating.value = true
   try {
     const path = await locateImportNote(current.name)
-    if (!path || textFile.value !== current) return
+    if (!path || textFile.value !== current) {
+      askImportImages.value = false
+      return
+    }
     const prepared = await prepareImportNote(current.name, current.text, path)
+    if (textFile.value !== current) {
+      askImportImages.value = false
+      return
+    }
+    askImportImages.value = false
+    if (!prepared.images.length) {
+      errors.value.push(importFailed(current.name, '在所选位置没有找到笔记里引用的本机图片，请确认选的是原笔记文件。'))
+      return
+    }
     notePath.value = path
-    foundImages.value = prepared.images.length
+    preparedImport = { file: current, path, note: prepared }
     job.value = null
+    await start()
   } catch (e) {
+    askImportImages.value = false
     errors.value.push(importFailed(current.name, typeof e === 'string' ? e : describeError(e).message))
   } finally {
     locating.value = false
   }
+}
+
+function skipAndStartImport() {
+  askImportImages.value = false
+  skipImportImages.value = true
+  void start()
 }
 const modeLabel = computed(() => (importChosen.value ? '导入笔记' : mode.value))
 const visibleModes = computed(() =>
@@ -572,8 +601,17 @@ async function start() {
   const same = job.value && (importChosen.value ? job.value.mode === '导入笔记' : job.value.mode === mode.value)
   if (!same && importChosen.value && textFile.value) {
     const current = textFile.value
+    if (localImages.value > 0 && !notePath.value && !skipImportImages.value) {
+      askImportImages.value = true
+      return
+    }
     try {
-      const note = await prepareImportNote(current.name, current.text, notePath.value)
+      const cached =
+        preparedImport && preparedImport.file === current && preparedImport.path === notePath.value
+          ? preparedImport.note
+          : null
+      const note = cached ?? (await prepareImportNote(current.name, current.text, notePath.value))
+      preparedImport = null
       const imported = newTextJob(current.name, note.body, '导入笔记')
       Object.assign(imported, { imported: note.facts, bodyImages: note.images, author: note.author })
       if (!source.value.trim() && note.source) source.value = note.source
@@ -1004,23 +1042,6 @@ onBeforeUnmount(() => {
             </button>
             <span v-if="autoPicked" class="hint">已按文件类型选择</span>
           </div>
-          <p
-            v-if="importChosen && localImages"
-            class="notice import-images"
-            :class="{ found: foundImages >= localImages }"
-          >
-            <ImageIcon :size="15" aria-hidden="true" />
-            <span>{{
-              foundImages >= localImages
-                ? `已找到 ${localImages} 张本机图片`
-                : notePath
-                  ? `找到 ${foundImages} / ${localImages} 张本机图片`
-                  : `笔记里有 ${localImages} 张本机图片`
-            }}</span>
-            <button v-if="foundImages < localImages" v-press class="link" :disabled="locating" @click="locateImages">
-              {{ notePath ? '重新选择' : '找到图片' }}
-            </button>
-          </p>
         </div>
 
         <label class="field">
@@ -1061,6 +1082,19 @@ onBeforeUnmount(() => {
       </div>
     </main>
   </div>
+  <NoticeDialog
+    v-if="askImportImages"
+    title="导入笔记里的本机图片？"
+    neutral-text="取消"
+    cancel-text="跳过图片"
+    ok-text="找到原笔记"
+    :busy="locating"
+    @neutral="askImportImages = false"
+    @cancel="skipAndStartImport"
+    @ok="locateAndStartImport"
+  >
+    <p>笔记里有 {{ localImages }} 张本机图片。选一下原笔记就能把图片一起带进来，也可以先跳过，进编辑页后再补。</p>
+  </NoticeDialog>
   <NoticeDialog
     v-if="askLong"
     title="继续整理长文？"
@@ -1366,19 +1400,6 @@ button.thumb-region {
 }
 .notice .link {
   font-size: inherit;
-}
-.notice.import-images {
-  align-items: center;
-  margin-top: var(--sp-2);
-}
-.notice.import-images > svg:first-child {
-  margin-top: 0;
-}
-.notice.import-images.found > svg:first-child {
-  color: var(--ok);
-}
-.notice.import-images span {
-  flex: none;
 }
 
 /* ---- 表单：灰色小标题，输入框浅灰底无边框，获得焦点时一圈淡靛蓝 ---- */

@@ -140,6 +140,15 @@ async function crop() {
   const src = await actions.value.crop(blob.value)
   if (src && !disposed) props.updateAttributes(editedImageAttrs(props.node.attrs, { src, wiki: false, zoom: null }))
 }
+const isOriginImage = computed(() => {
+  const src = String(props.node.attrs.src ?? '')
+  return !src.startsWith('附件/') && !src.startsWith('../附件/')
+})
+async function replaceImage() {
+  if (!actions.value.replace) return
+  const src = await actions.value.replace(String(props.node.attrs.src ?? ''))
+  if (src && !disposed) props.updateAttributes(editedImageAttrs(props.node.attrs, { src, wiki: false, zoom: null }))
+}
 function restore() {
   menu.value = false
   props.updateAttributes(restoredImageAttrs(props.node.attrs))
@@ -181,9 +190,21 @@ function restore() {
       </span>
       <span v-else class="body-pic-missing">{{ node.attrs.alt || '图片未加载' }}</span>
     </span>
-    <button v-if="failed && editable" v-press type="button" class="link danger body-pic-remove" @click="deleteNode()">
-      删除图片
-    </button>
+    <span v-if="failed && editable" class="body-pic-actions">
+      <button
+        v-if="actions.locateOrigin && isOriginImage"
+        v-press
+        type="button"
+        class="link body-pic-action"
+        @click="actions.locateOrigin()"
+      >
+        找到原笔记
+      </button>
+      <button v-if="actions.replace" v-press type="button" class="link body-pic-action" @click="replaceImage()">
+        换一张图
+      </button>
+      <button v-press type="button" class="link danger body-pic-remove" @click="deleteNode()">删除图片</button>
+    </span>
     <template v-if="editable && actions.open">
       <!-- 读不到的图片不带任何按钮，和顶部的灰格子一致；用“删除失效图片”或选中后按删除键删掉 -->
       <button
@@ -267,11 +288,20 @@ function restore() {
   width: 100%;
   height: auto;
 }
-.body-pic-remove {
-  display: block;
+.body-pic-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3);
   margin-top: var(--sp-2);
   font-size: var(--fs-sm);
   line-height: 1.6;
+}
+.body-pic-action,
+.body-pic-remove {
+  padding: 0;
+  font-size: inherit;
+  line-height: inherit;
 }
 .body-pic-failed {
   display: flex;

@@ -235,10 +235,7 @@ fn import_image_bytes(note: &str, rel: &str) -> Result<Vec<u8>, String> {
     } else {
         note_path.parent().unwrap_or(Path::new("")).join(target)
     };
-    if !has_extension(
-        &path,
-        &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif"],
-    ) {
+    if !is_image_path(&path) {
         return Err("不是图片文件。".into());
     }
     let meta = fs::metadata(&path).map_err(|e| io_msg(&path, e))?;
@@ -255,12 +252,6 @@ fn import_image_bytes(note: &str, rel: &str) -> Result<Vec<u8>, String> {
 #[tauri::command]
 fn read_import_file(note: String, rel: String) -> Result<tauri::ipc::Response, String> {
     import_image_bytes(&note, &rel).map(tauri::ipc::Response::new)
-}
-
-fn has_extension(path: &Path, allowed: &[&str]) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| allowed.iter().any(|a| a.eq_ignore_ascii_case(e)))
 }
 
 /// 把挪进领域文件夹的“附件”移回收藏库最外层；原处已有同名文件夹时不动

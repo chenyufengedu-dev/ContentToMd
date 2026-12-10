@@ -159,6 +159,13 @@ export async function locateImportNote(name: string): Promise<string | null> {
   return typeof r === 'string' ? r : null
 }
 
+/** 按原笔记路径读取它引用的单张本机图片，并按扩展名补齐 MIME 类型 */
+export async function readImportImage(notePath: string, rel: string): Promise<File> {
+  const bytes = await invoke<ArrayBuffer>('read_import_file', { note: notePath, rel })
+  const name = rel.split(/[\\/]/).pop() ?? 'image'
+  return new File([bytes], name, { type: imageMimeType(rel) })
+}
+
 /**
  * 准备要导入的笔记：拆出属性和正文；知道笔记位置（notePath）时把正文里的本机图片一起读出来，
  * 不知道时本机图片保持原链接（见 core/importNote.ts）
@@ -168,9 +175,7 @@ export async function prepareImportNote(name: string, text: string, notePath?: s
   const { title, body } = takeLeadingTitle(note.content)
   const { body: rebased, images } = await collectBodyImages(body, async (rel) => {
     if (!notePath) throw new Error('不知道笔记位置')
-    return new Blob([await invoke<ArrayBuffer>('read_import_file', { note: notePath, rel })], {
-      type: imageMimeType(rel),
-    })
+    return readImportImage(notePath, rel)
   })
   return {
     body: rebased,
@@ -220,9 +225,11 @@ export const listObsidianVaults = () => invoke<{ name: string; path: string }[]>
 // 收藏库页（F21）
 export const listNotes = async (root: string) => parseNoteList(await invoke<unknown>('list_notes', { root }))
 export const readCover = async (root: string, relPath: string) =>
-  new Blob([await invoke<ArrayBuffer>('read_cover', { root, relPath })])
+  new Blob([await invoke<ArrayBuffer>('read_cover', { root, relPath })], { type: imageMimeType(relPath) })
 export const readNotePicture = async (root: string, notePath: string, relPath: string, wiki = false) =>
-  new Blob([await invoke<ArrayBuffer>('read_cover', { root, notePath, relPath, wiki })])
+  new Blob([await invoke<ArrayBuffer>('read_cover', { root, notePath, relPath, wiki })], {
+    type: imageMimeType(relPath),
+  })
 // 笔记查看和编辑（F22）：保存时领域或文件名变了，外壳会把文件挪过去；删除放进回收站，返回一起删掉的图片数
 export const readNote = async (root: string, relPath: string) =>
   parseNoteFile(await invoke<unknown>('read_note', { root, relPath }))

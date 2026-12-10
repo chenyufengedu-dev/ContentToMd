@@ -562,7 +562,7 @@ it('视频选提取内容时，只配了语音转写服务就能开始处理，�
   expect(button.disabled).toBe(false)
 })
 
-it('导入笔记检测到本机图片时，在整理方式下方显示提示与找到图片按钮，且不含圆点分隔', async () => {
+it('导入笔记含本机图片时不显示按钮下小字，点开始处理弹窗提问，选找到原笔记后自动开始', async () => {
   const { root, pick } = await mount()
   pick('含图笔记.md', Promise.resolve(bytes('# 标题\n\n![图一](assets/a.png)\n\n![图二](assets/b.svg)')))
   await flush()
@@ -571,12 +571,26 @@ it('导入笔记检测到本机图片时，在整理方式下方显示提示与�
   )!
   importBtn.click()
   await flush()
-  const notice = root.querySelector<HTMLElement>('.modes + .import-images')
-  if (!notice) throw new Error('整理方式下方缺少本机图片提示')
-  expect(notice.textContent).toContain('笔记里有 2 张本机图片')
-  expect(notice.textContent).toContain('找到图片')
-  expect(notice.textContent).not.toContain('·')
+  expect(root.querySelector('.import-images')).toBeNull()
 
+  root.querySelector<HTMLButtonElement>('.start')!.click()
+  await flush()
+  expect(runJob).not.toHaveBeenCalled()
+  const dialog = root.querySelector<HTMLElement>('[role="alertdialog"]')
+  if (!dialog) throw new Error('缺少本机图片确认弹窗')
+  expect(dialog.textContent).toContain('2 张本机图片')
+
+  // 点「取消」只关弹窗，不开始处理
+  const clickBtn = (label: string) =>
+    [...dialog.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.trim() === label)!.click()
+  clickBtn('取消')
+  await flush()
+  expect(root.querySelector('[role="alertdialog"]')).toBeNull()
+  expect(runJob).not.toHaveBeenCalled()
+
+  // 再点「开始处理」→「找到原笔记」→ 自动带上图片开始处理，且不重复读盘
+  root.querySelector<HTMLButtonElement>('.start')!.click()
+  await flush()
   vi.mocked(locateImportNote).mockResolvedValueOnce('D:/notes/含图笔记.md')
   vi.mocked(prepareImportNote).mockResolvedValueOnce({
     body: '正文',
@@ -588,7 +602,33 @@ it('导入笔记检测到本机图片时，在整理方式下方显示提示与�
     author: '',
     facts: { title: '标题', tags: [], keywords: [] },
   })
-  notice.querySelector<HTMLButtonElement>('button.link')!.click()
-  await vi.waitFor(() => expect(notice.textContent).toContain('已找到 2 张本机图片'))
-  expect(notice.querySelector('button.link')).toBeNull()
+  vi.mocked(runJob).mockImplementationOnce(async (job) => {
+    expect(job.mode).toBe('导入笔记')
+    expect(job.bodyImages).toHaveLength(2)
+    throw new Error('测试结束')
+  })
+  ;[...root.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')]
+    .find((b) => b.textContent?.trim() === '找到原笔记')!
+    .click()
+  await vi.waitFor(() => expect(runJob).toHaveBeenCalledTimes(1))
+  expect(prepareImportNote).toHaveBeenCalledTimes(1)
+})
+
+it('导入笔记点开始处理弹出询问时，点跳过图片直接开始处理', async () => {
+  const { root, pick } = await mount()
+  pick('含图笔记.md', Promise.resolve(bytes('# 标题\n\n![图一](assets/a.png)')))
+  await flush()
+  ;[...root.querySelectorAll<HTMLButtonElement>('.mode')].find((b) => b.textContent?.trim() === '导入笔记')!.click()
+  await flush()
+  root.querySelector<HTMLButtonElement>('.start')!.click()
+  await flush()
+  vi.mocked(runJob).mockImplementationOnce(async (job) => {
+    expect(job.mode).toBe('导入笔记')
+    throw new Error('测试结束')
+  })
+  ;[...root.querySelectorAll<HTMLButtonElement>('[role="alertdialog"] button')]
+    .find((b) => b.textContent?.trim() === '跳过图片')!
+    .click()
+  await vi.waitFor(() => expect(runJob).toHaveBeenCalledTimes(1))
+  expect(locateImportNote).not.toHaveBeenCalled()
 })

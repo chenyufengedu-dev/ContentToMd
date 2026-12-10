@@ -28,6 +28,7 @@ const IMPORT_IMAGE_MIME: Record<string, string> = {
   bmp: 'image/bmp',
   svg: 'image/svg+xml',
   avif: 'image/avif',
+  ico: 'image/x-icon',
 }
 
 /** 导入图片时按扩展名补 MIME 类型（SVG 缺少 image/svg+xml 会在 <img> 里显示空白） */
