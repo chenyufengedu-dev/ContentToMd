@@ -813,17 +813,20 @@ let domainUndoToast: number | undefined
 /** 开关点了就生效、马上写进配置，不排在「保存设置」后面；也不连带保存别的未保存改动 */
 async function togglePasteMarkdown() {
   const value = !draft.pasteMarkdown
-  draft.pasteMarkdown = value
-  const base = JSON.parse(saved.value) as Config
+  const before = saved.value
+  const base = JSON.parse(before) as Config
   base.pasteMarkdown = value
+  // 开关和「已保存的配置」同时改，保存条不会因为两者短暂不一致而闪一下
+  draft.pasteMarkdown = value
+  saved.value = JSON.stringify(base)
   try {
     await saveConfig(base)
   } catch (e) {
     draft.pasteMarkdown = !value
+    saved.value = before
     toast(`设置没保存成功：${String(e)}。`, { kind: 'error' })
     return
   }
-  saved.value = JSON.stringify(base)
   emit('saved', base)
 }
 async function persistDomains(): Promise<boolean> {
