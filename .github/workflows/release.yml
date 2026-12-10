@@ -24,7 +24,9 @@ jobs:
           - os: windows-2025
             bundle: src-tauri/target/release/bundle/nsis/
           - os: macos-15
-            bundle: src-tauri/target/release/bundle/
+            bundle: |
+              src-tauri/target/release/bundle/dmg/*.dmg
+              src-tauri/target/release/bundle/macos/*.tar.gz*
     runs-on: ${{ matrix.os }}
     steps:
       - name: Preserve repository line endings on checkout
