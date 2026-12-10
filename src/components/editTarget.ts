@@ -1,4 +1,5 @@
 import type { Editor } from '@tiptap/core'
+import { pasteMarkdownText } from '../editor/markdownPaste'
 
 /** 保存打开菜单时的编辑位置；Tiptap 公开的 DOM.editor 指向其编辑器实例。 */
 export function captureEditTarget(element: HTMLElement) {
@@ -31,6 +32,7 @@ export function captureEditTarget(element: HTMLElement) {
       // 使用浏览器编辑命令，保留输入事件和 Ctrl+Z 撤销记录。
       if (!document.execCommand(value ? 'insertText' : 'delete', false, value)) throw new Error('无法编辑输入框')
     } else if (rich) {
+      if (value && pasteMarkdownText(rich, value, html)) return
       if (html) rich.view.pasteHTML(html)
       else if (value) rich.view.pasteText(value)
       else rich.commands.deleteSelection()

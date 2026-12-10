@@ -1,0 +1,128 @@
+// 粘贴纯文本 Markdown 时自动排版（标题、代码块、流程图、列表、表格、加粗、高亮等）。
+// 网页富文本、编辑器内部复制、代码块内粘贴、Ctrl+Shift+V 粘贴纯文本、以及不含 Markdown 语法的普通文字都保持原样
+import { Extension, type Editor } from '@tiptap/core'
+import { Slice } from '@tiptap/pm/model'
+import { Plugin, PluginKey } from '@tiptap/pm/state'
+
+const MARKDOWN_PATTERNS = [
+  /^[ \t]{0,3}#{1,6}[ \t]+\S/m, // 标题
+  /^[ \t]{0,3}(?:`{3,}|~{3,})/m, // 围栏代码块 / Mermaid
+  /^[ \t]{0,3}>[ \t]?\S/m, // 引用 / 提示框
+  /^[ \t]{0,3}[-*+][ \t]+(?:\[[ xX]\][ \t]+)?\S/m, // 无序列表 / 任务列表
+  /^[ \t]{0,3}\d+\.[ \t]+\S/m, // 有序列表
+  /^[ \t]{0,3}(?:[-*_][ \t]*){3,}$/m, // 分隔线
+  /^\|.+\|\r?\n\|[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?/m, // 表格
+  /\*\*(?![\s*]).+?(?<![\s\\])\*\*/, // 加粗
+  /~~(?!\s).+?(?<!\s)~~/, // 删除线
+  /==(?!\s).+?(?<!\s)==/, // 高亮
+  /(?:^|[^`])`[^`\n]+`(?!`)/, // 行内代码
+  /!?\[[^\]\n]*\]\([^)\n]+\)/, // 链接 / 图片
+  /!\[\[[^\]\n]+\]\]/, // Obsidian 图片
+]
+
+/** 富文本 HTML 常见语义标签或 ProseMirror 内部标记：出现时优先走富文本粘贴，不改按纯文本 Markdown 解析 */
+const RICH_HTML =
+  /data-pm-slice|<(?:h[1-6]|strong|b|em|i|mark|del|s|ul|ol|li|blockquote|pre|code|table|tr|td|th|a|img|hr)\b/i
+
+/** 判断一段纯文本是否包含常见 Markdown 语法；不含时交回编辑器按普通纯文本粘贴 */
+export function looksLikeMarkdown(text: string): boolean {
+  return MARKDOWN_PATTERNS.some((pattern) => pattern.test(text))
+}
+
+/** 把纯文本 Markdown 借助当前编辑器已注册的解析规则转成可粘贴的 Slice */
+export function parseMarkdownSlice(editor: Editor, text: string): Slice | null {
+  if (!editor.markdown || !looksLikeMarkdown(text)) return null
+  try {
+    const json = editor.markdown.parse(text.replace(/\r\n?/g, '\n'))
+    if (!json.content?.length) return null
+    const doc = editor.schema.nodeFromJSON(json)
+    if (!doc.childCount) return null
+    const inlineParagraph = doc.childCount === 1 && doc.firstChild?.type.name === 'paragraph'
+    const open = inlineParagraph ? 1 : 0
+    return new Slice(doc.content, open, open)
+  } catch {
+    return null
+  }
+}
+
+function dispatchPasteSlice(editor: Editor, slice: Slice) {
+  const { view } = editor
+  const tr = view.state.tr.replaceSelection(slice)
+  view.dispatch(tr.scrollIntoView().setMeta('paste', true).setMeta('uiEvent', 'paste'))
+}
+
+/** 右键菜单粘贴复用同一套 Markdown 解析（富文本 HTML、代码块内或非 Markdown 返回 false，走原粘贴逻辑） */
+export function pasteMarkdownText(editor: Editor, text: string, html?: string): boolean {
+  if (editor.view.state.selection.$from.parent.type.spec.code) return false
+  if (html && RICH_HTML.test(html)) return false
+  const slice = parseMarkdownSlice(editor, text)
+  if (!slice) return false
+  dispatchPasteSlice(editor, slice)
+  return true
+}
+
+function vscodeMode(data: DataTransfer): string | undefined {
+  const raw = data.getData('vscode-editor-data')
+  if (!raw) return undefined
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (parsed && typeof parsed === 'object' && 'mode' in parsed && typeof parsed.mode === 'string') return parsed.mode
+  } catch {
+    return undefined
+  }
+  return undefined
+}
+
+export const MarkdownPaste = Extension.create({
+  name: 'markdownPaste',
+  // 排在 CodeBlock 内置的 VS Code 粘贴处理之前，让复制 .md 文件时先按 Markdown 排版（图片和其他语言代码仍放行）
+  priority: 200,
+  addProseMirrorPlugins() {
+    const editor = this.editor
+    let shiftHeld = false
+    return [
+      new Plugin({
+        key: new PluginKey('markdownPaste'),
+        props: {
+          handleDOMEvents: {
+            keydown(_view, event) {
+              shiftHeld = event.shiftKey
+              return false
+            },
+            keyup(_view, event) {
+              shiftHeld = event.shiftKey
+              return false
+            },
+            blur() {
+              shiftHeld = false
+              return false
+            },
+          },
+          // 粘贴纯文本 Markdown，或从 VS Code / 编辑器复制 .md（附带纯样式 div/span HTML 与 mode=markdown）时自动排版；
+          // 按 Shift 粘贴纯文本、代码块内粘贴、图片粘贴、网页富文本粘贴、以及复制非 markdown 代码文件都走原逻辑
+          handlePaste(view, event, slice) {
+            const data = event.clipboardData
+            if (!data || view.state.selection.$from.parent.type.spec.code) return false
+            if (data.files?.length) return false
+            const mode = vscodeMode(data)
+            if (shiftHeld) {
+              // 按 Shift 粘贴纯文本时，也挡住 CodeBlock 内置的 VS Code 粘贴处理器把它包成代码块
+              if (!mode) return false
+              dispatchPasteSlice(editor, slice)
+              return true
+            }
+            const text = data.getData('text/plain')
+            if (!text) return false
+            const html = data.getData('text/html')
+            if (mode && mode !== 'markdown') return false
+            if (html && mode !== 'markdown' && RICH_HTML.test(html)) return false
+            const parsed = parseMarkdownSlice(editor, text)
+            if (!parsed) return false
+            dispatchPasteSlice(editor, parsed)
+            return true
+          },
+        },
+      }),
+    ]
+  },
+})

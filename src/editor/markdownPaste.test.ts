@@ -1,0 +1,160 @@
+// @vitest-environment jsdom
+import { afterEach, expect, it, vi } from 'vitest'
+import { Editor } from '@tiptap/core'
+import { editorExtensions } from './extensions'
+import { looksLikeMarkdown, pasteMarkdownText } from './markdownPaste'
+
+vi.mock('mermaid', () => ({
+  default: { initialize: vi.fn(), render: vi.fn().mockResolvedValue({ svg: '<svg />' }) },
+}))
+
+afterEach(() => {
+  document.body.replaceChildren()
+})
+
+function createEditor(content = '') {
+  const host = document.createElement('div')
+  document.body.append(host)
+  return new Editor({
+    element: host,
+    extensions: editorExtensions(),
+    content,
+    contentType: 'markdown',
+    editorProps: { handleScrollToSelection: () => true },
+  })
+}
+
+function dispatchPaste(editor: Editor, text: string, html = '', shiftKey = false, extra: Record<string, string> = {}) {
+  if (shiftKey) {
+    editor.view.dom.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', shiftKey: true, bubbles: true }))
+  }
+  const event = new Event('paste', { bubbles: true, cancelable: true })
+  Object.defineProperty(event, 'clipboardData', {
+    value: {
+      files: [],
+      types: ['text/plain', ...(html ? ['text/html'] : []), ...Object.keys(extra)],
+      getData: (type: string) =>
+        type in extra ? extra[type] : type === 'text/html' ? html : type === 'text/plain' ? text : '',
+    },
+  })
+  editor.view.dom.dispatchEvent(event)
+  if (shiftKey) {
+    editor.view.dom.dispatchEvent(new KeyboardEvent('keyup', { key: 'Shift', shiftKey: false, bubbles: true }))
+  }
+}
+
+it('能分辨常见 Markdown 语法和普通纯文本', () => {
+  expect(looksLikeMarkdown('# 标题\n\n正文')).toBe(true)
+  expect(looksLikeMarkdown('```ts\nconst a = 1\n```')).toBe(true)
+  expect(looksLikeMarkdown('包含**加粗**和==高亮==')).toBe(true)
+  expect(looksLikeMarkdown('- 第一项\n- 第二项')).toBe(true)
+  expect(looksLikeMarkdown('> [!IMPORTANT]\n> 提示内容')).toBe(true)
+  expect(looksLikeMarkdown('| 名称 | 数值 |\n| --- | --- |\n| A | 1 |')).toBe(true)
+  expect(looksLikeMarkdown('![[相册/a.png|240]]')).toBe(true)
+
+  expect(looksLikeMarkdown('普通的一句话')).toBe(false)
+  expect(looksLikeMarkdown('第一行文字\n第二行文字')).toBe(false)
+  expect(looksLikeMarkdown('#话题没有空格')).toBe(false)
+  expect(looksLikeMarkdown('价格 100 - 200 元，增长 1.5 倍')).toBe(false)
+})
+
+it('Ctrl+V 粘贴 Markdown 源码会自动排版为标题、代码块和流程图，并可一次撤销', () => {
+  const editor = createEditor('')
+  const sample = [
+    '# 代码块与流程图测试样本',
+    '',
+    '### 1. TypeScript 代码块',
+    '',
+    '```ts',
+    'export const radius = { R3: 3.2 }',
+    '```',
+    '',
+    '### 2. Mermaid 流程图',
+    '',
+    '```mermaid',
+    'flowchart LR',
+    '  A --> B',
+    '```',
+  ].join('\n')
+
+  dispatchPaste(editor, sample)
+
+  expect(editor.view.dom.querySelector('h1')?.textContent).toBe('代码块与流程图测试样本')
+  expect(editor.view.dom.querySelector('h3')?.textContent).toBe('1. TypeScript 代码块')
+  expect(editor.view.dom.querySelector('.code-block[data-lang="ts"] code')?.textContent).toBe(
+    'export const radius = { R3: 3.2 }',
+  )
+  expect(editor.view.dom.querySelector('.mermaid-block')).not.toBeNull()
+
+  expect(editor.commands.undo()).toBe(true)
+  expect(editor.getText()).toBe('')
+  editor.destroy()
+})
+
+it('粘贴单段行内 Markdown 会嵌进当前段落，不把句子拆断', () => {
+  const editor = createEditor('前面后面')
+  editor.commands.setTextSelection(3)
+  dispatchPaste(editor, '**「加粗」**和==重点==')
+  expect(editor.getHTML()).toBe('<p>前面<strong>「加粗」</strong>和<mark>重点</mark>后面</p>')
+  editor.destroy()
+})
+
+it('普通纯文本保留换行，不误按 Markdown 合并成一行', () => {
+  const editor = createEditor('')
+  dispatchPaste(editor, '第一行普通文字\n第二行普通文字')
+  expect(editor.getHTML()).toBe('<p>第一行普通文字</p><p>第二行普通文字</p>')
+  editor.destroy()
+})
+
+it('在代码块里粘贴 Markdown 保持原样，按 Shift 粘贴纯文本也不转排版', () => {
+  const editor = createEditor('```md\n\n```')
+  editor.commands.setTextSelection(1)
+  dispatchPaste(editor, '# 保持原样\n\n**不加粗**')
+  expect(editor.view.dom.querySelector('h1')).toBeNull()
+  expect(editor.view.dom.querySelector('code')?.textContent).toContain('# 保持原样')
+  editor.destroy()
+
+  const plainEditor = createEditor('')
+  dispatchPaste(plainEditor, '# 原样粘贴', '', true)
+  expect(plainEditor.view.dom.querySelector('h1')).toBeNull()
+  expect(plainEditor.getText()).toBe('# 原样粘贴')
+  plainEditor.destroy()
+})
+
+it('剪贴板同时带富文本 HTML 时仍走富文本粘贴；右键纯文本粘贴也能排版 Markdown', () => {
+  const editor = createEditor('')
+  dispatchPaste(editor, '# 忽略纯文本', '<p><em>保留富文本</em></p>')
+  expect(editor.view.dom.querySelector('h1')).toBeNull()
+  expect(editor.getHTML()).toBe('<p><em>保留富文本</em></p>')
+
+  editor.commands.setContent('')
+  expect(pasteMarkdownText(editor, '### 右键粘贴标题\n\n- 条目一')).toBe(true)
+  expect(editor.view.dom.querySelector('h3')?.textContent).toBe('右键粘贴标题')
+  expect(editor.view.dom.querySelector('li')?.textContent).toBe('条目一')
+  editor.destroy()
+})
+
+it('从代码编辑器复制 Markdown 时自动排版，按 Shift 仍贴纯文本；复制代码文件仍成代码块', () => {
+  const editor = createEditor('')
+  const plainDivHtml =
+    '<div><span># 从编辑器复制</span></div><div><span>```ts</span></div><div><span>const x = 1</span></div><div><span>```</span></div>'
+  dispatchPaste(editor, '# 从编辑器复制\n\n```ts\nconst x = 1\n```', plainDivHtml, false, {
+    'vscode-editor-data': JSON.stringify({ mode: 'markdown' }),
+  })
+  expect(editor.view.dom.querySelector('h1')?.textContent).toBe('从编辑器复制')
+  expect(editor.view.dom.querySelector('.code-block[data-lang="ts"] code')?.textContent).toBe('const x = 1')
+
+  editor.commands.setContent('')
+  dispatchPaste(editor, '# Shift 保持纯文本', '<div><span># Shift 保持纯文本</span></div>', true, {
+    'vscode-editor-data': JSON.stringify({ mode: 'markdown' }),
+  })
+  expect(editor.view.dom.querySelector('h1')).toBeNull()
+  expect(editor.getText()).toBe('# Shift 保持纯文本')
+
+  editor.commands.setContent('')
+  dispatchPaste(editor, 'const y = 2', '<div><span>const y = 2</span></div>', false, {
+    'vscode-editor-data': JSON.stringify({ mode: 'typescript' }),
+  })
+  expect(editor.view.dom.querySelector('.code-block[data-lang="typescript"] code')?.textContent).toBe('const y = 2')
+  editor.destroy()
+})
