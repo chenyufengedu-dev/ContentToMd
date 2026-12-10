@@ -716,3 +716,16 @@ it('删除导入字体可撤销', async () => {
     }),
   )
 })
+
+it('点粘贴自动排版开关马上写进配置，不用再点保存设置', async () => {
+  vi.mocked(saveConfig).mockClear()
+  const { root } = await mount()
+  root.querySelector<HTMLElement>('[data-card=appearance]')!.click()
+  await nextTick()
+  const toggle = root.querySelector<HTMLButtonElement>('[role=switch]')!
+  expect(toggle.getAttribute('aria-checked')).toBe('true')
+  toggle.click()
+  await new Promise((r) => setTimeout(r))
+  expect(vi.mocked(saveConfig).mock.calls.at(-1)?.[0].pasteMarkdown).toBe(false)
+  expect(toggle.getAttribute('aria-checked')).toBe('false')
+})
