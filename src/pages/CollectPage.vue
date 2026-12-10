@@ -476,22 +476,18 @@ const visibleModes = computed(() =>
   MODES.filter((m) => m !== '提取内容' || kind.value === '图片' || kind.value === '视频'),
 )
 
-/** 文件那一行的灰字：时长 大小，或者 字数 编码（用空格隔开，不用圆点） */
+/** 文件那一行的灰字：时长、大小，或者字数、编码（各占一格，用间距隔开，不用圆点） */
 const itemInfo = computed(() =>
   textFile.value
     ? [
         `${textFile.value.text.length.toLocaleString()} 字`,
         textFile.value.pages && `${textFile.value.pages} 页`,
         textFile.value.encoding && `${textFile.value.encoding} 编码`,
-      ]
-        .filter(Boolean)
-        .join('  ')
+      ].filter((x): x is string => !!x)
     : [
         duration.value ? fmtDuration(duration.value) : '',
         file.value ? `${(file.value.size / 1048576).toFixed(0)} MB` : '',
-      ]
-        .filter(Boolean)
-        .join('  '),
+      ].filter(Boolean),
 )
 
 // 开始前检查需要的服务（方案第 8 节“没有配置所需服务”）
@@ -513,16 +509,16 @@ const now = ref(Date.now())
 let ticker: number | undefined
 
 const summary = computed(() => {
-  if (images.value.length) return { name: `${images.value.length} 张图片`, info: modeLabel.value }
+  if (images.value.length) return { name: `${images.value.length} 张图片`, info: [modeLabel.value] }
   if (textFile.value)
-    return { name: textFile.value.name, info: `${textFile.value.text.length.toLocaleString()} 字  ${modeLabel.value}` }
+    return { name: textFile.value.name, info: [`${textFile.value.text.length.toLocaleString()} 字`, modeLabel.value] }
   if (file.value)
     return {
       name: file.value.name,
-      info: `${(file.value.size / 1048576).toFixed(1)} MB  ${fileType.value}  ${modeLabel.value}`,
+      info: [`${(file.value.size / 1048576).toFixed(1)} MB`, fileType.value ?? '', modeLabel.value].filter(Boolean),
     }
   // 从草稿接着处理的音视频：已经转写完，原文件不在了
-  if (job.value) return { name: job.value.fileName, info: `${job.value.type}  ${job.value.mode}` }
+  if (job.value) return { name: job.value.fileName, info: [job.value.type, job.value.mode] }
   return null
 })
 
@@ -908,7 +904,9 @@ onBeforeUnmount(() => {
             </span>
             <span class="item-text">
               <span class="item-name">{{ textFile?.name ?? file!.name }}</span>
-              <span class="item-info">{{ itemInfo }}</span>
+              <span class="item-info"
+                ><span v-for="part in itemInfo" :key="part">{{ part }}</span></span
+              >
             </span>
             <button
               v-press="'icon'"
@@ -1216,6 +1214,8 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 .item-info {
+  display: inline-flex;
+  gap: var(--sp-2);
   font-size: var(--fs-sm);
   color: var(--faint);
 }

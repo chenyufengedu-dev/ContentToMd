@@ -12,12 +12,12 @@ afterEach(() => {
   document.body.replaceChildren()
 })
 
-function createEditor(content = '') {
+function createEditor(content = '', pasteMarkdown?: () => boolean) {
   const host = document.createElement('div')
   document.body.append(host)
   return new Editor({
     element: host,
-    extensions: editorExtensions(),
+    extensions: editorExtensions(undefined, undefined, pasteMarkdown),
     content,
     contentType: 'markdown',
     editorProps: { handleScrollToSelection: () => true },
@@ -156,5 +156,18 @@ it('从代码编辑器复制 Markdown 时自动排版，按 Shift 仍贴纯文�
     'vscode-editor-data': JSON.stringify({ mode: 'typescript' }),
   })
   expect(editor.view.dom.querySelector('.code-block[data-lang="typescript"] code')?.textContent).toBe('const y = 2')
+  editor.destroy()
+})
+
+it('设置里关掉自动排版后粘贴原样文字，重新打开立刻恢复', () => {
+  let enabled = false
+  const editor = createEditor('', () => enabled)
+  dispatchPaste(editor, '| 甲 | 乙 |\n| --- | --- |\n| 1 | 2 |')
+  expect(editor.getHTML()).not.toContain('<table')
+  expect(editor.getText()).toContain('| 甲 | 乙 |')
+  expect(pasteMarkdownText(editor, '### 标题')).toBe(false)
+  enabled = true
+  expect(pasteMarkdownText(editor, '### 标题')).toBe(true)
+  expect(editor.getHTML()).toContain('<h3>')
   editor.destroy()
 })

@@ -14,7 +14,7 @@ const props = defineProps<{
   job: Job
   failed: boolean
   customPromptFailed?: boolean
-  summary: { name: string; info: string }
+  summary: { name: string; info: string[] }
   error: { code?: ErrorCode; message: string; detail?: string } | null
   now: number
 }>()
@@ -115,7 +115,9 @@ function elapsed(s: { startedAt?: number; endedAt?: number }) {
       <div class="file">
         <FileTypeIcon class="file-icon" :kind="fileKind" :size="16" />
         <span class="file-name">{{ summary.name }}</span>
-        <span class="file-info">{{ summary.info }}</span>
+        <span class="file-info"
+          ><span v-for="part in summary.info" :key="part">{{ part }}</span></span
+        >
       </div>
 
       <ol class="steps">
@@ -124,7 +126,7 @@ function elapsed(s: { startedAt?: number; endedAt?: number }) {
           <span class="step-name">{{ s.status === 'running' ? `正在${STEP_LABELS[s.id]}` : STEP_LABELS[s.id] }}</span>
           <span class="step-time">{{
             s.status === 'running'
-              ? [s.startedAt ? `已用时 ${elapsed(s)}` : '', s.note].filter(Boolean).join(' ')
+              ? [s.startedAt ? `已用时 ${elapsed(s)}` : '', s.note].filter(Boolean).join('，')
               : s.status === 'failed'
                 ? '失败'
                 : s.status === 'done'
@@ -333,6 +335,9 @@ function elapsed(s: { startedAt?: number; endedAt?: number }) {
 /* 元信息和图标左对齐 */
 .file-info {
   grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--sp-2);
   font-size: var(--fs-sm);
   color: var(--muted);
 }

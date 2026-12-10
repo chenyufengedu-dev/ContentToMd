@@ -706,13 +706,17 @@ async function loadInlineImage(src: string, wiki = false) {
 
 const editor = useEditor({
   extensions: [
-    ...editorExtensions(loadInlineImage, {
-      view: BodyImageView,
-      open: (url) => (zoomFrame.value = url),
-      copy: (blob) => void copyImage(blob, null),
-      crop: cropBodyImage,
-      missingLabel,
-    }),
+    ...editorExtensions(
+      loadInlineImage,
+      {
+        view: BodyImageView,
+        open: (url) => (zoomFrame.value = url),
+        copy: (blob) => void copyImage(blob, null),
+        crop: cropBodyImage,
+        missingLabel,
+      },
+      () => props.config.pasteMarkdown,
+    ),
     // 官方文件处理扩展：拖入和粘贴的图片都插到对应位置；新笔记先放在内存里，保存时一起写进附件
     FileHandler.configure({
       consumePasteEvent: true,

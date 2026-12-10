@@ -59,6 +59,8 @@ const ConfigSchema = z.object({
   schema: z.literal(1).catch(1),
   highlightColor: HighlightColorSchema.catch('yellow'),
   annotationStyle: z.enum(['background', 'underline', 'wavy']).catch('background'),
+  /** 粘贴 Markdown 源码时自动排版；关掉后原样粘贴 */
+  pasteMarkdown: z.boolean().catch(true),
   annotationColor: z
     .string()
     .regex(/^#[0-9a-f]{6}$/i)

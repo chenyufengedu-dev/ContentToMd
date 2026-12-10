@@ -24,7 +24,11 @@ const ImageParagraph = Paragraph.extend({
   },
 })
 
-export const editorExtensions = (loadImage?: ImageActions['load'], imageActions?: Omit<ImageActions, 'load'>) => [
+export const editorExtensions = (
+  loadImage?: ImageActions['load'],
+  imageActions?: Omit<ImageActions, 'load'>,
+  pasteMarkdown: () => boolean = () => true,
+) => [
   // 保留已有 Markdown 的代码和链接；链接在编辑区只编辑，不直接打开。
   StarterKit.configure({
     underline: false,
@@ -35,7 +39,7 @@ export const editorExtensions = (loadImage?: ImageActions['load'], imageActions?
     dropcursor: { color: 'var(--accent)', width: 2, class: 'drop-cursor' },
   }),
   ImageParagraph,
-  MarkdownPaste,
+  MarkdownPaste.configure({ enabled: pasteMarkdown }),
   MermaidCodeBlock,
   Markdown,
   CjkStrong,

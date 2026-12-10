@@ -84,6 +84,7 @@ const annotationStyles: { value: Config['annotationStyle']; label: string }[] = 
 ]
 const displayedAnnotation = computed(() => annotationStyles.find(({ value }) => value === draft.annotationStyle)?.label)
 const annotationChoice = ref<Config['annotationStyle']>()
+const pasteLabel = computed(() => (draft.pasteMarkdown ? '自动排版' : '保持原样'))
 const annotationColorChoice = ref<string>()
 const annotationPickerOpen = ref(false)
 const annotationColorInvalid = ref(false)
@@ -1576,7 +1577,7 @@ onMounted(() => {
     <SettingCard
       id="appearance"
       title="外观"
-      desc="更改界面字体和正文标注样式。"
+      desc="更改界面字体、正文标注样式和粘贴方式。"
       :open="open === 'appearance'"
       :closing="closing === 'appearance'"
       @activate="activate('appearance')"
@@ -1593,6 +1594,14 @@ onMounted(() => {
           </span>
           <ChevronRight :size="14" aria-hidden="true" />
         </button>
+        <button
+          type="button"
+          class="settings-entry"
+          :aria-pressed="draft.pasteMarkdown"
+          @click.stop="draft.pasteMarkdown = !draft.pasteMarkdown"
+        >
+          <span>粘贴 Markdown</span><span class="entry-value">{{ pasteLabel }}</span>
+        </button>
       </div>
       <dl v-else class="appearance-summary">
         <div>
@@ -1604,6 +1613,10 @@ onMounted(() => {
           <dd class="annotation-value">
             {{ displayedAnnotation }}<span class="annotation-swatch" :style="annotationSwatch" aria-hidden="true" />
           </dd>
+        </div>
+        <div>
+          <dt>粘贴 Markdown</dt>
+          <dd>{{ pasteLabel }}</dd>
         </div>
       </dl>
     </SettingCard>

@@ -53,7 +53,7 @@ function dispatchPasteSlice(editor: Editor, slice: Slice) {
 
 /** 右键菜单粘贴复用同一套 Markdown 解析（富文本 HTML、代码块内或非 Markdown 返回 false，走原粘贴逻辑） */
 export function pasteMarkdownText(editor: Editor, text: string, html?: string): boolean {
-  if (editor.view.state.selection.$from.parent.type.spec.code) return false
+  if (!pasteEnabled(editor) || editor.view.state.selection.$from.parent.type.spec.code) return false
   if (html && RICH_HTML.test(html)) return false
   const slice = parseMarkdownSlice(editor, text)
   if (!slice) return false
@@ -73,8 +73,20 @@ function vscodeMode(data: DataTransfer): string | undefined {
   return undefined
 }
 
-export const MarkdownPaste = Extension.create({
+/** 设置里关掉「粘贴时自动排版」时为 false；每次粘贴时现读，改设置立刻生效 */
+const pasteEnabled = (editor: Editor) =>
+  (
+    editor.extensionManager.extensions.find((e) => e.name === 'markdownPaste')?.options as
+      MarkdownPasteOptions | undefined
+  )?.enabled() ?? true
+
+interface MarkdownPasteOptions {
+  enabled: () => boolean
+}
+
+export const MarkdownPaste = Extension.create<MarkdownPasteOptions>({
   name: 'markdownPaste',
+  addOptions: () => ({ enabled: () => true }),
   // 排在 CodeBlock 内置的 VS Code 粘贴处理之前，让复制 .md 文件时先按 Markdown 排版（图片和其他语言代码仍放行）
   priority: 200,
   addProseMirrorPlugins() {
@@ -105,8 +117,8 @@ export const MarkdownPaste = Extension.create({
             if (!data || view.state.selection.$from.parent.type.spec.code) return false
             if (data.files?.length) return false
             const mode = vscodeMode(data)
-            if (shiftHeld) {
-              // 按 Shift 粘贴纯文本时，也挡住 CodeBlock 内置的 VS Code 粘贴处理器把它包成代码块
+            if (shiftHeld || !pasteEnabled(editor)) {
+              // 按 Shift 或设置里关掉自动排版时原样粘贴，也挡住 CodeBlock 内置的 VS Code 粘贴处理器把它包成代码块
               if (!mode) return false
               dispatchPasteSlice(editor, slice)
               return true
