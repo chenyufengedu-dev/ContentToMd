@@ -568,7 +568,9 @@ it('导入笔记含本地图片时弹窗提示，点取消停留原页，点继�
   const dialog = root.querySelector<HTMLElement>('[role="alertdialog"]')
   if (!dialog) throw new Error('缺少本地图片提示弹窗')
   expect(dialog.textContent).toContain('本地图片无法导入')
-  expect(dialog.textContent).toContain('这篇笔记里有 2 张本地图片，导入后无法显示。')
+  expect(dialog.textContent).toContain(
+    'Markdown 文件仅包含图片链接，未附带图片文件，其中的 2 张本地图片导入后将无法显示。',
+  )
   expect([...dialog.querySelectorAll<HTMLButtonElement>('button')].map((b) => b.textContent?.trim())).toEqual([
     '取消',
     '继续导入',

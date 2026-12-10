@@ -1043,7 +1043,7 @@ onBeforeUnmount(() => {
     @cancel="askImportImages = false"
     @ok="confirmImportWithoutImages"
   >
-    <p>这篇笔记里有 {{ localImages }} 张本地图片，导入后无法显示。</p>
+    <p>Markdown 文件仅包含图片链接，未附带图片文件，其中的 {{ localImages }} 张本地图片导入后将无法显示。</p>
   </NoticeDialog>
   <NoticeDialog
     v-if="askLong"
