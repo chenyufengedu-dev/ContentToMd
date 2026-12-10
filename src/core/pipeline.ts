@@ -96,8 +96,6 @@ export interface Job {
   organizePrompt?: string
   /** 导入笔记（F38）：笔记自带的标题、标签、关键词，AI 只补缺的 */
   imported?: ImportedFacts
-  /** 导入笔记里引用的本机图片，正文里已换成占位链接，保存时写进附件 */
-  bodyImages?: { src: string; file: File }[]
 }
 
 export function newJob(fileName: string, type: SourceType, mode: Mode): Job {

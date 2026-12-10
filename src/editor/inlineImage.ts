@@ -50,10 +50,6 @@ export type ImageActions = {
   copy?: (blob: Blob) => void
   /** 打开裁剪框；确认后返回裁好的新图在正文里的路径，取消返回 null */
   crop?: (blob: Blob) => Promise<string | null>
-  /** 导入笔记里有缺失本机图片时，重选原笔记一次找回整篇缺失图片 */
-  locateOrigin?: () => void
-  /** 失效图片单张替换：选一张新图并返回正文占位路径，取消返回 null */
-  replace?: (oldSrc: string) => Promise<string | null>
 }
 
 export const InlineImage = Node.create<ImageActions>({

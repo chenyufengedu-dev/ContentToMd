@@ -15,7 +15,7 @@ import { DRAFT_JSON, toDraft, type DraftData } from '../core/draft'
 import { parseUsage, type UsageRecord } from '../core/cost'
 import { parseNoteList } from '../core/library'
 import { parseNoteFile } from '../core/note'
-import { collectBodyImages, imageMimeType, takeLeadingTitle } from '../core/importNote'
+import { imageMimeType, takeLeadingTitle } from '../core/importNote'
 import { NoteRecoverySchema, type NoteRecovery, type RecoveryAsset, type RecoveryMedia } from '../core/noteRecovery'
 
 export const readClipboard = (includeHtml = false) =>
@@ -149,37 +149,12 @@ export const onCollectionChanged = (handle: (root: string, directories: boolean)
 export const onMenuHistory = (handle: (action: HistoryAction) => void) =>
   listen<HistoryAction>('menu-history', ({ payload }) => handle(payload))
 
-/** 导入笔记（F38）「找到图片」：让用户在系统窗口里选这份笔记，拿到它在电脑上的位置；取消时 null */
-export async function locateImportNote(name: string): Promise<string | null> {
-  const r = await open({
-    multiple: false,
-    title: `找到图片：选择「${name}」`,
-    filters: [{ name: 'Markdown', extensions: ['md', 'markdown'] }],
-  })
-  return typeof r === 'string' ? r : null
-}
-
-/** 按原笔记路径读取它引用的单张本机图片，并按扩展名补齐 MIME 类型 */
-export async function readImportImage(notePath: string, rel: string): Promise<File> {
-  const bytes = await invoke<ArrayBuffer>('read_import_file', { note: notePath, rel })
-  const name = rel.split(/[\\/]/).pop() ?? 'image'
-  return new File([bytes], name, { type: imageMimeType(rel) })
-}
-
-/**
- * 准备要导入的笔记：拆出属性和正文；知道笔记位置（notePath）时把正文里的本机图片一起读出来，
- * 不知道时本机图片保持原链接（见 core/importNote.ts）
- */
-export async function prepareImportNote(name: string, text: string, notePath?: string) {
+/** 准备要导入的笔记：拆出属性和正文，正文原样保留（不读外部本地图片） */
+export async function prepareImportNote(name: string, text: string) {
   const note = await parseNoteSnapshot(name, text)
   const { title, body } = takeLeadingTitle(note.content)
-  const { body: rebased, images } = await collectBodyImages(body, async (rel) => {
-    if (!notePath) throw new Error('不知道笔记位置')
-    return readImportImage(notePath, rel)
-  })
   return {
-    body: rebased,
-    images,
+    body,
     source: note.source,
     author: note.author,
     facts: { title: title || (note.title !== note.stem ? note.title : ''), tags: note.tags, keywords: note.keywords },

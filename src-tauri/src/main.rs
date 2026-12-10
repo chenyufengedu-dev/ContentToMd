@@ -220,40 +220,6 @@ fn locate_attachments(root: String) -> AttachmentsHome {
     }
 }
 
-const MAX_IMPORT_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
-
-/// 导入笔记：读用户选的 Markdown 文件引用的本地图片（相对笔记所在文件夹，或绝对路径）。
-/// 只认图片扩展名并限制 20MB，别的文件或超大文件一概不读
-fn import_image_bytes(note: &str, rel: &str) -> Result<Vec<u8>, String> {
-    if rel.trim().is_empty() {
-        return Err("不是图片文件。".into());
-    }
-    let note_path = PathBuf::from(note);
-    let target = Path::new(rel);
-    let path = if target.is_absolute() {
-        target.to_path_buf()
-    } else {
-        note_path.parent().unwrap_or(Path::new("")).join(target)
-    };
-    if !is_image_path(&path) {
-        return Err("不是图片文件。".into());
-    }
-    let meta = fs::metadata(&path).map_err(|e| io_msg(&path, e))?;
-    if meta.len() > MAX_IMPORT_IMAGE_BYTES {
-        return Err("图片超过 20MB，无法导入。".into());
-    }
-    let bytes = fs::read(&path).map_err(|e| io_msg(&path, e))?;
-    if bytes.len() as u64 > MAX_IMPORT_IMAGE_BYTES {
-        return Err("图片超过 20MB，无法导入。".into());
-    }
-    Ok(bytes)
-}
-
-#[tauri::command]
-fn read_import_file(note: String, rel: String) -> Result<tauri::ipc::Response, String> {
-    import_image_bytes(&note, &rel).map(tauri::ipc::Response::new)
-}
-
 /// 把挪进领域文件夹的“附件”移回收藏库最外层；原处已有同名文件夹时不动
 #[tauri::command]
 fn restore_attachments(root: String, folder: String) -> Result<(), String> {
@@ -3790,7 +3756,6 @@ fn main() {
             dir_exists,
             locate_attachments,
             restore_attachments,
-            read_import_file,
             folder_has_notes,
             inspect_collection,
             watch_collection,
@@ -5082,35 +5047,5 @@ cover: \"../附件/2026-10/a.png\"
         assert!(ensure_subfolder(v.path(), "../外面".into()).is_err());
         assert!(ensure_subfolder(v.path(), "C:/Windows".into()).is_err());
         assert!(!v.0.parent().unwrap().join("外面").exists());
-    }
-
-    #[test]
-    fn 导入笔记读本机图片_限制类型和大小() {
-        let v = TempVault::new("import-image");
-        let note = v.0.join("笔记.md");
-        fs::write(&note, "# 标题").unwrap();
-        fs::create_dir_all(v.0.join("assets")).unwrap();
-        let pic = v.0.join("assets").join("a.png");
-        fs::write(&pic, [9u8, 8, 7]).unwrap();
-        fs::write(v.0.join("秘密.txt"), "x").unwrap();
-        let huge = v.0.join("assets").join("huge.png");
-        fs::File::create(&huge)
-            .unwrap()
-            .set_len(MAX_IMPORT_IMAGE_BYTES + 1)
-            .unwrap();
-
-        let note_str = note.to_string_lossy();
-        assert_eq!(
-            import_image_bytes(&note_str, "assets/a.png").unwrap(),
-            [9u8, 8, 7]
-        );
-        assert_eq!(
-            import_image_bytes(&note_str, &pic.to_string_lossy()).unwrap(),
-            [9u8, 8, 7]
-        );
-        assert!(import_image_bytes(&note_str, "").is_err());
-        assert!(import_image_bytes(&note_str, "秘密.txt").is_err());
-        assert!(import_image_bytes(&note_str, "笔记.md").is_err());
-        assert!(import_image_bytes(&note_str, "assets/huge.png").is_err());
     }
 }

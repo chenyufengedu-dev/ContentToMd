@@ -77,15 +77,16 @@ describe('草稿（F10）', () => {
     expect(img.aiUrl).toBeUndefined() // 压缩版很大，不存，需要时重新生成
   })
 
-  it('导入笔记里的正文图片不直接塞进草稿 JSON，恢复时不会留下坏掉的空对象', () => {
-    const job = newTextJob('笔记.md', '![图](附件/正文图片-1.png)', '提取内容')
+  it('旧版草稿 JSON 里若残留 bodyImages 字段，恢复时会清掉而不污染任务对象', () => {
+    const job = newTextJob('笔记.md', '![图](assets/a.png)', '导入笔记')
     job.imported = { title: '标题', tags: ['a'], keywords: [] }
-    job.bodyImages = [{ src: '附件/正文图片-1.png', file: new File(['png'], '1.png', { type: 'image/png' }) }]
     job.steps[0].status = 'done'
     job.draft = note
     const { data } = toDraft(job)
-    const back = fromDraft(JSON.parse(JSON.stringify(data)), {})
-    expect(back.job.bodyImages).toBeUndefined()
+    const raw = JSON.parse(JSON.stringify(data))
+    raw.job.bodyImages = [{ src: '附件/正文图片-1.png', file: {} }]
+    const back = fromDraft(raw, {})
+    expect('bodyImages' in back.job).toBe(false)
     expect(back.atConfirm).toBe(true)
   })
 })

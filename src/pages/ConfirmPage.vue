@@ -51,10 +51,8 @@ import { matchToSource } from '../core/sourceMatch'
 import {
   clearEditRecovery,
   ensureSubfolder,
-  locateImportNote,
   noteDestination,
   readCover,
-  readImportImage,
   readNotePicture,
   readVideoAttachment,
   openLink,
@@ -74,7 +72,6 @@ import { hasPrimaryModifier, saveShortcut, systemFileManagerName, trashName } fr
 import type { NoteRecovery, RecoveryMedia } from '../core/noteRecovery'
 import FileHandler from '@tiptap/extension-file-handler'
 import { editorExtensions, fixCallouts } from '../editor/extensions'
-import { editedImageAttrs } from '../editor/inlineImage'
 import { linkedBlockKey } from '../editor/linkedBlock'
 import InfoTip from '../components/InfoTip.vue'
 import NoteProps from '../components/NoteProps.vue'
@@ -165,12 +162,8 @@ const created = props.edit?.meta.created || today()
 const fromSpeech = props.job.type === '音频' || props.job.type === '视频'
 const attachmentPicker = ref<HTMLInputElement>()
 const inlineImagePicker = ref<HTMLInputElement>()
-const replaceImagePicker = ref<HTMLInputElement>()
 const inlineImages = new Map<string, { file: File; stored?: string }>(
-  [...(props.recoveryMedia?.inlineImages ?? []), ...(props.job.bodyImages ?? [])].map(({ src, file }) => [
-    src,
-    { file },
-  ]),
+  props.recoveryMedia?.inlineImages?.map(({ src, file }) => [src, { file }]),
 )
 const savedAttachments = ref([...(props.edit?.attachments ?? [])])
 const pendingAttachments = ref<File[]>([])
@@ -712,106 +705,6 @@ async function loadInlineImage(src: string, wiki = false) {
   }
 }
 
-function registerInlineImage(file: File): string {
-  const ext =
-    /\.[a-z0-9]+$/i.exec(file.name)?.[0] ??
-    (file.type === 'image/jpeg'
-      ? '.jpg'
-      : file.type === 'image/svg+xml'
-        ? '.svg'
-        : `.${file.type.split('/')[1] ?? 'png'}`)
-  const src = `附件/${INLINE_IMAGE_FILE_PREFIX}${crypto.randomUUID()}${ext}`
-  inlineImages.set(src, { file })
-  return src
-}
-
-let pendingReplace: { oldSrc: string; resolve: (src: string | null) => void } | null = null
-function cancelReplaceImage() {
-  const current = pendingReplace
-  pendingReplace = null
-  current?.resolve(null)
-}
-function replaceBodyImage(oldSrc: string): Promise<string | null> {
-  cancelReplaceImage()
-  return new Promise((resolve) => {
-    const input = replaceImagePicker.value
-    if (!input || saving.value) return resolve(null)
-    pendingReplace = { oldSrc, resolve }
-    input.value = ''
-    input.click()
-  })
-}
-function onReplaceImagePicked(event: Event) {
-  const current = pendingReplace
-  pendingReplace = null
-  if (!current) return
-  const input = event.currentTarget instanceof HTMLInputElement ? event.currentTarget : null
-  const file = input?.files?.[0]
-  if (input) input.value = ''
-  if (!file) return current.resolve(null)
-  const { accepted, rejected } = checkImages(0, [file])
-  if (rejected.length) {
-    toast(`${rejected[0].name}：${rejected[0].reason}`, { kind: 'error' })
-    return current.resolve(null)
-  }
-  if (!accepted.length) return current.resolve(null)
-  const src = registerInlineImage(accepted[0])
-  missingInline.delete(current.oldSrc)
-  toast('图片已替换。')
-  current.resolve(src)
-}
-
-let locatingOrigin = false
-async function locateImportedBodyImages() {
-  const current = editor.value
-  if (!current || saving.value || locatingOrigin) return
-  const targets = new Set<string>()
-  current.state.doc.descendants((node) => {
-    if (node.type.name !== 'image') return
-    const src = String(node.attrs.src ?? '')
-    if (missingInline.has(src) && isLocalPath(src) && !src.startsWith('附件/') && !src.startsWith('../附件/'))
-      targets.add(src)
-  })
-  if (!targets.size) return
-  locatingOrigin = true
-  try {
-    const notePath = await locateImportNote(props.job.fileName)
-    if (!notePath || disposed) return
-    const replaced = new Map<string, string>()
-    for (const src of targets) {
-      try {
-        const file = await readImportImage(notePath, imageFilePath(src))
-        replaced.set(src, registerInlineImage(file))
-      } catch {
-        // 个别图片不在该文件夹时保留原失效格子，由用户继续替换或删除
-      }
-    }
-    if (disposed) return
-    if (!replaced.size) {
-      toast('在这个位置没有找到缺失的图片，请确认选的是原笔记文件。', { kind: 'error' })
-      return
-    }
-    current.commands.command(({ tr }) => {
-      tr.doc.descendants((node, pos) => {
-        if (node.type.name !== 'image') return
-        const next = replaced.get(String(node.attrs.src ?? ''))
-        if (next) tr.setNodeMarkup(pos, undefined, editedImageAttrs(node.attrs, { src: next, wiki: false, zoom: null }))
-      })
-      return true
-    })
-    for (const oldSrc of replaced.keys()) missingInline.delete(oldSrc)
-    toast(
-      replaced.size === targets.size
-        ? `已找到 ${replaced.size} 张图片。`
-        : `找到 ${replaced.size} / ${targets.size} 张图片，其余图片可能不在该文件夹。`,
-    )
-  } catch {
-    if (!disposed) toast('无法打开选文件窗口，请重试。', { kind: 'error' })
-  } finally {
-    locatingOrigin = false
-  }
-}
-
 const editor = useEditor({
   extensions: [
     ...editorExtensions(loadInlineImage, {
@@ -819,8 +712,6 @@ const editor = useEditor({
       open: (url) => (zoomFrame.value = url),
       copy: (blob) => void copyImage(blob, null),
       crop: cropBodyImage,
-      locateOrigin: props.job.mode === '导入笔记' ? locateImportedBodyImages : undefined,
-      replace: replaceBodyImage,
       missingLabel,
     }),
     // 官方文件处理扩展：拖入和粘贴的图片都插到对应位置；新笔记先放在内存里，保存时一起写进附件
@@ -1773,7 +1664,6 @@ onMounted(() => {
   window.addEventListener('resize', updateLink)
 })
 onBeforeUnmount(() => {
-  cancelReplaceImage()
   window.clearTimeout(recoveryTimer)
   // 先写好恢复副本，清理时才知道哪些图片还在用
   const recovered = persistRecovery()
@@ -1963,14 +1853,6 @@ onBeforeUnmount(() => {
             @insert-image="inlineImagePicker?.click()"
           />
           <input ref="inlineImagePicker" type="file" accept="image/*" multiple hidden @change="pickInlineImages" />
-          <input
-            ref="replaceImagePicker"
-            type="file"
-            accept="image/*"
-            hidden
-            @change="onReplaceImagePicked"
-            @cancel="cancelReplaceImage"
-          />
         </div>
 
         <p v-if="sourceMode" class="body-notice">正文含暂不支持的 HTML，可在下方编辑 Markdown 源码。</p>

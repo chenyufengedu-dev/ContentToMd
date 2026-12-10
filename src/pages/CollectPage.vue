@@ -43,7 +43,6 @@ import {
   httpFetch,
   listVaultTags,
   loadDraft,
-  locateImportNote,
   prepareImportNote,
   readMacMovieAudio,
   saveDraft,
@@ -137,7 +136,7 @@ function chooseMode(m: Mode) {
 const importChosen = ref(false)
 function chooseImport() {
   importChosen.value = true
-  skipImportImages.value = false
+  importImagesConfirmed.value = false
   job.value = null
 }
 function chooseImportMode(type: SourceType, suggested = preselectMode(type)) {
@@ -432,10 +431,8 @@ function clearFile() {
   duration.value = null
   job.value = null
   longOk = false
-  notePath.value = undefined
-  skipImportImages.value = false
+  importImagesConfirmed.value = false
   askImportImages.value = false
-  preparedImport = null
   importChosen.value = false
 }
 /** keepDraftFile：从草稿恢复前清空界面时，不能把草稿也删了 */
@@ -464,53 +461,14 @@ const autoPicked = computed(
 )
 /** 提取内容只对截图/照片和视频有意义 */
 const isMarkdown = computed(() => !!textFile.value && /\.(md|markdown)$/i.test(textFile.value.name))
-/** 导入笔记时正文里引用的本机图片：点「开始处理」时弹窗确认是否先定位原笔记把图片一起带进来 */
+/** 导入笔记时正文里引用的本机图片：点「开始处理」时提示这些本地图片不会一并导入 */
 const localImages = computed(() => (isMarkdown.value ? localImagePaths(textFile.value!.text).length : 0))
-const notePath = ref<string>()
 const askImportImages = ref(false)
-const skipImportImages = ref(false)
-const locating = ref(false)
-let preparedImport: {
-  file: NonNullable<typeof textFile.value>
-  path: string
-  note: Awaited<ReturnType<typeof prepareImportNote>>
-} | null = null
+const importImagesConfirmed = ref(false)
 
-async function locateAndStartImport() {
-  const current = textFile.value
-  if (!current || locating.value) return
-  locating.value = true
-  try {
-    const path = await locateImportNote(current.name)
-    if (!path || textFile.value !== current) {
-      askImportImages.value = false
-      return
-    }
-    const prepared = await prepareImportNote(current.name, current.text, path)
-    if (textFile.value !== current) {
-      askImportImages.value = false
-      return
-    }
-    askImportImages.value = false
-    if (!prepared.images.length) {
-      errors.value.push(importFailed(current.name, '在所选位置没有找到笔记里引用的本机图片，请确认选的是原笔记文件。'))
-      return
-    }
-    notePath.value = path
-    preparedImport = { file: current, path, note: prepared }
-    job.value = null
-    await start()
-  } catch (e) {
-    askImportImages.value = false
-    errors.value.push(importFailed(current.name, typeof e === 'string' ? e : describeError(e).message))
-  } finally {
-    locating.value = false
-  }
-}
-
-function skipAndStartImport() {
+function confirmImportWithoutImages() {
   askImportImages.value = false
-  skipImportImages.value = true
+  importImagesConfirmed.value = true
   void start()
 }
 const modeLabel = computed(() => (importChosen.value ? '导入笔记' : mode.value))
@@ -601,19 +559,14 @@ async function start() {
   const same = job.value && (importChosen.value ? job.value.mode === '导入笔记' : job.value.mode === mode.value)
   if (!same && importChosen.value && textFile.value) {
     const current = textFile.value
-    if (localImages.value > 0 && !notePath.value && !skipImportImages.value) {
+    if (localImages.value > 0 && !importImagesConfirmed.value) {
       askImportImages.value = true
       return
     }
     try {
-      const cached =
-        preparedImport && preparedImport.file === current && preparedImport.path === notePath.value
-          ? preparedImport.note
-          : null
-      const note = cached ?? (await prepareImportNote(current.name, current.text, notePath.value))
-      preparedImport = null
+      const note = await prepareImportNote(current.name, current.text)
       const imported = newTextJob(current.name, note.body, '导入笔记')
-      Object.assign(imported, { imported: note.facts, bodyImages: note.images, author: note.author })
+      Object.assign(imported, { imported: note.facts, author: note.author })
       if (!source.value.trim() && note.source) source.value = note.source
       job.value = reactive(imported) as Job
     } catch (e) {
@@ -1084,16 +1037,13 @@ onBeforeUnmount(() => {
   </div>
   <NoticeDialog
     v-if="askImportImages"
-    title="导入笔记里的本机图片？"
-    neutral-text="取消"
-    cancel-text="跳过图片"
-    ok-text="找到原笔记"
-    :busy="locating"
-    @neutral="askImportImages = false"
-    @cancel="skipAndStartImport"
-    @ok="locateAndStartImport"
+    title="本地图片无法导入"
+    cancel-text="取消"
+    ok-text="继续导入"
+    @cancel="askImportImages = false"
+    @ok="confirmImportWithoutImages"
   >
-    <p>笔记里有 {{ localImages }} 张本机图片。选一下原笔记就能把图片一起带进来，也可以先跳过，进编辑页后再补。</p>
+    <p>这篇笔记里有 {{ localImages }} 张本地图片，导入后无法显示。</p>
   </NoticeDialog>
   <NoticeDialog
     v-if="askLong"

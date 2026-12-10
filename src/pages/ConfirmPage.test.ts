@@ -13,8 +13,6 @@ import { cropForSave } from '../core/image'
 import {
   openLink,
   readCover,
-  locateImportNote,
-  readImportImage,
   openNote,
   readVideoAttachment,
   revealNoteFile,
@@ -53,8 +51,6 @@ vi.mock('@tiptap/vue-3', async (importOriginal) => {
 })
 vi.mock('../shell/tauri', () => ({
   ensureSubfolder: vi.fn().mockResolvedValue(undefined),
-  locateImportNote: vi.fn().mockResolvedValue(null),
-  readImportImage: vi.fn(),
   openLink: vi.fn(),
   readCover: vi.fn(),
   openNote: vi.fn(),
@@ -1741,71 +1737,8 @@ it('新笔记或导入笔记里读不到的本机图片显示成失效灰格子�
   const frame = failed[0].closest('.body-pic') as HTMLElement
   expect(frame.querySelector('.pic-tools, .pic-menu, .pic-resize, .frame-remove')).toBeNull()
   expect(view.root.querySelectorAll('.body-pic-remove')).toHaveLength(2)
-})
-
-it('导入笔记在编辑页可点「找到原笔记」一次补回全部缺失图片，保存时写入附件', async () => {
-  vi.mocked(writeAttachment).mockImplementation(async (_root, _month, name) => `附件/2026-12/${name}`)
-  vi.mocked(writeNote).mockResolvedValue('为人处世/旧标题.md')
-  const view = await mount(
-    '前文\n\n![图一](assets/a.png)\n\n![图二](assets/b.svg)\n\n后文',
-    false,
-    undefined,
-    undefined,
-    undefined,
-    '',
-    '导入笔记',
-    '文字',
-  )
-  await view.flush()
-  expect(view.root.querySelectorAll('.tiptap .body-pic-failed')).toHaveLength(2)
-  const locateBtn = [...view.root.querySelectorAll<HTMLButtonElement>('.body-pic-action')].find(
-    (b) => b.textContent?.trim() === '找到原笔记',
-  )
-  if (!locateBtn) throw new Error('导入笔记失效图缺少「找到原笔记」按钮')
-
-  vi.mocked(locateImportNote).mockResolvedValueOnce('D:/notes/样本.md')
-  vi.mocked(readImportImage).mockImplementation(async (_note, rel) => {
-    if (rel === 'assets/a.png') return new File(['png'], 'a.png', { type: 'image/png' })
-    if (rel === 'assets/b.svg') return new File(['<svg/>'], 'b.svg', { type: 'image/svg+xml' })
-    throw new Error('missing')
-  })
-  locateBtn.click()
-  await vi.waitFor(() => expect(view.root.querySelectorAll('.tiptap .body-pic-failed')).toHaveLength(0))
-  expect(view.root.querySelectorAll('.tiptap .body-pic img')).toHaveLength(2)
-  expect(current.value?.text).toBe('已找到 2 张图片。')
-
-  view.save.click()
-  await view.flush()
-  expect(writeAttachment).toHaveBeenCalledTimes(2)
-  const written = vi.mocked(writeNote).mock.calls[0][3]
-  expect(written).toContain('../附件/2026-12/')
-  expect(written).not.toContain('assets/a.png')
-  expect(written).not.toContain('assets/b.svg')
-})
-
-it('失效正文图片可点「换一张图」单张替换，保存时写入附件', async () => {
-  vi.mocked(writeAttachment).mockImplementation(async (_root, _month, name) => `附件/2026-12/${name}`)
-  vi.mocked(writeNote).mockResolvedValue('为人处世/旧标题.md')
-  const view = await mount('前文\n\n![丢了](assets/gone.png)\n\n后文', false)
-  await view.flush()
-  expect(view.root.querySelectorAll('.tiptap .body-pic-failed')).toHaveLength(1)
-
-  const replaceBtn = [...view.root.querySelectorAll<HTMLButtonElement>('.body-pic-action')].find(
-    (b) => b.textContent?.trim() === '换一张图',
-  )
-  if (!replaceBtn) throw new Error('失效图缺少「换一张图」按钮')
-  replaceBtn.click()
-  const inputs = [...view.root.querySelectorAll<HTMLInputElement>('input[type="file"][accept="image/*"]')]
-  const picker = inputs.at(-1)!
-  const replacement = new File(['new-png'], '新图.png', { type: 'image/png' })
-  Object.defineProperty(picker, 'files', { configurable: true, value: [replacement] })
-  picker.dispatchEvent(new Event('change', { bubbles: true }))
-  await vi.waitFor(() => expect(view.root.querySelectorAll('.tiptap .body-pic-failed')).toHaveLength(0))
-  expect(view.root.querySelectorAll('.tiptap .body-pic img')).toHaveLength(1)
-  expect(current.value?.text).toBe('图片已替换。')
-
-  view.save.click()
-  await view.flush()
-  expect(writeAttachment).toHaveBeenCalledTimes(1)
-  expect(vi.mocked(writeNote).mock.calls[0][3]).toContain('../附件/2026-12/')
+  expect([...view.root.querySelectorAll('.body-pic-remove')].map((b) => b.textContent?.trim())).toEqual([
+    '删除图片',
+    '删除图片',
+  ])
 })
