@@ -8,6 +8,7 @@ import { LinkedBlock } from './linkedBlock'
 import { Callout } from './callout'
 import { Highlight } from './highlight'
 import { InlineImage, type ImageActions } from './inlineImage'
+import { ImageCaret } from './imageCaret'
 
 // 官方段落遇到“只有一张图”的段落会把图拆出来当独立块，那是给块级图片用的。
 // 这里的图片是行内节点，拆出来文档结构就不合法（图在最后一段时整篇正文显示空白），所以仍包在段落里
@@ -37,6 +38,7 @@ export const editorExtensions = (loadImage?: ImageActions['load'], imageActions?
   LinkedBlock,
   Callout,
   Highlight,
+  ImageCaret,
   loadImage ? InlineImage.configure({ load: loadImage, ...imageActions }) : InlineImage,
 ]
 

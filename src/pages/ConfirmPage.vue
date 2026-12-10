@@ -1794,11 +1794,14 @@ onBeforeUnmount(() => {
         </div>
         <p v-if="missingImagesText" class="body-notice" role="status">{{ missingImagesText }}</p>
         <div v-if="missingFrames.length" class="pics">
-          <div v-for="n in missingFrames" :key="n" class="pic-missing">
-            <ImageOff :size="22" aria-hidden="true" />{{ missingLabel() }}
+          <div v-for="n in missingFrames" :key="n" class="missing-item">
+            <div class="pic-missing"><ImageOff :size="22" aria-hidden="true" />{{ missingLabel() }}</div>
+            <button v-if="!saving" v-press type="button" class="link danger" @click="removedFrames.push(n)">
+              删除图片
+            </button>
           </div>
         </div>
-        <div v-if="edit?.attachmentsHome && missingCount" class="missing-actions">
+        <div v-if="edit?.attachmentsHome?.kind === 'moved' && missingCount" class="missing-actions">
           <button
             v-if="edit.attachmentsHome.kind === 'moved'"
             v-press
@@ -1808,7 +1811,6 @@ onBeforeUnmount(() => {
           >
             移回原处
           </button>
-          <button v-press type="button" class="link danger" @click="removeMissingFrames">删除失效图片</button>
         </div>
 
         <p v-if="recoveryError" class="body-notice" role="alert">{{ recoveryError }}</p>
@@ -3714,6 +3716,13 @@ button.video-thumb {
 .back:hover {
   background: none;
   color: var(--fg);
+}
+.missing-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
 }
 .missing-actions {
   display: flex;

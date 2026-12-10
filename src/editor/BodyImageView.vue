@@ -150,7 +150,11 @@ function restore() {
   <NodeViewWrapper
     as="span"
     class="pic pic-sized body-pic"
-    :class="{ 'pic-menu-open': menu, 'body-pic-selected': selected && !dragging, 'body-pic-dragging': dragging }"
+    :class="{
+      'pic-menu-open': menu,
+      'body-pic-selected': selected && !dragging && !failed,
+      'body-pic-dragging': dragging,
+    }"
     :style="{ width }"
     contenteditable="false"
     @contextmenu.prevent.stop="menu = editable && !failed"
@@ -177,6 +181,9 @@ function restore() {
       </span>
       <span v-else class="body-pic-missing">{{ node.attrs.alt || '图片未加载' }}</span>
     </span>
+    <button v-if="failed && editable" v-press type="button" class="link danger body-pic-remove" @click="deleteNode()">
+      删除图片
+    </button>
     <template v-if="editable && actions.open">
       <!-- 读不到的图片不带任何按钮，和顶部的灰格子一致；用“删除失效图片”或选中后按删除键删掉 -->
       <button
@@ -233,7 +240,7 @@ function restore() {
   display: inline-block;
   max-width: 100%;
   vertical-align: top;
-  margin-block: var(--sp-1);
+  margin: var(--sp-1) calc(var(--sp-1) / 2);
   line-height: 0;
 }
 /* 顶部图片要按裁剪范围摆放原图，正文图片直接按宽度显示 */
@@ -259,6 +266,12 @@ function restore() {
   position: static;
   width: 100%;
   height: auto;
+}
+.body-pic-remove {
+  display: block;
+  margin-top: var(--sp-2);
+  font-size: var(--fs-sm);
+  line-height: 1.6;
 }
 .body-pic-failed {
   display: flex;

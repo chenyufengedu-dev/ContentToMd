@@ -423,3 +423,37 @@ button.update-entry {
 .tooltip-bubble.below {
   transform: none;
 }
+
+/* 正文光标挨着图片时由编辑器自己画（见 src/editor/imageCaret.ts），浏览器的光标藏起来 */
+.ProseMirror.hide-native-caret {
+  caret-color: transparent;
+}
+.image-caret {
+  position: relative;
+  z-index: 3;
+  display: inline-block;
+  width: 0;
+  height: 1.2em;
+  overflow: visible;
+  margin-block: var(--sp-1);
+  vertical-align: top;
+  pointer-events: none;
+  animation: image-caret-blink 1.1s steps(1) infinite;
+}
+.image-caret::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: -0.75px;
+  width: 1.5px;
+  height: 100%;
+  background: var(--fg);
+}
+.ProseMirror:not(:focus) .image-caret {
+  display: none;
+}
+@keyframes image-caret-blink {
+  50% {
+    visibility: hidden;
+  }
+}

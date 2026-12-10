@@ -1661,6 +1661,12 @@ it('附件文件夹不见了时，正文任何位置读不到的图片都显示�
   expect(frame.style.width).toBe('min(100%, 240px)')
   // 读不到的图片和顶部灰格子一样，不带任何按钮
   expect(frame.querySelector('.pic-tools, .pic-menu, .pic-resize, .frame-remove')).toBeNull()
+  // 正文灰格子下就有删除入口，点任意一个都删掉全部失效图片
+  // 每张读不到的图片下都有自己的删除入口
+  expect([...view.root.querySelectorAll('.body-pic-remove')].map((b) => b.textContent?.trim())).toEqual([
+    '删除图片',
+    '删除图片',
+  ])
   const remove = [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === '删除失效图片')!
   remove.click()
   await view.flush()
@@ -1671,4 +1677,16 @@ it('附件文件夹不见了时，正文任何位置读不到的图片都显示�
   expect(written).not.toContain('附件/a.png')
   expect(written).not.toContain('附件/b.png')
   expect(written).toContain('最后一段')
+})
+
+it('每张读不到的正文图片可以单独删除，只删这一张', async () => {
+  vi.mocked(readCover).mockRejectedValue(new Error('not found'))
+  editExtra = { attachmentsHome: { kind: 'missing' } }
+  const view = await mount('第一段\n\n![](../附件/a.png) ![](../附件/b.png)\n\n最后一段')
+  editExtra = {}
+  await view.flush()
+  expect(view.root.querySelectorAll('.tiptap .body-pic-failed')).toHaveLength(2)
+  ;(view.root.querySelector('.body-pic-remove') as HTMLButtonElement).click()
+  await view.flush()
+  expect(view.root.querySelectorAll('.tiptap .body-pic-failed')).toHaveLength(1)
 })
