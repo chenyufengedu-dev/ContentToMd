@@ -74,6 +74,7 @@ export const MermaidCodeBlock = CodeBlock.extend({
         const mermaid = isMermaid(current)
         dom.classList.toggle('mermaid-block', mermaid)
         dom.classList.toggle('code-block', !mermaid)
+        dom.dataset.lang = !mermaid && current.attrs.language ? current.attrs.language : ''
         code.className = current.attrs.language ? `language-${current.attrs.language}` : ''
         preview.hidden = !mermaid
         if (mermaid) {

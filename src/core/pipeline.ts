@@ -399,7 +399,7 @@ async function fillMeta(job: Job, ctx: RunContext, step: StepState, text: string
     if (parsed) {
       job.draft = {
         ...parsed.draft,
-        body: spoken ? joinParagraphs(sentences, parsed.paragraphs, parsed.headings) : text,
+        body: spoken ? joinParagraphs(sentences, parsed.paragraphs) : text,
       }
       job.domainFallback = parsed.domainFallback
       return

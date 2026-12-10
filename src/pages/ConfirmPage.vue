@@ -1728,9 +1728,13 @@ onBeforeUnmount(() => {
           <span v-for="t in form.tags" :key="t" class="meta-chip">{{ t }}</span>
           <span class="meta-sep" aria-hidden="true" />
           <span class="meta meta-source"
-            ><Video :size="14" aria-hidden="true" /><span>{{
-              [job.fileName, duration, fromSpeech && '语音转写', created].filter(Boolean).join(' · ')
-            }}</span></span
+            ><Video :size="14" aria-hidden="true" /><span class="meta-source-parts"
+              ><span
+                v-for="(part, idx) in [job.fileName, duration, fromSpeech && '语音转写', created].filter(Boolean)"
+                :key="idx"
+                >{{ part }}</span
+              ></span
+            ></span
           >
         </button>
 
@@ -2333,9 +2337,7 @@ onBeforeUnmount(() => {
         <p v-if="!fileBlocked && saveError && !failDialog" class="save-fail">
           <CircleAlert :size="14" aria-hidden="true" />
           <span><b>保存失败：</b>{{ saveError.reason }}</span>
-          <template v-if="saveError.toSettings">
-            ·<button v-press class="link" @click="emit('goSettings')">去设置</button>
-          </template>
+          <button v-if="saveError.toSettings" v-press class="link" @click="emit('goSettings')">去设置</button>
         </p>
         <!-- 保存前就知道会存到哪：跟着领域变 -->
         <component
@@ -2574,7 +2576,7 @@ onBeforeUnmount(() => {
 .body :deep(tr:nth-child(even) td) {
   background: var(--hover-soft);
 }
-/* 行内代码和代码块：浅灰底，等宽字 */
+/* 行内代码和代码块：方案 A 轻盈细边框，和无边框的输入框明确区分 */
 .body :deep(code) {
   font-family: ui-monospace, Consolas, monospace;
   font-size: 0.9em;
@@ -2582,17 +2584,41 @@ onBeforeUnmount(() => {
   border-radius: var(--sp-1);
   background: var(--card-muted);
 }
+.body :deep(.code-block) {
+  position: relative;
+  margin: var(--sp-2) 0;
+}
+.body :deep(.code-block[data-lang]:not([data-lang='']))::after {
+  content: attr(data-lang);
+  position: absolute;
+  top: var(--sp-2);
+  right: var(--sp-3);
+  font-size: var(--fs-xs);
+  line-height: 1;
+  color: var(--faint);
+  pointer-events: none;
+  user-select: none;
+}
 .body :deep(pre) {
   margin: var(--sp-2) 0;
   padding: var(--sp-3) var(--sp-4);
-  border-radius: var(--radius-md);
-  background: var(--card-muted);
-  line-height: 1.5;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--hover-soft);
+  font-size: var(--fs-md);
+  line-height: 1.6;
   overflow-x: auto;
+}
+.body :deep(.code-block > pre) {
+  margin: 0;
+}
+.body :deep(.code-block[data-lang]:not([data-lang='']) > pre) {
+  padding-right: calc(var(--sp-6) + var(--sp-4));
 }
 .body :deep(pre code) {
   padding: 0;
   background: none;
+  font-size: inherit;
 }
 .body :deep(hr) {
   border: 0;
@@ -2774,7 +2800,11 @@ onBeforeUnmount(() => {
 .meta-source {
   min-width: 0;
 }
-.meta-source span {
+.meta-source-parts {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -2873,7 +2903,11 @@ onBeforeUnmount(() => {
 .body :deep(.tiptap > h3 ~ p),
 .body :deep(.tiptap > h3 ~ ul),
 .body :deep(.tiptap > h3 ~ ol),
-.body :deep(.tiptap > h3 ~ blockquote) {
+.body :deep(.tiptap > h3 ~ blockquote),
+.body :deep(.tiptap > h3 ~ .code-block),
+.body :deep(.tiptap > h3 ~ .mermaid-block),
+.body :deep(.tiptap > h3 ~ .tableWrapper),
+.body :deep(.tiptap > h3 ~ hr) {
   margin-left: 48px;
 }
 .body :deep(p) {

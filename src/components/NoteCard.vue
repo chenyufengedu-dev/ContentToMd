@@ -21,7 +21,7 @@ const emit = defineEmits<{ open: [] }>()
 
 const MAX_TAGS = 3
 const num = computed(() => String(props.index + 1).padStart(2, '0'))
-const meta = computed(() => [props.note.domain, cardDate(props.note.created)].filter(Boolean).join(' · '))
+const date = computed(() => cardDate(props.note.created))
 const tags = computed(() => props.note.tags.slice(0, MAX_TAGS))
 /** 上层标题下面的三行正文（第一行通常是“这条讲什么”） */
 const excerpt = computed(() => previewLines(props.note.body, 4).join(' '))
@@ -134,7 +134,10 @@ watch(() => [props.note.title, excerpt.value, tags.value.length], measure, { flu
         <span ref="go" class="go"><ArrowUpRight :size="16" aria-hidden="true" /></span>
       </span>
       <span ref="foot" class="foot">
-        <span class="meta">{{ meta }}</span>
+        <span class="meta">
+          <span v-if="note.domain">{{ note.domain }}</span>
+          <span v-if="date">{{ date }}</span>
+        </span>
         <span v-if="tags.length" ref="tagsEl" class="tags">
           <span v-for="t in tags" :key="t">#{{ t }}</span>
         </span>
@@ -293,7 +296,7 @@ watch(() => [props.note.title, excerpt.value, tags.value.length], measure, { flu
   color: var(--accent);
 }
 
-/* ---- 底部：领域 · 日期和标签 ---- */
+/* ---- 底部：领域、日期和标签（用间距分隔，不用圆点） ---- */
 .foot {
   position: absolute;
   left: var(--sp-4);
@@ -305,6 +308,21 @@ watch(() => [props.note.title, excerpt.value, tags.value.length], measure, { flu
   font-size: var(--fs-xs);
   line-height: 1.5;
   color: var(--faint);
+}
+.meta {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  white-space: nowrap;
+  overflow: hidden;
+}
+.meta span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.meta span:last-child {
+  flex: none;
 }
 /* 只露出一行；放不下的标签换到第二行，整个藏起来，不切断文字 */
 .tags {

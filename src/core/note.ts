@@ -56,8 +56,7 @@ export function buildMetaPrompt(prompts: Prompts, domains: Domain[], existingTag
   ]
   if (spoken)
     lines.push(
-      '材料是语音转写，已按句编号（[1]、[2]……）。另返回 paragraphs：按意思分段后每段第一句的编号（升序的数字数组，第一项是 1）；话题转换处分段，一段一般 2～6 句。',
-      '再返回 headings：每 2～4 段加一个小标题，格式 [{"at": 这一节第一句的编号, "title": "小标题"}]；小标题 4～12 字，用原文里已有的说法，不要序号；内容很短（不到 4 段）时返回空数组。',
+      '材料是语音转写，已按句编号（[1]、[2]……）。另返回 paragraphs：按意思分段后每段第一句的编号（升序的数字数组，第一项是 1）；话题转换处分段，一段一般 2～6 句。不要在正文里添加小标题。',
     )
   return commonPrompt(prompts, domains, existingTags) + '\n\n' + lines.join('\n')
 }
@@ -124,9 +123,6 @@ const AiResultSchema = z.object({
 const MetaResultSchema = AiResultSchema.extend({
   body: z.string().catch(''),
   paragraphs: z.array(z.coerce.number()).catch([]),
-  headings: z
-    .array(z.object({ at: z.coerce.number(), title: z.string().trim().min(1).max(30) }).catch({ at: 0, title: '-' }))
-    .catch([]),
 })
 
 /** 只补信息的返回：标题必填；正文一律不用 AI 给的 */
@@ -136,7 +132,7 @@ export function parseMetaResult(raw: unknown, domains: Domain[]) {
   const parsed = parseAiResult({ ...r.data, body: '-' }, domains)!
   parsed.draft.body = ''
   parsed.draft.image_captions = []
-  return { ...parsed, paragraphs: r.data.paragraphs, headings: r.data.headings }
+  return { ...parsed, paragraphs: r.data.paragraphs }
 }
 
 /** 语音转写按句切开：句末标点（含后面的引号括号）后断开，原文一个字不丢 */
@@ -145,30 +141,20 @@ export function splitSentences(text: string): string[] {
 }
 
 /**
- * 按 AI 给的每段第一句编号（从 1 起）拼成段落；没给编号时每 4 句一段。
- * headings：在某句开头的那段前面加 ### 小标题（小标题处一定分段）；正文句子一个字不改
+ * 按 AI 给的每段第一句编号（从 1 起）拼成纯段落；没给编号时每 4 句一段。正文句子一个字不改，不加小标题
  */
-export function joinParagraphs(
-  sentences: string[],
-  starts: number[],
-  headings: { at: number; title: string }[] = [],
-): string {
+export function joinParagraphs(sentences: string[], starts: number[]): string {
   const valid = (n: number) => Number.isInteger(n) && n >= 1 && n <= sentences.length
-  const titles = new Map(
-    headings.filter((h) => valid(h.at) && !/[\n#]/.test(h.title)).map((h) => [h.at, h.title] as const),
-  )
   const auto = sentences.map((_, i) => i + 1).filter((n) => (n - 1) % 4 === 0)
-  const cuts = [...new Set([...(starts.length ? starts : auto), ...titles.keys()].filter((n) => valid(n) && n > 1))]
+  const cuts = [...new Set((starts.length ? starts : auto).filter((n) => valid(n) && n > 1))]
   const bounds = [1, ...cuts.sort((a, b) => a - b), sentences.length + 1]
   return bounds
     .slice(0, -1)
-    .map((start, i) => {
-      const para = sentences
+    .map((start, i) =>
+      sentences
         .slice(start - 1, bounds[i + 1] - 1)
-        .reduce((text, next) => text + (/[.!?]$/.test(text) ? ' ' : '') + next, '')
-      const title = titles.get(start)
-      return title ? `### ${title}\n\n${para}` : para
-    })
+        .reduce((text, next) => text + (/[.!?]$/.test(text) ? ' ' : '') + next, ''),
+    )
     .join('\n\n')
 }
 

@@ -30,7 +30,7 @@ it('普通代码块不当成流程图', () => {
     contentType: 'markdown',
   })
   expect(editor.view.dom.querySelector('.mermaid-block')).toBeNull()
-  expect(editor.view.dom.querySelector('.code-block pre code.language-js')).not.toBeNull()
+  expect(editor.view.dom.querySelector('.code-block[data-lang="js"] pre code.language-js')).not.toBeNull()
   editor.destroy()
 })
 

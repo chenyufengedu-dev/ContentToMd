@@ -8,7 +8,15 @@ import { defaultConfig } from '../core/config'
 import { DEFAULT_PROMPTS } from '../core/defaultPrompts'
 import { readDocx, readPdf } from '../core/docText'
 import { runJob } from '../core/pipeline'
-import { loadDraft, writeNote, guardClose, listVaultTags, writeClipboard, prepareImportNote } from '../shell/tauri'
+import {
+  loadDraft,
+  writeNote,
+  guardClose,
+  listVaultTags,
+  writeClipboard,
+  locateImportNote,
+  prepareImportNote,
+} from '../shell/tauri'
 
 vi.mock('../shell/tauri', () => ({
   loadDraft: vi.fn().mockResolvedValue(null),
@@ -552,4 +560,35 @@ it('视频选提取内容时，只配了语音转写服务就能开始处理，�
   const button = root.querySelector<HTMLButtonElement>('.actions .primary')!
   expect(button.textContent).toContain('开始处理')
   expect(button.disabled).toBe(false)
+})
+
+it('导入笔记检测到本机图片时，在整理方式下方显示提示与找到图片按钮，且不含圆点分隔', async () => {
+  const { root, pick } = await mount()
+  pick('含图笔记.md', Promise.resolve(bytes('# 标题\n\n![图一](assets/a.png)\n\n![图二](assets/b.svg)')))
+  await flush()
+  const importBtn = [...root.querySelectorAll<HTMLButtonElement>('.mode')].find(
+    (b) => b.textContent?.trim() === '导入笔记',
+  )!
+  importBtn.click()
+  await flush()
+  const notice = root.querySelector<HTMLElement>('.modes + .import-images')
+  if (!notice) throw new Error('整理方式下方缺少本机图片提示')
+  expect(notice.textContent).toContain('笔记里有 2 张本机图片')
+  expect(notice.textContent).toContain('找到图片')
+  expect(notice.textContent).not.toContain('·')
+
+  vi.mocked(locateImportNote).mockResolvedValueOnce('D:/notes/含图笔记.md')
+  vi.mocked(prepareImportNote).mockResolvedValueOnce({
+    body: '正文',
+    images: [
+      { src: '附件/正文图片-1.png', file: new File(['a'], 'a.png', { type: 'image/png' }) },
+      { src: '附件/正文图片-2.svg', file: new File(['b'], 'b.svg', { type: 'image/svg+xml' }) },
+    ],
+    source: '',
+    author: '',
+    facts: { title: '标题', tags: [], keywords: [] },
+  })
+  notice.querySelector<HTMLButtonElement>('button.link')!.click()
+  await vi.waitFor(() => expect(notice.textContent).toContain('已找到 2 张本机图片'))
+  expect(notice.querySelector('button.link')).toBeNull()
 })

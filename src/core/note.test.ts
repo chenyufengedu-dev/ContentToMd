@@ -544,20 +544,6 @@ describe('只补信息：语音转写分段', () => {
     expect(joinParagraphs(sentences, [1, 3])).toBe('第一句。第二句！\n\n第三句？「第四句。」第五句')
     expect(joinParagraphs(sentences, [9, 0, 3, 3])).toBe('第一句。第二句！\n\n第三句？「第四句。」第五句')
   })
-  it('小标题加在对应段落前，那里一定分段，正文不改', () => {
-    const sentences = ['一。', '二。', '三。', '四。']
-    expect(
-      joinParagraphs(
-        sentences,
-        [1, 3],
-        [
-          { at: 1, title: '开头' },
-          { at: 2, title: '第二句' },
-          { at: 9, title: '越界' },
-        ],
-      ),
-    ).toBe('### 开头\n\n一。\n\n### 第二句\n\n二。\n\n三。四。')
-  })
 
   it('没给编号时每 4 句一段', () => {
     expect(joinParagraphs(['a。', 'b。', 'c。', 'd。', 'e。'], [])).toBe('a。b。c。d。\n\ne。')
@@ -572,10 +558,11 @@ describe('只补信息：语音转写分段', () => {
     expect(r?.paragraphs).toEqual([1, 4])
     expect(parseMetaResult({ body: 'x' }, [])).toBeNull()
   })
-  it('指令只含通用部分和只补信息的说明', () => {
+  it('指令只含通用部分和只补信息的说明，不要求加小标题', () => {
     const p = buildMetaPrompt(DEFAULT_PROMPTS, [{ id: 1, name: '为人处世' }], [], true)
     expect(p).toContain('这次只补信息')
     expect(p).toContain('paragraphs')
+    expect(p).not.toContain('headings')
     expect(p).not.toContain(DEFAULT_PROMPTS.提取内容)
   })
   it('导入笔记的整理方式可原样写入并重新读出', () => {

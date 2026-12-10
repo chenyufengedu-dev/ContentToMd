@@ -489,7 +489,7 @@ const visibleModes = computed(() =>
   MODES.filter((m) => m !== '提取内容' || kind.value === '图片' || kind.value === '视频'),
 )
 
-/** 文件那一行的灰字：时长 · 大小，或者 字数 · 编码 */
+/** 文件那一行的灰字：时长 大小，或者 字数 编码（用空格隔开，不用圆点） */
 const itemInfo = computed(() =>
   textFile.value
     ? [
@@ -498,13 +498,13 @@ const itemInfo = computed(() =>
         textFile.value.encoding && `${textFile.value.encoding} 编码`,
       ]
         .filter(Boolean)
-        .join(' · ')
+        .join('  ')
     : [
         duration.value ? fmtDuration(duration.value) : '',
         file.value ? `${(file.value.size / 1048576).toFixed(0)} MB` : '',
       ]
         .filter(Boolean)
-        .join(' · '),
+        .join('  '),
 )
 
 // 开始前检查需要的服务（方案第 8 节“没有配置所需服务”）
@@ -528,14 +528,14 @@ let ticker: number | undefined
 const summary = computed(() => {
   if (images.value.length) return { name: `${images.value.length} 张图片`, info: modeLabel.value }
   if (textFile.value)
-    return { name: textFile.value.name, info: `${textFile.value.text.length.toLocaleString()} 字 · ${modeLabel.value}` }
+    return { name: textFile.value.name, info: `${textFile.value.text.length.toLocaleString()} 字  ${modeLabel.value}` }
   if (file.value)
     return {
       name: file.value.name,
-      info: `${(file.value.size / 1048576).toFixed(1)} MB · ${fileType.value} · ${modeLabel.value}`,
+      info: `${(file.value.size / 1048576).toFixed(1)} MB  ${fileType.value}  ${modeLabel.value}`,
     }
   // 从草稿接着处理的音视频：已经转写完，原文件不在了
-  if (job.value) return { name: job.value.fileName, info: `${job.value.type} · ${mode.value}` }
+  if (job.value) return { name: job.value.fileName, info: `${job.value.type}  ${job.value.mode}` }
   return null
 })
 
@@ -700,7 +700,7 @@ const draftLabel = computed(() => {
   if (!pendingDraft.value) return ''
   const r = fromDraft(pendingDraft.value.data, pendingDraft.value.files)
   const state = r.atConfirm ? '整理完成，尚未保存' : r.needsFile ? '需要重新导入原文件' : '处理尚未完成'
-  return `${r.job.fileName} · ${state}`
+  return `${r.job.fileName}（${state}）`
 })
 
 /** 继续：整理完的回确认页；没整理完的接着处理（已完成的步骤不重做）；音视频没转写完要重新放入原文件 */
@@ -948,15 +948,6 @@ onBeforeUnmount(() => {
           hidden
           @change="onPick"
         />
-        <p v-if="importChosen && localImages" class="notice info">
-          <ImageIcon :size="15" aria-hidden="true" />
-          <span>{{
-            notePath ? `找到 ${foundImages} / ${localImages} 张本机图片` : `笔记里有 ${localImages} 张本机图片`
-          }}</span>
-          <button v-if="foundImages < localImages" v-press class="link" :disabled="locating" @click="locateImages">
-            {{ notePath ? '重新选择' : '找到图片' }}
-          </button>
-        </p>
         <p v-for="e in errors" :key="e" class="notice">
           <CircleAlert :size="15" aria-hidden="true" /><span>{{ e }}</span>
           <button v-press="'icon'" class="icon-x" aria-label="关闭提示" @click="errors = errors.filter((x) => x !== e)">
@@ -978,7 +969,8 @@ onBeforeUnmount(() => {
           </span>
         </label>
         <p v-if="share" class="share">
-          <span>{{ [share.platform, share.author && `@${share.author}`].filter(Boolean).join(' · ') }}</span>
+          <span v-if="share.platform">{{ share.platform }}</span>
+          <span v-if="share.author">@{{ share.author }}</span>
           <span class="share-from">已从分享文字识别</span>
           <button v-press class="link" @click="restoreShareText">还原分享文字</button>
         </p>
@@ -1012,6 +1004,23 @@ onBeforeUnmount(() => {
             </button>
             <span v-if="autoPicked" class="hint">已按文件类型选择</span>
           </div>
+          <p
+            v-if="importChosen && localImages"
+            class="notice import-images"
+            :class="{ found: foundImages >= localImages }"
+          >
+            <ImageIcon :size="15" aria-hidden="true" />
+            <span>{{
+              foundImages >= localImages
+                ? `已找到 ${localImages} 张本机图片`
+                : notePath
+                  ? `找到 ${foundImages} / ${localImages} 张本机图片`
+                  : `笔记里有 ${localImages} 张本机图片`
+            }}</span>
+            <button v-if="foundImages < localImages" v-press class="link" :disabled="locating" @click="locateImages">
+              {{ notePath ? '重新选择' : '找到图片' }}
+            </button>
+          </p>
         </div>
 
         <label class="field">
@@ -1357,6 +1366,19 @@ button.thumb-region {
 }
 .notice .link {
   font-size: inherit;
+}
+.notice.import-images {
+  align-items: center;
+  margin-top: var(--sp-2);
+}
+.notice.import-images > svg:first-child {
+  margin-top: 0;
+}
+.notice.import-images.found > svg:first-child {
+  color: var(--ok);
+}
+.notice.import-images span {
+  flex: none;
 }
 
 /* ---- 表单：灰色小标题，输入框浅灰底无边框，获得焦点时一圈淡靛蓝 ---- */

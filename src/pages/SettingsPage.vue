@@ -505,7 +505,7 @@ function spendText(k: ServiceKind): string {
   // 这把密钥一次都没算过钱（没填价格）：只说用了几次，不显示金额
   if (s.unknown === s.calls) return `当前密钥已调用 ${s.calls} 次`
   const y = (v: number) => (v === 0 ? ' 0 元' : formatYuan(v))
-  return `当前密钥：本月${y(s.month)} · 累计${y(s.total)} · ${s.calls} 次调用`
+  return `当前密钥：本月${y(s.month)}，累计${y(s.total)}，共 ${s.calls} 次调用`
 }
 
 // ---- 抽出来的那张卡片：每次进入设置页都从“都没抽出”开始（页面每次重新创建） ----

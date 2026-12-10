@@ -124,7 +124,7 @@ function elapsed(s: { startedAt?: number; endedAt?: number }) {
           <span class="step-name">{{ s.status === 'running' ? `正在${STEP_LABELS[s.id]}` : STEP_LABELS[s.id] }}</span>
           <span class="step-time">{{
             s.status === 'running'
-              ? [s.startedAt ? `已用时 ${elapsed(s)}` : '', s.note].filter(Boolean).join(' · ')
+              ? [s.startedAt ? `已用时 ${elapsed(s)}` : '', s.note].filter(Boolean).join(' ')
               : s.status === 'failed'
                 ? '失败'
                 : s.status === 'done'
