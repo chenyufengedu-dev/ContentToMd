@@ -1742,3 +1742,17 @@ it('新笔记或导入笔记里读不到的本机图片显示成失效灰格子�
     '删除图片',
   ])
 })
+
+it('已保存笔记重开时，Windows 和 Mac 绝对路径本地图片也显示灰格子和删除入口，不读外部磁盘', async () => {
+  const view = await mount(
+    '前文\n\n![Mac](/Users/test/a.png)\n\n![Win](D:/test/b.png)\n\n![网图](https://example.com/c.png)\n\n后文',
+    true,
+  )
+  await view.flush()
+  expect(view.root.querySelectorAll('.tiptap .body-pic-failed')).toHaveLength(2)
+  expect([...view.root.querySelectorAll('.body-pic-remove')].map((b) => b.textContent?.trim())).toEqual([
+    '删除图片',
+    '删除图片',
+  ])
+  expect(readCover).not.toHaveBeenCalled()
+})

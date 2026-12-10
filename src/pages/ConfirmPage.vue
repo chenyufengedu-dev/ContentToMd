@@ -684,12 +684,11 @@ function onCropDone(crops: (Rect | null)[]) {
 async function loadInlineImage(src: string, wiki = false) {
   const local = !wiki && inlineImages.get(src)
   if (local) return local.file
-  if (!props.edit) {
-    if (!isLocalPath(src)) return
+  if (!isLocalPath(src)) return
+  if (!props.edit || /^[a-z]:[\\/]|^[/\\]/i.test(src)) {
     missingInline.add(src)
     throw new Error('图片未加载')
   }
-  if (/^[a-z][a-z0-9+.-]*:|^[/\\]/i.test(src)) return
   const root = notesRoot(props.config)
   const path = wiki ? src : resolveAttachment(props.edit.path, imageFilePath(src))
   try {
