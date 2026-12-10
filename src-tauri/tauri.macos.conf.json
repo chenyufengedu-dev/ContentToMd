@@ -1,7 +1,7 @@
 {
   "identifier": "com.contenttomd.desktop",
   "bundle": {
-    "targets": ["dmg"],
+    "targets": ["app", "dmg"],
     "icon": ["icons/icon.icns"],
     "createUpdaterArtifacts": true,
     "macOS": {

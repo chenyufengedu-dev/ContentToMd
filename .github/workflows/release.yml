@@ -1,0 +1,68 @@
+name: Release
+
+# 打包 Windows 和 Mac 安装包。
+# - 在 master 上推送 v 开头的标签（如 v1.1.3）：两边打包签名，建一个草稿版本，上传安装包和合并好的 latest.json。
+#   作者在 GitHub 上检查草稿、点「发布」之后才公开，用户才收到更新。
+# - 手动运行（Actions 页面点 Run workflow）：只打包，安装包放在这次运行的附件里，不建版本，用来试打包。
+# 签名私钥放在仓库 Secrets 的 TAURI_SIGNING_PRIVATE_KEY，由作者自己填，不写进仓库。
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2025
+            bundle: src-tauri/target/release/bundle/nsis/
+          - os: macos-15
+            bundle: |
+              src-tauri/target/release/bundle/dmg/*.dmg
+              src-tauri/target/release/bundle/macos/*.tar.gz*
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Preserve repository line endings on checkout
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.14.0'
+          cache: npm
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal
+      - name: Install JavaScript dependencies
+        run: npm ci --no-audit
+      - name: Build and sign
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+        with:
+          # 手动运行时不给标签名，只打包不建版本
+          tagName: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+          releaseName: ContentToMd __VERSION__
+          releaseBody: |
+            （发布前在这里写更新说明。软件内的「发现新版本」弹窗显示的就是这段文字。）
+
+            Mac 版第一次打开时会被系统拦下：打开「系统设置 → 隐私与安全性」，点「仍要打开」。
+          releaseDraft: true
+          includeUpdaterJson: true
+          updaterJsonPreferNsis: true
+      - name: Keep installers from a manual run
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: installers-${{ matrix.os }}
+          path: ${{ matrix.bundle }}
+          if-no-files-found: error
