@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest'
 import { Editor } from '@tiptap/core'
+import { DecorationSet, type ViewMutationRecord } from '@tiptap/pm/view'
 import { editorExtensions } from './extensions'
 
 const render = vi.fn()
@@ -75,4 +76,33 @@ it('渲染出流程图后点图进入编辑态；语法出错时给出提示并�
   expect(badHost.querySelector('.mermaid-preview')?.textContent).toContain('流程图有语法错误')
   expect(document.body.querySelector('[id^="dmermaid-"]')).toBeNull()
   badEditor.destroy()
+})
+
+it('修改代码块外框或 code 的属性会被忽略，不会触发编辑器反复重建死循环', () => {
+  const host = document.createElement('div')
+  document.body.append(host)
+  const editor = new Editor({
+    element: host,
+    extensions: editorExtensions(),
+    content: '```ts\nconst a = 1\n```',
+    contentType: 'markdown',
+  })
+  const node = editor.state.doc.firstChild!
+  const factory = editor.view.props.nodeViews?.codeBlock
+  if (!factory) throw new Error('缺少 codeBlock 视图工厂')
+  const view = factory(node, editor.view, () => 0, [], DecorationSet.empty)
+  const block = view.dom as HTMLElement
+  const code = view.contentDOM as HTMLElement
+  const preview = block.querySelector<HTMLElement>('.mermaid-preview')!
+  const textNode = document.createTextNode('const a = 1')
+  code.append(textNode)
+  const check = (type: ViewMutationRecord['type'], target: Node) =>
+    view.ignoreMutation?.({ type, target } as ViewMutationRecord)
+  expect(check('attributes', block)).toBe(true)
+  expect(check('attributes', code)).toBe(true)
+  expect(check('childList', preview)).toBe(true)
+  expect(check('characterData', textNode)).toBe(false)
+  expect(check('selection', code)).toBe(false)
+  view.destroy?.()
+  editor.destroy()
 })

@@ -6,6 +6,7 @@ import type { Node as PmNode } from '@tiptap/pm/model'
 import type Mermaid from 'mermaid'
 
 let mermaidReady: Promise<typeof Mermaid> | undefined
+let renderQueue: Promise<unknown> = Promise.resolve()
 let renderCount = 0
 
 /** 画图库约 2 MB，用到流程图时才加载 */
@@ -22,6 +23,16 @@ function loadMermaid() {
     })
     return mermaid
   })
+}
+
+/** 同一篇笔记有多张流程图时按顺序渲染，避免并发争抢 Mermaid 内部全局状态 */
+function renderMermaid(id: string, text: string) {
+  const run = renderQueue.then(async () => {
+    const mermaid = await loadMermaid()
+    return mermaid.render(id, text)
+  })
+  renderQueue = run.catch(() => {})
+  return run
 }
 
 const darkScheme = window.matchMedia?.('(prefers-color-scheme: dark)')
@@ -54,8 +65,7 @@ export const MermaidCodeBlock = CodeBlock.extend({
           return
         }
         const id = `mermaid-${++renderCount}`
-        loadMermaid()
-          .then((mermaid) => mermaid.render(id, text))
+        renderMermaid(id, text)
           .then(({ svg }) => {
             if (disposed || drawn !== text || !isMermaid(current)) return
             preview.innerHTML = svg
@@ -85,6 +95,7 @@ export const MermaidCodeBlock = CodeBlock.extend({
 
       // 光标在块里时显示文字；点图片也进入编辑
       const syncEditing = ({ editor: e }: { editor: Editor }) => {
+        if (disposed) return
         const pos = typeof getPos === 'function' ? getPos() : undefined
         if (pos === undefined) return
         const { from, to } = e.state.selection
@@ -118,7 +129,12 @@ export const MermaidCodeBlock = CodeBlock.extend({
           apply()
           return true
         },
-        ignoreMutation: (mutation) => preview.contains(mutation.target),
+        // 只把 code 内部文字变化和选区变化交给编辑器；外框类名、data-lang、code 类名和预览区改动一律忽略，避免触发反复重建死循环
+        ignoreMutation: (mutation) => {
+          if (mutation.type === 'selection') return false
+          if (mutation.target === code && mutation.type === 'attributes') return true
+          return !code.contains(mutation.target)
+        },
         destroy() {
           disposed = true
           window.clearTimeout(timer)

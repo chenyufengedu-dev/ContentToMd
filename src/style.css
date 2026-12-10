@@ -471,6 +471,9 @@ button.update-entry {
   overflow-x: auto;
   cursor: text;
 }
+.ProseMirror .mermaid-block > .mermaid-preview:empty {
+  display: none;
+}
 .ProseMirror[contenteditable='false'] .mermaid-block > .mermaid-preview {
   cursor: default;
 }
