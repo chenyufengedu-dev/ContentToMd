@@ -6,9 +6,10 @@
 
 Turn local videos, audio, screenshots, and documents into Markdown notes on Windows. Review the source alongside your note, then save it to Obsidian or a local folder.
 
-[Download for Windows](https://github.com/chenyufengedu-dev/ContentToMd/releases/latest) · [Release notes](https://github.com/chenyufengedu-dev/ContentToMd/releases)
+[Download for Windows / Mac](https://github.com/chenyufengedu-dev/ContentToMd/releases/latest) · [Release notes](https://github.com/chenyufengedu-dev/ContentToMd/releases)
 
 ![Windows](https://img.shields.io/badge/Windows-10%2F11%20x64-0078D4)
+![macOS](https://img.shields.io/badge/macOS-14.4%2B%20Apple%20silicon-1f2937)
 [![Version](https://img.shields.io/github/v/release/chenyufengedu-dev/ContentToMd?color=5b5bd6)](https://github.com/chenyufengedu-dev/ContentToMd/releases/latest)
 [![License](https://img.shields.io/badge/license-MIT-1f2937)](LICENSE)
 
@@ -44,7 +45,9 @@ ContentToMd shortens that distance: **drop scattered content in, let AI organize
 
 ## How to use
 
-1. **Install.** Download `ContentToMd_x.y.z_x64-setup.exe` from [Releases](https://github.com/chenyufengedu-dev/ContentToMd/releases/latest) and run it (Windows 10/11 x64).
+1. **Install.** Download the installer from [Releases](https://github.com/chenyufengedu-dev/ContentToMd/releases/latest). On Windows 10/11 x64, run `ContentToMd_x.y.z_x64-setup.exe`. On a Mac with Apple silicon (macOS 14.4 or later), open `ContentToMd_x.y.z_aarch64.dmg` and drag ContentToMd into Applications.
+
+   **The first time you open it on a Mac, macOS blocks it** because Apple can't verify it. Click "Done", then open System Settings → Privacy & Security, scroll down, and click "Open Anyway". You only need to do this once.
 2. **Set up.** Follow the onboarding to choose a library folder and enter AI keys. [DeepSeek](https://platform.deepseek.com/api_keys) handles text and images; [SiliconFlow](https://cloud.siliconflow.cn/account/ak) handles audio and video transcription: sign up → top up as needed → create and copy a key. Other compatible services can be configured in Settings.
 3. **Organize.** Drag in, paste, or choose content; pick Key Points, Refine Original, Visual Collection, or Extract Content; review and save. Supports images, audio and video, MD/TXT, text-based PDFs, and DOCX.
 **Upgrading.** If you have v0.1.0, install the current release once from GitHub. Starting with v1.0.0, you can download and install future updates from inside the app.
@@ -60,7 +63,9 @@ Notes and attachments live in the library you choose; app settings are in `%APPD
 
 **Can it download videos from platforms?** No. Save the audio or video file locally first, then drag it in.
 
-**Is there a Mac version?** Windows only for now.
+**Is there a Mac version?** Yes, for Apple silicon Macs on macOS 14.4 or later.
+
+**macOS says Apple could not verify ContentToMd.** The Mac app is not notarized by Apple yet. Click "Done" (not "Move to Trash"), then open System Settings → Privacy & Security, scroll down, and click "Open Anyway". You only need to do this once.
 
 **Windows says "Windows protected your PC" during install.** The installer does not have a Windows code signature. After checking where the installer came from, click "More info → Run anyway".
 

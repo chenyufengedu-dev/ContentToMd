@@ -6,9 +6,10 @@
 
 把本地视频、音频、截图和文档整理成 Markdown 笔记。对照原文核对后，保存到 Obsidian 或本地文件夹。
 
-[下载 Windows 正式版](https://github.com/chenyufengedu-dev/ContentToMd/releases/latest) · [更新说明](https://github.com/chenyufengedu-dev/ContentToMd/releases)
+[下载 Windows / Mac 正式版](https://github.com/chenyufengedu-dev/ContentToMd/releases/latest) · [更新说明](https://github.com/chenyufengedu-dev/ContentToMd/releases)
 
 ![Windows](https://img.shields.io/badge/Windows-10%2F11%20x64-0078D4)
+![macOS](https://img.shields.io/badge/macOS-14.4%2B%20Apple%20芯片-1f2937)
 [![Version](https://img.shields.io/github/v/release/chenyufengedu-dev/ContentToMd?color=5b5bd6)](https://github.com/chenyufengedu-dev/ContentToMd/releases/latest)
 [![License](https://img.shields.io/badge/license-MIT-1f2937)](LICENSE)
 
@@ -42,7 +43,9 @@ ContentToMd 想缩短这段距离：**把散落的内容放进来，让 AI 帮�
 
 ## 怎么用
 
-1. **安装。** 从 [Releases](https://github.com/chenyufengedu-dev/ContentToMd/releases/latest) 下载 `ContentToMd_x.y.z_x64-setup.exe` 并运行（Windows 10/11 x64）。
+1. **安装。** 从 [Releases](https://github.com/chenyufengedu-dev/ContentToMd/releases/latest) 下载安装包。Windows 10/11 x64 用 `ContentToMd_x.y.z_x64-setup.exe`，运行即可；Mac（Apple 芯片，macOS 14.4 起）用 `ContentToMd_x.y.z_aarch64.dmg`，打开后把 ContentToMd 拖进「应用程序」文件夹。
+
+   **Mac 第一次打开会被系统拦住**，提示无法验证。点「完成」，然后打开「系统设置」→「隐私与安全性」，往下拉，点「仍要打开」。只需要一次。
 2. **配置。** 跟随引导选择收藏库、填写 AI 密钥。[DeepSeek](https://platform.deepseek.com/api_keys) 用于文字和看图，[硅基流动](https://cloud.siliconflow.cn/account/ak) 用于音视频转写：注册登录 → 按需充值 → 创建并复制密钥。也可在设置中配置其他兼容服务。
 3. **整理。** 拖入、粘贴或选择内容，选用要点提炼、原文精修、视觉收藏或提取内容，检查后保存。支持图片、音视频、MD/TXT、可提取文字的 PDF 和 DOCX。
 **升级。** 已安装 v0.1.0 的用户需要从 GitHub 手动安装一次正式版。从 v1.0.0 开始，后续更新可以在软件内下载安装。
@@ -58,7 +61,9 @@ ContentToMd 想缩短这段距离：**把散落的内容放进来，让 AI 帮�
 
 **能直接下载平台视频吗？** 不能。请先准备本地音视频文件，再拖入软件。
 
-**有 Mac 版吗？** 目前只提供 Windows 版。
+**有 Mac 版吗？** 有，支持 Apple 芯片、macOS 14.4 起。
+
+**Mac 打开时提示“Apple 无法验证”怎么办？** Mac 版还没有苹果认证。点「完成」（不要点「移到废纸篓」），然后打开「系统设置」→「隐私与安全性」，往下拉，点「仍要打开」。只需要一次。
 
 **安装时提示“已保护你的电脑”怎么办？** Windows 安装包尚未做 Windows 代码签名。核对安装包来源后，点“更多信息 → 仍要运行”。
 
