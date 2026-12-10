@@ -22,6 +22,7 @@ Turn local videos, audio, screenshots, and documents into Markdown notes on Wind
 - Turn local tutorial videos or recordings into Markdown notes, review the transcript, and manually capture key frames from video.
 - Extract text from a selected area of a screenshot, review it against the original image, and save it.
 - Turn text-based PDFs or Word documents into notes and save them to Obsidian or a local folder.
+- Find notes in your library by domain or tag, then keep annotating, adding images, and editing.
 
 ## Why
 
@@ -40,6 +41,7 @@ ContentToMd shortens that distance: **drop scattered content in, let AI organize
 - **Your own API keys, pay as you go.** The app is free. AI service costs depend on the model you choose and the amount of content you process.
 - **Extract text from images.** Select the part you want and compare the extracted text with the original image.
 - **Capture key frames from video.** Save frames with your note. Keep the original video if you want to capture more later.
+- **Keep editing in your library.** Filter and search notes by domain and tag. Annotate the text (highlight, underline, or wavy line), and insert, paste, or drag images. If a file was changed elsewhere, or you have unsaved edits from last time, compare the two versions before choosing one.
 
 ![ContentToMd note editor](assets/screenshots/note.png)
 
@@ -48,16 +50,17 @@ ContentToMd shortens that distance: **drop scattered content in, let AI organize
 1. **Install.** Download the installer from [Releases](https://github.com/chenyufengedu-dev/ContentToMd/releases/latest). On Windows 10/11 x64, run `ContentToMd_x.y.z_x64-setup.exe`. On a Mac with Apple silicon (macOS 14.4 or later), open `ContentToMd_x.y.z_aarch64.dmg` and drag ContentToMd into Applications.
 
    **The first time you open it on a Mac, macOS blocks it** because Apple can't verify it. Click "Done", then open System Settings → Privacy & Security, scroll down, and click "Open Anyway". You only need to do this once.
+
 2. **Set up.** Follow the onboarding to choose a library folder and enter AI keys. [DeepSeek](https://platform.deepseek.com/api_keys) handles text and images; [SiliconFlow](https://cloud.siliconflow.cn/account/ak) handles audio and video transcription: sign up → top up as needed → create and copy a key. Other compatible services can be configured in Settings.
 3. **Organize.** Drag in, paste, or choose content; pick Key Points, Refine Original, Visual Collection, or Extract Content; review and save. Supports images, audio and video, MD/TXT, text-based PDFs, and DOCX.
-**Upgrading.** If you have v0.1.0, install the current release once from GitHub. Starting with v1.0.0, you can download and install future updates from inside the app.
 
+**Upgrading.** When a new version is available, the app tells you and installs it in one click. Your settings, keys, and library are kept.
 
 ## Data and privacy
 
-When processing, the current content, your instructions, and your domain and tag names are sent to the AI service you configured. The text of your other notes is not sent. Keys are stored only in the local Windows Credential Manager.
+When processing, the current content, your instructions, and your domain and tag names are sent to the AI service you configured. The text of your other notes is not sent. Keys are stored only on your computer: in Windows Credential Manager on Windows, and encrypted in the app's own settings folder on Mac.
 
-Notes and attachments live in the library you choose; app settings are in `%APPDATA%\ContentToMd\`. Upgrading in place keeps your data. Uninstalling keeps your library and removes the app's own data and keys.
+Notes and attachments live in the library you choose. App settings are in `%APPDATA%\ContentToMd\` on Windows and `~/Library/Application Support/ContentToMd/` on Mac. Upgrading keeps your data. Uninstalling on Windows keeps your library and removes the app's own data and keys. On Mac, move the app to the Trash; the settings folder is not removed automatically, so delete it yourself if you no longer need it.
 
 ## FAQ
 

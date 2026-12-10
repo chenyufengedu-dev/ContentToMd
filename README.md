@@ -4,7 +4,7 @@
 
 **收藏不再散落，让值得留下的内容进入自己的知识库。**
 
-把本地视频、音频、截图和文档整理成 Markdown 笔记。对照原文核对后，保存到 Obsidian 或本地文件夹。
+把本地视频、音频、截图和文档整理成 Markdown 笔记。对照原文核对后，保存到 Obsidian 或本地文件夹，之后也能在软件里浏览、搜索和编辑。
 
 [下载 Windows / Mac 正式版](https://github.com/chenyufengedu-dev/ContentToMd/releases/latest) · [更新说明](https://github.com/chenyufengedu-dev/ContentToMd/releases)
 
@@ -20,6 +20,7 @@
 - 把本地教程视频或录音转成 Markdown 笔记，核对转写稿，并手动截取视频中的关键画面。
 - 提取截图中指定范围的文字，逐张对照原图，确认后保存。
 - 把可提取文字的 PDF 或 Word 文档整理成笔记，保存到 Obsidian 或本地文件夹。
+- 在收藏库里按领域、标签找回笔记，继续标注重点、插图和修改。
 
 ## 为什么做它
 
@@ -38,6 +39,7 @@ ContentToMd 想缩短这段距离：**把散落的内容放进来，让 AI 帮�
 - **用自己的密钥，按量付费。** 软件免费，AI 服务按用量计费，费用取决于所选模型和素材长度。
 - **提取图片文字。** 框选想保留的范围，提取后逐张对照原图。
 - **手动截取视频画面。** 截图随笔记保存。选择保留原视频后，重开笔记还可以补截。
+- **收藏库里继续编辑。** 按领域、标签筛选和搜索笔记；正文可以标注重点（高亮、下划线或波浪线），插入、粘贴和拖动图片。文件在别处被改过、或有上次没保存的修改时，可以对比两版再决定留哪一版。
 
 ![ContentToMd 笔记编辑界面](assets/screenshots/note.png)
 
@@ -46,16 +48,17 @@ ContentToMd 想缩短这段距离：**把散落的内容放进来，让 AI 帮�
 1. **安装。** 从 [Releases](https://github.com/chenyufengedu-dev/ContentToMd/releases/latest) 下载安装包。Windows 10/11 x64 用 `ContentToMd_x.y.z_x64-setup.exe`，运行即可；Mac（Apple 芯片，macOS 14.4 起）用 `ContentToMd_x.y.z_aarch64.dmg`，打开后把 ContentToMd 拖进「应用程序」文件夹。
 
    **Mac 第一次打开会被系统拦住**，提示无法验证。点「完成」，然后打开「系统设置」→「隐私与安全性」，往下拉，点「仍要打开」。只需要一次。
+
 2. **配置。** 跟随引导选择收藏库、填写 AI 密钥。[DeepSeek](https://platform.deepseek.com/api_keys) 用于文字和看图，[硅基流动](https://cloud.siliconflow.cn/account/ak) 用于音视频转写：注册登录 → 按需充值 → 创建并复制密钥。也可在设置中配置其他兼容服务。
 3. **整理。** 拖入、粘贴或选择内容，选用要点提炼、原文精修、视觉收藏或提取内容，检查后保存。支持图片、音视频、MD/TXT、可提取文字的 PDF 和 DOCX。
-**升级。** 已安装 v0.1.0 的用户需要从 GitHub 手动安装一次正式版。从 v1.0.0 开始，后续更新可以在软件内下载安装。
 
+**升级。** 有新版本时，软件里会提示，点一下就能下载安装，设置、密钥和收藏库都会保留。
 
 ## 数据与隐私
 
-处理时，本次内容、整理要求和领域、标签名称会发给你配置的 AI 服务；不发送其他笔记正文。密钥只保存在本机 Windows 凭据管理器中。
+处理时，本次内容、整理要求和领域、标签名称会发给你配置的 AI 服务；不发送其他笔记正文。密钥只保存在本机：Windows 存在凭据管理器里，Mac 加密后存在软件自己的配置文件夹里。
 
-笔记和附件在你选择的收藏库，软件配置在 `%APPDATA%\ContentToMd\`。覆盖升级保留数据；卸载时保留收藏库，清除软件自身数据和密钥。
+笔记和附件在你选择的收藏库。软件配置在 Windows 的 `%APPDATA%\ContentToMd\`、Mac 的 `~/Library/Application Support/ContentToMd/`。升级会保留数据。Windows 卸载时保留收藏库，清除软件自身数据和密钥；Mac 把软件移到废纸篓即可，配置文件夹不会自动删除，不再需要时可以手动删掉。
 
 ## 常见问题
 
@@ -73,7 +76,7 @@ ContentToMd 想缩短这段距离：**把散落的内容放进来，让 AI 帮�
 
 ## English
 
-ContentToMd is a Windows desktop tool that turns saved content into Markdown notes.
+ContentToMd is a desktop tool for Windows and Mac that turns saved content into Markdown notes.
 It supports local video and audio files, screenshots, text-based PDFs, DOCX documents, and Markdown or plain text files.
 Review and edit the generated notes alongside the source before saving them.
 Save notes and attachments directly to an Obsidian vault or a local folder.
