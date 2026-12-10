@@ -578,4 +578,53 @@ describe('只补信息：语音转写分段', () => {
     expect(p).toContain('paragraphs')
     expect(p).not.toContain(DEFAULT_PROMPTS.提取内容)
   })
+  it('导入笔记的整理方式可原样写入并重新读出', () => {
+    const md = buildMarkdown(
+      {
+        title: '设计速查',
+        domainId: 1,
+        tags: ['设计'],
+        keywords: ['圆角'],
+        summary: '一句摘要',
+        body: '原样正文',
+        image_captions: [],
+      },
+      {
+        domain: '为人处世',
+        type: '文字',
+        mode: '导入笔记',
+        source: '',
+        platform: '',
+        author: '作者甲',
+        created: '2026-12-10',
+        collectedAt: '2026-12-10T00:00:00.000Z',
+        cover: '',
+        video: '',
+      },
+    )
+    expect(md).toContain('mode: 导入笔记')
+    expect(md).not.toContain('内容来自语音转写')
+    const parsed = parseNoteFile({
+      path: '为人处世/设计速查.md',
+      stem: '设计速查',
+      title: '设计速查',
+      domain: '为人处世',
+      kind: '文字',
+      mode: '导入笔记',
+      tags: ['设计'],
+      keywords: ['圆角'],
+      summary: '一句摘要',
+      source: '',
+      platform: '',
+      author: '作者甲',
+      created: '2026-12-10',
+      collectedAt: '2026-12-10T00:00:00.000Z',
+      cover: '',
+      video: '',
+      transcript: '',
+      content: '原样正文',
+      originalText: md,
+    })
+    expect(parsed.mode).toBe('导入笔记')
+  })
 })

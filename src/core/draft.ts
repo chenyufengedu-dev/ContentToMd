@@ -9,7 +9,7 @@ export const DRAFT_JSON = 'draft.json'
 export interface DraftData {
   version: 1
   savedAt: number
-  job: Omit<Job, 'steps' | 'wavChunks' | 'images' | 'preview'> & {
+  job: Omit<Job, 'steps' | 'wavChunks' | 'images' | 'bodyImages' | 'preview'> & {
     steps: Pick<StepState, 'id' | 'status'>[]
     images?: ({ name: string; type: string } & Pick<JobImage, 'autoCrop' | 'crop' | 'width' | 'region'>)[]
   }
@@ -17,9 +17,9 @@ export interface DraftData {
 
 /** 图片原文件另存，草稿里只记文件名 */
 export function toDraft(job: Job): { data: DraftData; files: { name: string; blob: Blob }[] } {
-  // 音频片段、预览文字只在处理中有用；压缩给看图服务的图很大，恢复后重新生成
+  // 音频片段、预览文字只在处理中有用；压缩给看图服务的图很大，恢复后重新生成；正文图片不进草稿，恢复后按失效图片显示
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const { wavChunks, images, preview, steps, ...rest } = job
+  const { wavChunks, images, bodyImages, preview, steps, ...rest } = job
   return {
     data: {
       version: 1,
@@ -61,6 +61,8 @@ export function fromDraft(
       region: i.region,
     })),
   }
+  // 兼容旧版草稿文件里可能残留的非 Blob 正文图片字段
+  if ('bodyImages' in job) delete job.bodyImages
   const organized = !!job.draft && job.steps.every((s) => s.status === 'done')
   // 图片：压缩版没存，没整理完时“读取图片”要重做
   if (job.images && !organized) job.steps.forEach((s) => (s.status = 'pending'))

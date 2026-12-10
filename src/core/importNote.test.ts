@@ -27,7 +27,16 @@ describe('导入笔记', () => {
   })
 
   it('数出正文里的本机图片，网址和别的文件不算', () => {
-    const body = '![a](assets/a.png)\n![b](https://x.com/b.png)\n[文档](other.md)\n![a](assets/a.png)'
-    expect(localImagePaths(body)).toEqual(['assets/a.png'])
+    const body =
+      '![a](assets/a.png)\n![b](https://x.com/b.png)\n[文档](other.md)\n![a](assets/a.png)\n![图](assets/my%20pic.svg)'
+    expect(localImagePaths(body)).toEqual(['assets/a.png', 'assets/my pic.svg'])
+  })
+
+  it('按扩展名补齐导入图片的 MIME 类型，SVG 不会变空导致空白', async () => {
+    const { imageMimeType } = await import('./importNote')
+    expect(imageMimeType('icons/logo.svg')).toBe('image/svg+xml')
+    expect(imageMimeType('a/B.JPG')).toBe('image/jpeg')
+    expect(imageMimeType('a/c.png')).toBe('image/png')
+    expect(imageMimeType('a/unknown.bin')).toBe('')
   })
 })

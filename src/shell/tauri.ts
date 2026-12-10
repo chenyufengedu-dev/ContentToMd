@@ -15,7 +15,7 @@ import { DRAFT_JSON, toDraft, type DraftData } from '../core/draft'
 import { parseUsage, type UsageRecord } from '../core/cost'
 import { parseNoteList } from '../core/library'
 import { parseNoteFile } from '../core/note'
-import { collectBodyImages, takeLeadingTitle } from '../core/importNote'
+import { collectBodyImages, imageMimeType, takeLeadingTitle } from '../core/importNote'
 import { NoteRecoverySchema, type NoteRecovery, type RecoveryAsset, type RecoveryMedia } from '../core/noteRecovery'
 
 export const readClipboard = (includeHtml = false) =>
@@ -168,7 +168,9 @@ export async function prepareImportNote(name: string, text: string, notePath?: s
   const { title, body } = takeLeadingTitle(note.content)
   const { body: rebased, images } = await collectBodyImages(body, async (rel) => {
     if (!notePath) throw new Error('不知道笔记位置')
-    return new Blob([await invoke<ArrayBuffer>('read_import_file', { note: notePath, rel })])
+    return new Blob([await invoke<ArrayBuffer>('read_import_file', { note: notePath, rel })], {
+      type: imageMimeType(rel),
+    })
   })
   return {
     body: rebased,

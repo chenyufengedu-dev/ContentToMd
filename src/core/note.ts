@@ -18,6 +18,9 @@ import domainSuggestion from '../prompts/_领域建议.md?raw'
 
 export type Mode = '原文精修' | '要点提炼' | '视觉收藏' | '提取内容'
 export const MODES: Mode[] = ['要点提炼', '原文精修', '视觉收藏', '提取内容']
+/** 笔记文件里记录的整理方式：除四种 AI 整理方式外，还包括「导入笔记」（正文原样、只补信息，不单独配指令） */
+export type NoteMode = Mode | '导入笔记'
+export const NOTE_MODES: readonly NoteMode[] = [...MODES, '导入笔记']
 export type SourceType = '文字' | '图片' | '音频' | '视频' | '文档'
 
 /** 自动预选（方案第 9.1 节）：音视频 → 要点提炼；只有图片 → 视觉收藏；其他 → 原文精修 */
@@ -313,7 +316,7 @@ export function parseAiResult(
 export interface NoteMeta {
   domain: string
   type: SourceType
-  mode: Mode
+  mode: NoteMode
   source: string
   platform: string
   author: string
@@ -455,8 +458,8 @@ export function buildMarkdown(d: NoteDraft, m: NoteMeta, images: NoteImage[] = [
   ]
   const parts = [fm.join('\n')]
   if (d.summary) parts.push(`> [!summary] 这条讲什么\n> ${d.summary.replace(/\n+/g, ' ')}`)
-  // 来源说明由程序加，不交给 AI；提取内容只留原文，不加说明
-  if (m.mode !== '提取内容') {
+  // 来源说明由程序加，不交给 AI；提取内容和导入笔记只留原文，不加说明
+  if (m.mode !== '提取内容' && m.mode !== '导入笔记') {
     if (m.type === '音频' || (m.type === '视频' && m.mode !== '视觉收藏'))
       parts.push('> [!note] 内容来自语音转写，没有分析画面。')
     if (m.type === '图片') parts.push('> [!note] 仅根据图片整理。')
@@ -532,7 +535,7 @@ export function parseNoteFile(raw: unknown) {
     ...f,
     title: appNote ? noteTitle(f.title, f.stem) : f.title,
     kind: SOURCE_TYPES.find((t) => t === f.kind) ?? ('文字' as SourceType),
-    mode: MODES.find((m) => m === f.mode) ?? ('要点提炼' as Mode),
+    mode: NOTE_MODES.find((m) => m === f.mode) ?? ('要点提炼' as NoteMode),
   }
 }
 export type NoteFile = ReturnType<typeof parseNoteFile>

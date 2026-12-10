@@ -1708,3 +1708,33 @@ it('每张读不到的正文图片可以单独删除，只删这一张', async (
   await view.flush()
   expect(view.root.querySelectorAll('.tiptap .body-pic-failed')).toHaveLength(1)
 })
+
+it('导入笔记不显示原文对照也不写原文附件，保存和重开都保留导入笔记与摘要', async () => {
+  vi.mocked(writeNote).mockResolvedValue('为人处世/旧标题.md')
+  const fresh = await mount('原样正文', false, undefined, undefined, undefined, '', '导入笔记', '文字', '原样正文')
+  expect(fresh.root.querySelector('label.summary')).not.toBeNull()
+  expect([...fresh.root.querySelectorAll<HTMLButtonElement>('.tab')].map((b) => b.textContent?.trim())).toEqual([
+    '属性信息',
+  ])
+  expect(fresh.root.textContent).toContain('导入笔记')
+  fresh.save.click()
+  await fresh.flush()
+  expect(writeAttachment).not.toHaveBeenCalled()
+  expect(vi.mocked(writeNote).mock.calls[0][3]).toContain('mode: 导入笔记')
+
+  app?.unmount()
+  document.body.replaceChildren()
+  const reopened = await mount('原样正文', true, undefined, undefined, undefined, '', '导入笔记', '文字')
+  expect(reopened.root.querySelector('label.summary')).not.toBeNull()
+  expect(reopened.root.textContent).toContain('导入笔记')
+})
+
+it('新笔记或导入笔记里读不到的本机图片显示成失效灰格子和删除入口，不露出编辑按钮', async () => {
+  const view = await mount('前文\n\n![丢了](assets/gone.png)\n\n![](附件/正文图片-1.png)\n\n后文', false)
+  await view.flush()
+  const failed = view.root.querySelectorAll('.tiptap .body-pic-failed')
+  expect(failed).toHaveLength(2)
+  const frame = failed[0].closest('.body-pic') as HTMLElement
+  expect(frame.querySelector('.pic-tools, .pic-menu, .pic-resize, .frame-remove')).toBeNull()
+  expect(view.root.querySelectorAll('.body-pic-remove')).toHaveLength(2)
+})

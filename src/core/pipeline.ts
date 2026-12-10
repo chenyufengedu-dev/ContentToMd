@@ -23,6 +23,7 @@ import {
   titleFromText,
   type Mode,
   type NoteDraft,
+  type NoteMode,
   type Prompts,
   type SourceType,
 } from './note'
@@ -64,7 +65,7 @@ export interface JobImage {
 export interface Job {
   fileName: string
   type: SourceType
-  mode: Mode
+  mode: NoteMode
   steps: StepState[]
   // 每一步的结果
   wavChunks?: Blob[]
@@ -105,7 +106,7 @@ export function newJob(fileName: string, type: SourceType, mode: Mode): Job {
 }
 
 /** MD / TXT（F07）、PDF / Word（F15、F16，type 为“文档”）：放入时已经解出文字，只剩整理一步；文字放在 transcript，确认页的原文对照照常用 */
-export function newTextJob(fileName: string, text: string, mode: Mode, type: SourceType = '文字'): Job {
+export function newTextJob(fileName: string, text: string, mode: NoteMode, type: SourceType = '文字'): Job {
   return { fileName, type, mode, steps: [{ id: 'organize', status: 'pending' }], transcript: text }
 }
 
@@ -189,7 +190,10 @@ function call<T>(fn: () => Promise<T>, ctx: RunContext, step: StepState): Promis
 
 /** 从第一个没完成的步骤开始跑到底；出错时把该步标为失败并抛出 */
 export async function runJob(job: Job, ctx: RunContext): Promise<void> {
-  const system = buildSystemPrompt(ctx.prompts, job.mode, ctx.config.domains, ctx.existingTags)
+  const system =
+    job.mode === '导入笔记'
+      ? buildMetaPrompt(ctx.prompts, ctx.config.domains, ctx.existingTags, false)
+      : buildSystemPrompt(ctx.prompts, job.mode, ctx.config.domains, ctx.existingTags)
   if (job.organizePrompt !== system && (job.organizePrompt !== undefined || job.chunkResults !== undefined)) {
     const old = job.steps.find((step) => step.id === 'organize')
     if (old) old.status = 'pending'
@@ -289,11 +293,11 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState) => Prom
       }
       if (!isServiceConfigured(ctx.config.services.text)) throw new AppError('auth', '请先在设置中配置文字整理服务。')
     }
-    // 文字和音视频的提取内容：正文用原文，AI 只补标题、领域、标签等（音视频另给分段位置），不改一个字
-    if (job.mode === '提取内容' && !images) {
+    // 文字和音视频的提取内容、以及导入笔记：正文用原文，AI 只补标题、领域、标签等（音视频另给分段位置），不改一个字
+    if ((job.mode === '提取内容' || job.mode === '导入笔记') && !images) {
       const text = (job.transcript ?? '').trim()
       if (!text) throw new AppError('no_text', '没有可提取的文字。')
-      const problem = lengthProblem(job.mode, text.length)
+      const problem = lengthProblem(job.mode === '导入笔记' ? '提取内容' : job.mode, text.length)
       if (problem) throw new AppError('too_long', problem)
       job.draft = {
         title: titleFromText(text, job.fileName),
@@ -313,9 +317,11 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState) => Prom
         if (own.title) draft.title = own.title
         draft.tags = mergeLabels(own.tags, draft.tags, 8)
         draft.keywords = mergeLabels(own.keywords, draft.keywords, 12)
-      } else job.draft!.summary = '' // 提取内容不写摘要（确认页也不显示）
+      }
+      if (job.mode === '提取内容') job.draft!.summary = '' // 提取内容不写摘要（确认页也不显示）
       return
     }
+    const mode: Mode = job.mode === '导入笔记' ? '提取内容' : job.mode
     const system = job.organizePrompt!
     const kind = images ? 'vision' : 'text'
     const extra = { shareText: job.shareText, request: job.request }
@@ -324,10 +330,10 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState) => Prom
       ctx.onUpdate()
     }
     if (!images) {
-      const problem = lengthProblem(job.mode, job.transcript!.length)
+      const problem = lengthProblem(mode, job.transcript!.length)
       if (problem) throw new AppError('too_long', problem)
       // 原文精修要把全文重写一遍，太长时一次装不稳（会被悄悄改成摘要），分块并行精修
-      if (job.mode === '原文精修' && job.transcript!.length > REFINE_SINGLE_MAX)
+      if (mode === '原文精修' && job.transcript!.length > REFINE_SINGLE_MAX)
         return organizeInChunks(job, ctx, step, system, extra, onText)
     }
     const user = images

@@ -31,6 +31,7 @@ import {
 } from '../core/config'
 import type { Job } from '../core/pipeline'
 import { resolveAttachment } from '../core/library'
+import { isLocalPath } from '../core/importNote'
 import {
   buildMarkdown,
   INLINE_IMAGE_FILE_PREFIX,
@@ -243,7 +244,9 @@ const transcript = props.job.transcript ?? ''
 /** 提取内容：图片显示原图对照；视频只显示口播稿，不出现原图对照 */
 const extracting = computed(() => props.job.mode === '提取内容')
 const imageCompare = computed(() => extracting.value && (props.job.images?.length ?? 0) > 0)
-const textCompare = computed(() => !extracting.value && !!transcript && !imageCompare.value)
+const textCompare = computed(
+  () => !extracting.value && props.job.mode !== '导入笔记' && !!transcript && !imageCompare.value,
+)
 const imageTexts = computed(() => props.job.draft?.image_texts ?? [])
 const missingImages = computed(() => imageTexts.value.flatMap((text, i) => (text.trim() ? [] : [i + 1])))
 const missingImagesText = computed(() => {
@@ -684,7 +687,12 @@ function onCropDone(crops: (Rect | null)[]) {
 async function loadInlineImage(src: string, wiki = false) {
   const local = !wiki && inlineImages.get(src)
   if (local) return local.file
-  if (!props.edit || /^[a-z][a-z0-9+.-]*:|^[/\\]/i.test(src)) return
+  if (!props.edit) {
+    if (!isLocalPath(src)) return
+    missingInline.add(src)
+    throw new Error('图片未加载')
+  }
+  if (/^[a-z][a-z0-9+.-]*:|^[/\\]/i.test(src)) return
   const root = notesRoot(props.config)
   const path = wiki ? src : resolveAttachment(props.edit.path, imageFilePath(src))
   try {
@@ -1702,7 +1710,7 @@ onBeforeUnmount(() => {
         </label>
         <p v-if="titleMissing" class="field-error">请填写标题。</p>
 
-        <label v-if="!extracting || job.imported" class="editable summary" style="view-transition-name: note-summary">
+        <label v-if="!extracting" class="editable summary" style="view-transition-name: note-summary">
           <textarea v-model="form.summary" rows="1" aria-label="这条讲什么" placeholder="用一句话概括内容" />
           <Pencil class="edit-hint" :size="16" duotone aria-hidden="true" />
         </label>
@@ -2182,7 +2190,7 @@ onBeforeUnmount(() => {
                 </div>
                 <div v-if="!edit?.meta.presentKeys || edit.meta.presentKeys.includes('mode')" class="fact">
                   <dt><FileText :size="16" />整理方式</dt>
-                  <dd>{{ job.imported ? '导入笔记' : job.mode }}</dd>
+                  <dd>{{ job.mode }}</dd>
                 </div>
                 <div v-if="fromSpeech && !edit" class="fact">
                   <dt><Mic :size="16" />内容来自</dt>
@@ -2585,34 +2593,6 @@ onBeforeUnmount(() => {
 .body :deep(pre code) {
   padding: 0;
   background: none;
-}
-/* 流程图：平时只显示图，光标进到块里时下方出现文字（见 editor/mermaidBlock.ts） */
-.body :deep(.mermaid-block) {
-  margin: var(--sp-2) 0;
-}
-.body :deep(.mermaid-block > .mermaid-preview) {
-  display: flex;
-  justify-content: center;
-  padding: var(--sp-4);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  overflow-x: auto;
-  cursor: text;
-}
-.body :deep(.mermaid-preview svg) {
-  max-width: 100%;
-  height: auto;
-}
-.body :deep(.mermaid-preview.mermaid-error) {
-  justify-content: flex-start;
-  font-size: var(--fs-md);
-  color: var(--muted);
-}
-.body :deep(.mermaid-block > pre) {
-  display: none;
-}
-.body :deep(.mermaid-block.is-editing > pre) {
-  display: block;
 }
 .body :deep(hr) {
   border: 0;

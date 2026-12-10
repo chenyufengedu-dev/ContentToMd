@@ -8,7 +8,7 @@ import { defaultConfig } from '../core/config'
 import { DEFAULT_PROMPTS } from '../core/defaultPrompts'
 import { readDocx, readPdf } from '../core/docText'
 import { runJob } from '../core/pipeline'
-import { loadDraft, writeNote, guardClose, listVaultTags, writeClipboard } from '../shell/tauri'
+import { loadDraft, writeNote, guardClose, listVaultTags, writeClipboard, prepareImportNote } from '../shell/tauri'
 
 vi.mock('../shell/tauri', () => ({
   loadDraft: vi.fn().mockResolvedValue(null),
@@ -23,6 +23,14 @@ vi.mock('../shell/tauri', () => ({
   writeAttachment: vi.fn().mockResolvedValue('附件/2026-11/测试-原文.txt'),
   writeNote: vi.fn().mockResolvedValue('为人处世/测试.md'),
   noteDestination: vi.fn(async (_root: string, domain: string) => domain),
+  locateImportNote: vi.fn().mockResolvedValue(null),
+  prepareImportNote: vi.fn().mockResolvedValue({
+    body: '原样正文',
+    images: [],
+    source: 'https://example.com/note',
+    author: '原作者',
+    facts: { title: '自带标题', tags: ['设计'], keywords: ['圆角'] },
+  }),
 }))
 vi.mock('../core/docText', async (original) => ({
   ...(await original<typeof DocText>()),
@@ -470,4 +478,78 @@ it('草稿恢复后返回修改仍保留图片框选范围', async () => {
   click('返回修改')
   await flush()
   expect(root.querySelector('.region-mark')?.textContent).toBe('已框选')
+})
+
+it('导入笔记保留原笔记作者和导入笔记方式，取消后再次开始沿用同一任务', async () => {
+  const { root, pick } = await mount()
+  pick('设计规范.md', Promise.resolve(bytes('# 自带标题\n\n原样正文')))
+  await flush()
+  const importBtn = [...root.querySelectorAll<HTMLButtonElement>('.mode')].find(
+    (b) => b.textContent?.trim() === '导入笔记',
+  )
+  if (!importBtn) throw new Error('缺少导入笔记按钮')
+  importBtn.click()
+  await flush()
+
+  vi.mocked(runJob).mockImplementationOnce(async (job) => {
+    expect(job.mode).toBe('导入笔记')
+    expect(job.author).toBe('原作者')
+    expect(job.source).toBe('https://example.com/note')
+    const { AppError } = await import('../core/errors')
+    throw new AppError('cancelled', '已取消')
+  })
+  root.querySelector<HTMLButtonElement>('.start')!.click()
+  await vi.waitFor(() => expect(runJob).toHaveBeenCalledTimes(1))
+  await vi.waitFor(() => expect(root.querySelector<HTMLButtonElement>('.start')?.disabled).toBe(false))
+
+  vi.mocked(runJob).mockImplementationOnce(async (job) => {
+    expect(job.mode).toBe('导入笔记')
+    expect(job.author).toBe('原作者')
+    throw new Error('测试结束')
+  })
+  root.querySelector<HTMLButtonElement>('.start')!.click()
+  await vi.waitFor(() => expect(runJob).toHaveBeenCalledTimes(2))
+  expect(prepareImportNote).toHaveBeenCalledTimes(1)
+})
+
+it('选了导入笔记后再换放非 Markdown 文件，自动取消导入笔记选中态', async () => {
+  const { root, pick } = await mount()
+  pick('原稿.md', Promise.resolve(bytes('# 标题\n\n正文')))
+  await flush()
+  const findImport = () =>
+    [...root.querySelectorAll<HTMLButtonElement>('.mode')].find((b) => b.textContent?.trim() === '导入笔记')!
+  findImport().click()
+  await flush()
+  expect(findImport().classList.contains('on')).toBe(true)
+
+  pick('纯文本.txt', Promise.resolve(bytes('一段普通文字')))
+  await flush()
+  expect(findImport().disabled).toBe(true)
+  expect(findImport().classList.contains('on')).toBe(false)
+
+  vi.mocked(runJob).mockImplementationOnce(async (job) => {
+    expect(job.imported).toBeUndefined()
+    expect(job.mode).toBe('原文精修')
+    throw new Error('测试结束')
+  })
+  root.querySelector<HTMLButtonElement>('.start')!.click()
+  await vi.waitFor(() => expect(runJob).toHaveBeenCalledTimes(1))
+  expect(prepareImportNote).not.toHaveBeenCalled()
+})
+
+it('视频选提取内容时，只配了语音转写服务就能开始处理，不强制要求文字服务', async () => {
+  const { root, pick, config } = await mount()
+  config.services.text.apiKey = ''
+  config.services.asr.apiKey = 'asr-only'
+  pick('演示.mp4')
+  await flush()
+  const extractBtn = [...root.querySelectorAll<HTMLButtonElement>('.mode')].find(
+    (b) => b.textContent?.trim() === '提取内容',
+  )
+  if (!extractBtn) throw new Error('视频缺少提取内容按钮')
+  extractBtn.click()
+  await flush()
+  const button = root.querySelector<HTMLButtonElement>('.actions .primary')!
+  expect(button.textContent).toContain('开始处理')
+  expect(button.disabled).toBe(false)
 })

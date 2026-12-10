@@ -12,10 +12,11 @@ let renderCount = 0
 function loadMermaid() {
   mermaidReady ??= import('mermaid').then(({ default: mermaid }) => mermaid)
   return mermaidReady.then((mermaid) => {
-    // 配色跟着软件的深浅色走，每次画图前按当前模式设一次
+    // 配色跟着软件的深浅色走，每次画图前按当前模式设一次；关闭自带报错图，避免往 body 塞残留节点
     mermaid.initialize({
       startOnLoad: false,
       securityLevel: 'strict',
+      suppressErrorRendering: true,
       theme: darkScheme?.matches ? 'dark' : 'neutral',
       fontFamily: 'inherit',
     })
@@ -41,8 +42,10 @@ export const MermaidCodeBlock = CodeBlock.extend({
       let current = node
       let drawn = ''
       let timer: number | undefined
+      let disposed = false
 
       const draw = (force = false) => {
+        if (disposed || !isMermaid(current)) return
         const text = current.textContent.trim()
         if (text === drawn && !force) return
         drawn = text
@@ -54,13 +57,14 @@ export const MermaidCodeBlock = CodeBlock.extend({
         loadMermaid()
           .then((mermaid) => mermaid.render(id, text))
           .then(({ svg }) => {
-            if (drawn !== text) return
+            if (disposed || drawn !== text || !isMermaid(current)) return
             preview.innerHTML = svg
             preview.classList.remove('mermaid-error')
           })
           .catch(() => {
             document.getElementById(id)?.remove()
-            if (drawn !== text) return
+            document.getElementById(`d${id}`)?.remove()
+            if (disposed || drawn !== text || !isMermaid(current)) return
             preview.textContent = '流程图有语法错误，图没有更新。'
             preview.classList.add('mermaid-error')
           })
@@ -115,6 +119,7 @@ export const MermaidCodeBlock = CodeBlock.extend({
         },
         ignoreMutation: (mutation) => preview.contains(mutation.target),
         destroy() {
+          disposed = true
           window.clearTimeout(timer)
           editor.off('selectionUpdate', syncEditing)
           darkScheme?.removeEventListener('change', redraw)

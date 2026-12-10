@@ -457,3 +457,35 @@ button.update-entry {
     visibility: hidden;
   }
 }
+
+/* 流程图块：确认页正文和版本对比预览共用（见 src/editor/mermaidBlock.ts） */
+.ProseMirror .mermaid-block {
+  margin: var(--sp-2) 0;
+}
+.ProseMirror .mermaid-block > .mermaid-preview {
+  display: flex;
+  justify-content: center;
+  padding: var(--sp-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  overflow-x: auto;
+  cursor: text;
+}
+.ProseMirror[contenteditable='false'] .mermaid-block > .mermaid-preview {
+  cursor: default;
+}
+.ProseMirror .mermaid-preview svg {
+  max-width: 100%;
+  height: auto;
+}
+.ProseMirror .mermaid-preview.mermaid-error {
+  justify-content: flex-start;
+  font-size: var(--fs-md);
+  color: var(--muted);
+}
+.ProseMirror .mermaid-block > pre {
+  display: none;
+}
+.ProseMirror .mermaid-block.is-editing > pre {
+  display: block;
+}

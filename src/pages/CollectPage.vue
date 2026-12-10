@@ -434,6 +434,7 @@ function clearFile() {
   longOk = false
   notePath.value = undefined
   foundImages.value = 0
+  importChosen.value = false
 }
 /** keepDraftFile：从草稿恢复前清空界面时，不能把草稿也删了 */
 function clearContent(keepDraftFile = false) {
@@ -509,6 +510,8 @@ const itemInfo = computed(() =>
 // 开始前检查需要的服务（方案第 8 节“没有配置所需服务”）
 const missingService = computed<ServiceKind | null>(() => {
   if (kind.value === '视频' && mode.value === '视觉收藏') return null
+  if ((kind.value === '视频' || kind.value === '音频') && mode.value === '提取内容')
+    return isServiceConfigured(props.config.services.asr) ? null : 'asr'
   const need: ServiceKind[] =
     kind.value === '图片' ? ['vision'] : kind.value === '文字' || kind.value === '文档' ? ['text'] : ['asr', 'text']
   return need.find((k) => !isServiceConfigured(props.config.services[k])) ?? null
@@ -566,12 +569,12 @@ async function start() {
     return
   }
   // 取消后再开始：同样的内容、同一种整理方式时沿用已完成的步骤
-  const same = job.value && job.value.mode === mode.value && !!job.value.imported === importChosen.value
+  const same = job.value && (importChosen.value ? job.value.mode === '导入笔记' : job.value.mode === mode.value)
   if (!same && importChosen.value && textFile.value) {
     const current = textFile.value
     try {
       const note = await prepareImportNote(current.name, current.text, notePath.value)
-      const imported = newTextJob(current.name, note.body, '提取内容')
+      const imported = newTextJob(current.name, note.body, '导入笔记')
       Object.assign(imported, { imported: note.facts, bodyImages: note.images, author: note.author })
       if (!source.value.trim() && note.source) source.value = note.source
       job.value = reactive(imported) as Job
@@ -596,7 +599,7 @@ async function start() {
     source: source.value.trim(),
     shareText: share.value?.raw ?? '',
     platform: share.value?.platform ?? '',
-    author: share.value?.author ?? '',
+    author: share.value?.author || (importChosen.value ? (current.author ?? '') : ''),
     request: request.value.trim(),
   }
   if (Object.entries(input).some(([key, value]) => (current[key as keyof typeof input] ?? '') !== value)) {
@@ -628,7 +631,7 @@ async function run(useDefault = false) {
   if (!job.value || phase.value === 'processing') return
   const mode = job.value.mode
   const prompts = useDefault ? props.prompts : resolvePrompts(props.prompts, props.config)
-  const custom = prompts[mode] !== props.prompts[mode]
+  const custom = mode !== '导入笔记' && prompts[mode] !== props.prompts[mode]
   customPromptFailed.value = false
   const f = file.value
   phase.value = 'processing'
@@ -707,7 +710,8 @@ async function resumeDraft() {
   pendingDraft.value = null
   const { job: j, needsFile, atConfirm } = fromDraft(d.data, d.files)
   clearContent(true)
-  chooseMode(j.mode)
+  if (j.mode === '导入笔记') chooseImport()
+  else chooseMode(j.mode)
   source.value = j.source ?? ''
   share.value =
     j.platform || j.author
@@ -846,7 +850,7 @@ onBeforeUnmount(() => {
         @cancel="cancel"
         @retry="run()"
         @retry-default="run(true)"
-        @edit-prompt="emit('editPrompt', job.mode)"
+        @edit-prompt="job.mode !== '导入笔记' && emit('editPrompt', job.mode)"
         @back="backToEdit"
         @go-settings="emit('goSettings')"
       />

@@ -17,7 +17,24 @@ export function takeLeadingTitle(body: string): { title: string; body: string } 
 }
 
 /** 本机图片：不是网址、data:、也不是收藏库根目录写法；Windows 盘符路径算本机 */
-const isLocal = (path: string) => /^[a-z]:[\\/]/i.test(path) || !/^[a-z][a-z0-9+.-]*:/i.test(path)
+export const isLocalPath = (path: string) => /^[a-z]:[\\/]/i.test(path) || !/^[a-z][a-z0-9+.-]*:/i.test(path)
+
+const IMPORT_IMAGE_MIME: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  bmp: 'image/bmp',
+  svg: 'image/svg+xml',
+  avif: 'image/avif',
+}
+
+/** 导入图片时按扩展名补 MIME 类型（SVG 缺少 image/svg+xml 会在 <img> 里显示空白） */
+export function imageMimeType(path: string): string {
+  const ext = /\.([a-z0-9]+)$/i.exec(imageFilePath(path))?.[1]?.toLowerCase()
+  return (ext && IMPORT_IMAGE_MIME[ext]) || ''
+}
 
 /**
  * 正文里引用的本机图片读出来，换成占位链接（保存时写进附件，链接改成真实路径）；读不到的保持原样
@@ -27,7 +44,7 @@ export async function collectBodyImages(
   read: (path: string) => Promise<Blob>,
 ): Promise<{ body: string; images: { src: string; file: File }[] }> {
   const paths = new Set<string>()
-  rebaseBodyAttachments(body, (path) => (isLocal(path) && paths.add(path), path), true)
+  rebaseBodyAttachments(body, (path) => (isLocalPath(path) && paths.add(path), path), true)
   const replaced = new Map<string, string>()
   const images: { src: string; file: File }[] = []
   for (const path of paths) {
@@ -53,10 +70,6 @@ export const mergeLabels = (own: string[], suggested: string[], max: number) =>
 /** 正文里引用的本机图片路径（去重），用来提示「笔记里有几张本机图片」 */
 export function localImagePaths(body: string): string[] {
   const paths = new Set<string>()
-  rebaseBodyAttachments(
-    body,
-    (path) => (isLocal(path) && /\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i.test(path) && paths.add(path), path),
-    true,
-  )
+  rebaseBodyAttachments(body, (path) => (isLocalPath(path) && imageMimeType(path) && paths.add(path), path), true)
   return [...paths]
 }

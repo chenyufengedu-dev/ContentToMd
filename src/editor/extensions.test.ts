@@ -128,6 +128,14 @@ describe('正文编辑器的 Markdown 往返', () => {
     const md = ['### 配色', '', '- 白底黑字', '', '> [!info]- 图片中的文字', '> 第一行', '> 第二行'].join('\n')
     expect(roundTrip(md).trim()).toBe(md)
   })
+  it('没写标题的提示框把标记连同后面的换行一起藏起', () => {
+    const md = '> [!IMPORTANT]\n> **破局思路**：正文内容'
+    const editor = new Editor({ extensions: editorExtensions(), content: md, contentType: 'markdown' })
+    const mark = editor.view.dom.querySelector('.callout-mark')
+    expect(mark?.textContent).toBe('[!IMPORTANT]\n')
+    expect(fixCallouts(editor.getMarkdown()).trim()).toBe(md)
+    editor.destroy()
+  })
 })
 
 it('正文编辑保留代码块、行内代码、链接地址和分割线', () => {

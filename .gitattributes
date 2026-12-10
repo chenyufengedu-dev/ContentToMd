@@ -1,0 +1,19 @@
+# 明确标记二进制资源，防止 Git 换行转换破坏字体或图片
+*.woff2 binary
+*.woff binary
+*.ttf binary
+*.otf binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+*.ico binary
+*.icns binary
+*.dmg binary
+*.exe binary
+*.pdf binary
+*.docx binary
+*.mp4 binary
+*.wav binary
+*.mp3 binary
