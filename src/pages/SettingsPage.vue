@@ -828,6 +828,10 @@ async function togglePasteMarkdown() {
     return
   }
   emit('saved', base)
+  // 和点「保存设置」一样，底部闪一下「已保存」
+  justSaved.value = true
+  window.clearTimeout(justSavedTimer)
+  justSavedTimer = window.setTimeout(() => (justSaved.value = false), 1200)
 }
 async function persistDomains(): Promise<boolean> {
   const base = JSON.parse(saved.value) as Config
@@ -1964,10 +1968,7 @@ onMounted(() => {
 [aria-checked='true'] > .toggle::after {
   transform: translateX(16px);
 }
-.settings-entry:focus-visible > .toggle {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
+
 .editor-toolbar {
   display: flex;
   align-items: center;
