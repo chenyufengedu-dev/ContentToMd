@@ -31,6 +31,7 @@ import { kindOfName, type FileKind } from '../components/fileKind'
 import { isScanned, LONG_TEXT_CHARS, readDocx, readPdf, setPdfWorker } from '../core/docText'
 import { estimateWait, lengthProblem, MAX_CHARS } from '../core/longText'
 import { importFailed } from '../core/importMessages'
+import { localImagePaths } from '../core/importNote'
 import pdfWorker from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'
 import { describeError, isAppError, type ErrorCode } from '../core/errors'
 import { checkImages, MAX_IMAGES, readPixels, toAiDataUrl, type Rect } from '../core/image'
@@ -42,6 +43,8 @@ import {
   httpFetch,
   listVaultTags,
   loadDraft,
+  locateImportNote,
+  prepareImportNote,
   readMacMovieAudio,
   saveDraft,
 } from '../shell/tauri'
@@ -55,6 +58,8 @@ import {
   CircleAlert,
   Clock,
   FilePlus2,
+  FileText,
+  ImageIcon,
   Link2,
   ModeExtract,
   ModeKeyPoints,
@@ -127,6 +132,13 @@ const manualMode = ref<Mode>()
 function chooseMode(m: Mode) {
   manualMode.value = m
   mode.value = m
+  importChosen.value = false
+}
+// 导入笔记（F38）：只对 Markdown 文件出现；正文原样收进来，AI 只补标题、领域、标签等
+const importChosen = ref(false)
+function chooseImport() {
+  importChosen.value = true
+  job.value = null
 }
 function chooseImportMode(type: SourceType, suggested = preselectMode(type)) {
   const preferred = manualMode.value
@@ -401,6 +413,7 @@ function removeImage(i: number) {
 function resetModeChoice() {
   manualMode.value = undefined
   mode.value = '要点提炼'
+  importChosen.value = false
 }
 
 // 提取内容：每张图可以用现有裁剪浮层框一个矩形，只当作发给看图服务的识别范围
@@ -419,6 +432,8 @@ function clearFile() {
   duration.value = null
   job.value = null
   longOk = false
+  notePath.value = undefined
+  foundImages.value = 0
 }
 /** keepDraftFile：从草稿恢复前清空界面时，不能把草稿也删了 */
 function clearContent(keepDraftFile = false) {
@@ -441,9 +456,34 @@ const keepDraft = (withFiles = false) => job.value && void saveDraft(job.value, 
 const dropDraft = () => void clearDraft().catch(() => {})
 
 const autoPicked = computed(
-  () => kind.value && mode.value !== manualMode.value && mode.value === preselectMode(kind.value),
+  () =>
+    kind.value && !importChosen.value && mode.value !== manualMode.value && mode.value === preselectMode(kind.value),
 )
 /** 提取内容只对截图/照片和视频有意义 */
+const isMarkdown = computed(() => !!textFile.value && /\.(md|markdown)$/i.test(textFile.value.name))
+/** 导入笔记时正文里引用的本机图片：拖入、点选拿不到笔记在电脑上的位置，要用户「找到图片」才读得到 */
+const localImages = computed(() => (isMarkdown.value ? localImagePaths(textFile.value!.text).length : 0))
+const notePath = ref<string>()
+const foundImages = ref(0)
+const locating = ref(false)
+async function locateImages() {
+  const current = textFile.value
+  if (!current || locating.value) return
+  locating.value = true
+  try {
+    const path = await locateImportNote(current.name)
+    if (!path || textFile.value !== current) return
+    const prepared = await prepareImportNote(current.name, current.text, path)
+    notePath.value = path
+    foundImages.value = prepared.images.length
+    job.value = null
+  } catch (e) {
+    errors.value.push(importFailed(current.name, typeof e === 'string' ? e : describeError(e).message))
+  } finally {
+    locating.value = false
+  }
+}
+const modeLabel = computed(() => (importChosen.value ? '导入笔记' : mode.value))
 const visibleModes = computed(() =>
   MODES.filter((m) => m !== '提取内容' || kind.value === '图片' || kind.value === '视频'),
 )
@@ -483,13 +523,13 @@ const now = ref(Date.now())
 let ticker: number | undefined
 
 const summary = computed(() => {
-  if (images.value.length) return { name: `${images.value.length} 张图片`, info: mode.value }
+  if (images.value.length) return { name: `${images.value.length} 张图片`, info: modeLabel.value }
   if (textFile.value)
-    return { name: textFile.value.name, info: `${textFile.value.text.length.toLocaleString()} 字 · ${mode.value}` }
+    return { name: textFile.value.name, info: `${textFile.value.text.length.toLocaleString()} 字 · ${modeLabel.value}` }
   if (file.value)
     return {
       name: file.value.name,
-      info: `${(file.value.size / 1048576).toFixed(1)} MB · ${fileType.value} · ${mode.value}`,
+      info: `${(file.value.size / 1048576).toFixed(1)} MB · ${fileType.value} · ${modeLabel.value}`,
     }
   // 从草稿接着处理的音视频：已经转写完，原文件不在了
   if (job.value) return { name: job.value.fileName, info: `${job.value.type} · ${mode.value}` }
@@ -497,10 +537,14 @@ const summary = computed(() => {
 })
 
 /** 选中的整理方式装不下这份文字时的说明（原文精修最多 2 万字），有的话不能开始 */
-const lengthNotice = computed(() => (textFile.value ? lengthProblem(mode.value, textFile.value.text.length) : null))
+const lengthNotice = computed(() =>
+  textFile.value ? lengthProblem(importChosen.value ? '提取内容' : mode.value, textFile.value.text.length) : null,
+)
 
 /** 内容比较长时的等待时间提示（不挡着开始） */
-const waitNotice = computed(() => (textFile.value ? estimateWait(mode.value, textFile.value.text.length) : null))
+const waitNotice = computed(() =>
+  textFile.value && !importChosen.value ? estimateWait(mode.value, textFile.value.text.length) : null,
+)
 
 /** 文字超过 8000 字时先问一句（方案 US7），确认过就不再问 */
 const askLong = ref(false)
@@ -517,13 +561,25 @@ async function start() {
   )
     return
   cancelImport()
-  if (textFile.value && textFile.value.text.length > LONG_TEXT_CHARS && !longOk) {
+  if (textFile.value && !importChosen.value && textFile.value.text.length > LONG_TEXT_CHARS && !longOk) {
     askLong.value = true
     return
   }
   // 取消后再开始：同样的内容、同一种整理方式时沿用已完成的步骤
-  const same = job.value && job.value.mode === mode.value
-  if (!same) {
+  const same = job.value && job.value.mode === mode.value && !!job.value.imported === importChosen.value
+  if (!same && importChosen.value && textFile.value) {
+    const current = textFile.value
+    try {
+      const note = await prepareImportNote(current.name, current.text, notePath.value)
+      const imported = newTextJob(current.name, note.body, '提取内容')
+      Object.assign(imported, { imported: note.facts, bodyImages: note.images, author: note.author })
+      if (!source.value.trim() && note.source) source.value = note.source
+      job.value = reactive(imported) as Job
+    } catch (e) {
+      errors.value.push(importFailed(current.name, typeof e === 'string' ? e : describeError(e).message))
+      return
+    }
+  } else if (!same) {
     job.value = reactive(
       images.value.length
         ? newImageJob(
@@ -888,6 +944,15 @@ onBeforeUnmount(() => {
           hidden
           @change="onPick"
         />
+        <p v-if="importChosen && localImages" class="notice info">
+          <ImageIcon :size="15" aria-hidden="true" />
+          <span>{{
+            notePath ? `找到 ${foundImages} / ${localImages} 张本机图片` : `笔记里有 ${localImages} 张本机图片`
+          }}</span>
+          <button v-if="foundImages < localImages" v-press class="link" :disabled="locating" @click="locateImages">
+            {{ notePath ? '重新选择' : '找到图片' }}
+          </button>
+        </p>
         <p v-for="e in errors" :key="e" class="notice">
           <CircleAlert :size="15" aria-hidden="true" /><span>{{ e }}</span>
           <button v-press="'icon'" class="icon-x" aria-label="关闭提示" @click="errors = errors.filter((x) => x !== e)">
@@ -922,13 +987,24 @@ onBeforeUnmount(() => {
               :key="m"
               v-press
               class="mode"
-              :class="{ on: mode === m }"
-              :aria-pressed="mode === m"
+              :class="{ on: mode === m && !importChosen }"
+              :aria-pressed="mode === m && !importChosen"
               :disabled="!!kind && !modeAvailable(m, kind)"
               :title="kind && !modeAvailable(m, kind) ? '视觉收藏需要图片或视频' : undefined"
               @click="chooseMode(m)"
             >
               <component :is="MODE_ICONS[m]" :size="17" aria-hidden="true" />{{ m }}
+            </button>
+            <button
+              v-press
+              class="mode"
+              :class="{ on: importChosen }"
+              :aria-pressed="importChosen"
+              :disabled="!isMarkdown"
+              :title="isMarkdown ? '导入你写好的笔记：正文不改，只补标签和摘要' : '导入你写好的笔记：先放入 .md 文件'"
+              @click="chooseImport"
+            >
+              <FileText :size="17" aria-hidden="true" />导入笔记
             </button>
             <span v-if="autoPicked" class="hint">已按文件类型选择</span>
           </div>

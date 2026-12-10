@@ -5,6 +5,10 @@ import {
   buildMarkdown,
   frontmatterKeys,
   buildSystemPrompt,
+  buildMetaPrompt,
+  parseMetaResult,
+  splitSentences,
+  joinParagraphs,
   buildUserMessage,
   parseAiResult,
   parseNoteBody,
@@ -530,4 +534,48 @@ it('视觉收藏需要画面：纯文字、文档和音频不能选，图片和�
   expect(modeAvailable('视觉收藏', '视频')).toBe(true)
   expect(modeAvailable('视觉收藏', '音频')).toBe(false)
   expect(modeAvailable('原文精修', '文字')).toBe(true)
+})
+
+describe('只补信息：语音转写分段', () => {
+  it('按句切开不丢字，按编号分段', () => {
+    const text = '第一句。第二句！第三句？「第四句。」第五句'
+    const sentences = splitSentences(text)
+    expect(sentences).toEqual(['第一句。', '第二句！', '第三句？', '「第四句。」', '第五句'])
+    expect(joinParagraphs(sentences, [1, 3])).toBe('第一句。第二句！\n\n第三句？「第四句。」第五句')
+    expect(joinParagraphs(sentences, [9, 0, 3, 3])).toBe('第一句。第二句！\n\n第三句？「第四句。」第五句')
+  })
+  it('小标题加在对应段落前，那里一定分段，正文不改', () => {
+    const sentences = ['一。', '二。', '三。', '四。']
+    expect(
+      joinParagraphs(
+        sentences,
+        [1, 3],
+        [
+          { at: 1, title: '开头' },
+          { at: 2, title: '第二句' },
+          { at: 9, title: '越界' },
+        ],
+      ),
+    ).toBe('### 开头\n\n一。\n\n### 第二句\n\n二。\n\n三。四。')
+  })
+
+  it('没给编号时每 4 句一段', () => {
+    expect(joinParagraphs(['a。', 'b。', 'c。', 'd。', 'e。'], [])).toBe('a。b。c。d。\n\ne。')
+  })
+  it('只补信息的返回不用 AI 的正文，带回分段编号', () => {
+    const r = parseMetaResult(
+      { title: '标题', domain_id: 1, tags: ['x'], body: '被改写的正文', paragraphs: [1, '4'] },
+      [{ id: 1, name: '为人处世' }],
+    )
+    expect(r?.draft.body).toBe('')
+    expect(r?.draft.title).toBe('标题')
+    expect(r?.paragraphs).toEqual([1, 4])
+    expect(parseMetaResult({ body: 'x' }, [])).toBeNull()
+  })
+  it('指令只含通用部分和只补信息的说明', () => {
+    const p = buildMetaPrompt(DEFAULT_PROMPTS, [{ id: 1, name: '为人处世' }], [], true)
+    expect(p).toContain('这次只补信息')
+    expect(p).toContain('paragraphs')
+    expect(p).not.toContain(DEFAULT_PROMPTS.提取内容)
+  })
 })

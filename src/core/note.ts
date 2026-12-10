@@ -38,6 +38,28 @@ export type Prompts = Record<'_通用' | Mode, string>
 const aiDomain = (domain: Domain) => !domain.missing && !domain.folderIssue
 
 export function buildSystemPrompt(prompts: Prompts, mode: Mode, domains: Domain[], existingTags: string[]): string {
+  return commonPrompt(prompts, domains, existingTags) + '\n\n' + prompts[mode]
+}
+
+/**
+ * 只补信息、不写正文的指令（视频音频的提取内容、导入笔记）：正文由程序原样保存，AI 只给标题、领域、标签等。
+ * spoken：材料是按句编号的语音转写，另要 AI 给出分段位置
+ */
+export function buildMetaPrompt(prompts: Prompts, domains: Domain[], existingTags: string[], spoken: boolean): string {
+  const lines = [
+    '## 这次只补信息',
+    '正文由程序原样保存，你不要改写或复述正文：body 返回空字符串，image_captions 返回空数组。',
+    '标题优先用材料里已有的说法。',
+  ]
+  if (spoken)
+    lines.push(
+      '材料是语音转写，已按句编号（[1]、[2]……）。另返回 paragraphs：按意思分段后每段第一句的编号（升序的数字数组，第一项是 1）；话题转换处分段，一段一般 2～6 句。',
+      '再返回 headings：每 2～4 段加一个小标题，格式 [{"at": 这一节第一句的编号, "title": "小标题"}]；小标题 4～12 字，用原文里已有的说法，不要序号；内容很短（不到 4 段）时返回空数组。',
+    )
+  return commonPrompt(prompts, domains, existingTags) + '\n\n' + lines.join('\n')
+}
+
+function commonPrompt(prompts: Prompts, domains: Domain[], existingTags: string[]): string {
   const domainList = domains
     .filter(aiDomain)
     .map((d) => `${d.id} ${d.name}`)
@@ -47,7 +69,7 @@ export function buildSystemPrompt(prompts: Prompts, mode: Mode, domains: Domain[
   const common = prompts._通用.includes('suggested_domain')
     ? prompts._通用
     : `${prompts._通用}\n${domainSuggestion.trim()}`
-  return common.replace('{{领域列表}}', domainList).replace('{{已有标签}}', tags) + '\n\n' + prompts[mode]
+  return common.replace('{{领域列表}}', domainList).replace('{{已有标签}}', tags)
 }
 
 /**
@@ -95,6 +117,57 @@ const AiResultSchema = z.object({
   /** 每张图的主体区域 [x, y, 宽, 高]（比例），由裁剪（image.ts）逐个校验，这里只要求是数组 */
   image_regions: z.array(z.unknown()).catch([]),
 })
+
+const MetaResultSchema = AiResultSchema.extend({
+  body: z.string().catch(''),
+  paragraphs: z.array(z.coerce.number()).catch([]),
+  headings: z
+    .array(z.object({ at: z.coerce.number(), title: z.string().trim().min(1).max(30) }).catch({ at: 0, title: '-' }))
+    .catch([]),
+})
+
+/** 只补信息的返回：标题必填；正文一律不用 AI 给的 */
+export function parseMetaResult(raw: unknown, domains: Domain[]) {
+  const r = MetaResultSchema.safeParse(raw)
+  if (!r.success) return null
+  const parsed = parseAiResult({ ...r.data, body: '-' }, domains)!
+  parsed.draft.body = ''
+  parsed.draft.image_captions = []
+  return { ...parsed, paragraphs: r.data.paragraphs, headings: r.data.headings }
+}
+
+/** 语音转写按句切开：句末标点（含后面的引号括号）后断开，原文一个字不丢 */
+export function splitSentences(text: string): string[] {
+  return (text.match(/[^。！？!?…\n]*(?:[。！？!?…]+[”」』）)"']*|\n+|$)/g) ?? []).map((s) => s.trim()).filter(Boolean)
+}
+
+/**
+ * 按 AI 给的每段第一句编号（从 1 起）拼成段落；没给编号时每 4 句一段。
+ * headings：在某句开头的那段前面加 ### 小标题（小标题处一定分段）；正文句子一个字不改
+ */
+export function joinParagraphs(
+  sentences: string[],
+  starts: number[],
+  headings: { at: number; title: string }[] = [],
+): string {
+  const valid = (n: number) => Number.isInteger(n) && n >= 1 && n <= sentences.length
+  const titles = new Map(
+    headings.filter((h) => valid(h.at) && !/[\n#]/.test(h.title)).map((h) => [h.at, h.title] as const),
+  )
+  const auto = sentences.map((_, i) => i + 1).filter((n) => (n - 1) % 4 === 0)
+  const cuts = [...new Set([...(starts.length ? starts : auto), ...titles.keys()].filter((n) => valid(n) && n > 1))]
+  const bounds = [1, ...cuts.sort((a, b) => a - b), sentences.length + 1]
+  return bounds
+    .slice(0, -1)
+    .map((start, i) => {
+      const para = sentences
+        .slice(start - 1, bounds[i + 1] - 1)
+        .reduce((text, next) => text + (/[.!?]$/.test(text) ? ' ' : '') + next, '')
+      const title = titles.get(start)
+      return title ? `### ${title}\n\n${para}` : para
+    })
+    .join('\n\n')
+}
 
 /** 用户编辑内容只校验类型，不套用AI输出的裁剪、去重或去空白，恢复时保留输入。 */
 export const NoteDraftSchema = z.object({
@@ -168,8 +241,9 @@ function repairGeneratedBold(body: string): string {
 }
 
 /** 改存到不同目录层级时，更新正文中的附件链接，代码和其他 Markdown 内容原样保留。 */
-export function rebaseBodyAttachments(body: string, rebase: (path: string) => string): string {
-  if (!body.includes('附件/') && !body.includes('%')) return body
+export function rebaseBodyAttachments(body: string, rebase: (path: string) => string, anyPath = false): string {
+  // anyPath：导入笔记时链接可能指向任何文件夹，不能只看「附件/」
+  if (!anyPath && !body.includes('附件/') && !body.includes('%')) return body
   const edits: { start: number; end: number; text: string }[] = []
   const visit = (node: Nodes) => {
     if ('children' in node) node.children.forEach(visit)

@@ -162,7 +162,10 @@ const fromSpeech = props.job.type === '音频' || props.job.type === '视频'
 const attachmentPicker = ref<HTMLInputElement>()
 const inlineImagePicker = ref<HTMLInputElement>()
 const inlineImages = new Map<string, { file: File; stored?: string }>(
-  props.recoveryMedia?.inlineImages?.map(({ src, file }) => [src, { file }]),
+  [...(props.recoveryMedia?.inlineImages ?? []), ...(props.job.bodyImages ?? [])].map(({ src, file }) => [
+    src,
+    { file },
+  ]),
 )
 const savedAttachments = ref([...(props.edit?.attachments ?? [])])
 const pendingAttachments = ref<File[]>([])
@@ -706,16 +709,12 @@ const editor = useEditor({
       crop: cropBodyImage,
       missingLabel,
     }),
-    // 官方文件处理扩展：拖入和粘贴的图片都插到对应位置。只有已有笔记能补图，新笔记不接管粘贴
-    ...(props.edit
-      ? [
-          FileHandler.configure({
-            consumePasteEvent: true,
-            onDrop: (_editor, files, pos) => insertInlineImages(files, pos),
-            onPaste: (_editor, files) => insertInlineImages(files),
-          }),
-        ]
-      : []),
+    // 官方文件处理扩展：拖入和粘贴的图片都插到对应位置；新笔记先放在内存里，保存时一起写进附件
+    FileHandler.configure({
+      consumePasteEvent: true,
+      onDrop: (_editor, files, pos) => insertInlineImages(files, pos),
+      onPaste: (_editor, files) => insertInlineImages(files),
+    }),
   ],
   content: start.body,
   contentType: 'markdown',
@@ -727,7 +726,7 @@ const editor = useEditor({
         return event.defaultPrevented
       },
       dragover: (_view, event) => {
-        if (!props.edit || !event.dataTransfer?.types.includes('Files')) return false
+        if (!event.dataTransfer?.types.includes('Files')) return false
         event.preventDefault()
         event.dataTransfer.dropEffect = saving.value ? 'none' : 'copy'
         return false
@@ -742,7 +741,7 @@ const editor = useEditor({
 
 function insertInlineImages(files: File[], position = editor.value?.state.selection.to) {
   const current = editor.value
-  if (!props.edit || saving.value || !current?.isEditable || position === undefined || !files.length) return
+  if (saving.value || !current?.isEditable || position === undefined || !files.length) return
   const { accepted, rejected } = checkImages(0, files)
   if (rejected.length) toast(`${rejected[0].name}：${rejected[0].reason}`, { kind: 'error' })
   if (!accepted.length) return
@@ -1577,6 +1576,20 @@ async function save(videoChoice?: boolean, copy = false, overwrite?: { expected:
       video = `../${rel}`
     }
     const destination = await noteDestination(root, domain)
+    // 正文里粘贴、拖入的新图：只写还在用的，链接按笔记所在层级改成真实路径
+    const usedInBody = new Set<string>()
+    rebaseBodyAttachments(submitted.body, (path) => (usedInBody.add(path), path))
+    const storedInline = new Map<string, string>()
+    for (const [src, image] of inlineImages) {
+      if (!usedInBody.has(src)) continue
+      const rel = await writeAttachment(root, created.slice(0, 7), src.slice('附件/'.length), image.file)
+      written.push(rel)
+      storedInline.set(src, rel)
+    }
+    submitted.body = rebaseBodyAttachments(submitted.body, (src) => {
+      const stored = storedInline.get(src)
+      return stored ? `${destination ? '../' : ''}${stored}` : src
+    })
     if (!destination) {
       const atRoot = (relative: string) => relative.replace(/^\.\.\//, '')
       video = atRoot(video)
@@ -1689,7 +1702,7 @@ onBeforeUnmount(() => {
         </label>
         <p v-if="titleMissing" class="field-error">请填写标题。</p>
 
-        <label v-if="!extracting" class="editable summary" style="view-transition-name: note-summary">
+        <label v-if="!extracting || job.imported" class="editable summary" style="view-transition-name: note-summary">
           <textarea v-model="form.summary" rows="1" aria-label="这条讲什么" placeholder="用一句话概括内容" />
           <Pencil class="edit-hint" :size="16" duotone aria-hidden="true" />
         </label>
@@ -1827,18 +1840,10 @@ onBeforeUnmount(() => {
           <EditorToolbar
             v-if="editor && !sourceMode"
             :editor="editor"
-            :can-insert-image="!!edit"
+            :can-insert-image="true"
             @insert-image="inlineImagePicker?.click()"
           />
-          <input
-            v-if="edit"
-            ref="inlineImagePicker"
-            type="file"
-            accept="image/*"
-            multiple
-            hidden
-            @change="pickInlineImages"
-          />
+          <input ref="inlineImagePicker" type="file" accept="image/*" multiple hidden @change="pickInlineImages" />
         </div>
 
         <p v-if="sourceMode" class="body-notice">正文含暂不支持的 HTML，可在下方编辑 Markdown 源码。</p>
@@ -2177,7 +2182,7 @@ onBeforeUnmount(() => {
                 </div>
                 <div v-if="!edit?.meta.presentKeys || edit.meta.presentKeys.includes('mode')" class="fact">
                   <dt><FileText :size="16" />整理方式</dt>
-                  <dd>{{ job.mode }}</dd>
+                  <dd>{{ job.imported ? '导入笔记' : job.mode }}</dd>
                 </div>
                 <div v-if="fromSpeech && !edit" class="fact">
                   <dt><Mic :size="16" />内容来自</dt>
@@ -2540,15 +2545,97 @@ onBeforeUnmount(() => {
   border-collapse: collapse;
   width: 100%;
 }
+/* 表格紧凑：格子里的段落不留正文段距，行高用界面文字的 1.5（同 Typora 的观感） */
 .body :deep(th),
 .body :deep(td) {
-  border: 1px solid var(--line-strong);
-  padding: var(--sp-2);
+  border: 1px solid var(--line);
+  padding: var(--sp-1) var(--sp-4);
+  line-height: 1.5;
   vertical-align: top;
+}
+.body :deep(th p),
+.body :deep(td p) {
+  margin: 0;
 }
 .body :deep(th) {
   background: var(--card-muted);
-  font-weight: var(--fw-title);
+  font-weight: var(--fw-heading);
+  color: var(--fg-strong);
+  text-align: left;
+}
+.body :deep(tr:nth-child(even) td) {
+  background: var(--hover-soft);
+}
+/* 行内代码和代码块：浅灰底，等宽字 */
+.body :deep(code) {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 0.9em;
+  padding: 1px var(--sp-1);
+  border-radius: var(--sp-1);
+  background: var(--card-muted);
+}
+.body :deep(pre) {
+  margin: var(--sp-2) 0;
+  padding: var(--sp-3) var(--sp-4);
+  border-radius: var(--radius-md);
+  background: var(--card-muted);
+  line-height: 1.5;
+  overflow-x: auto;
+}
+.body :deep(pre code) {
+  padding: 0;
+  background: none;
+}
+/* 流程图：平时只显示图，光标进到块里时下方出现文字（见 editor/mermaidBlock.ts） */
+.body :deep(.mermaid-block) {
+  margin: var(--sp-2) 0;
+}
+.body :deep(.mermaid-block > .mermaid-preview) {
+  display: flex;
+  justify-content: center;
+  padding: var(--sp-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  overflow-x: auto;
+  cursor: text;
+}
+.body :deep(.mermaid-preview svg) {
+  max-width: 100%;
+  height: auto;
+}
+.body :deep(.mermaid-preview.mermaid-error) {
+  justify-content: flex-start;
+  font-size: var(--fs-md);
+  color: var(--muted);
+}
+.body :deep(.mermaid-block > pre) {
+  display: none;
+}
+.body :deep(.mermaid-block.is-editing > pre) {
+  display: block;
+}
+.body :deep(hr) {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: var(--sp-5) 0;
+}
+/* 一、二级标题（导入的笔记常有）：比小标题大一档，不编号 */
+.body :deep(h1),
+.body :deep(h2) {
+  margin: var(--sp-5) 0 var(--sp-2);
+  font-size: var(--fs-xl);
+  font-weight: var(--fw-heading);
+  line-height: 1.4;
+  color: var(--fg-strong);
+}
+.body :deep(h1) {
+  font-size: calc(var(--fs-xl) + var(--sp-1));
+}
+.body :deep(h4) {
+  margin: var(--sp-4) 0 var(--sp-1);
+  font-size: var(--fs-lg);
+  font-weight: var(--fw-heading);
+  color: var(--fg-strong);
 }
 .body :deep(ul[data-type='taskList']) {
   padding-left: 0;
@@ -2659,8 +2746,7 @@ onBeforeUnmount(() => {
 }
 /* 字号字重写在外层，输入框用 font: inherit 继承（写在输入框上会被 .editable textarea 覆盖） */
 .title-line {
-  /* 标题折行时两行长度接近，不会剩一两个字单独成行 */
-  text-wrap: balance;
+  /* 每行排满再换行（不用 balance：它把字平分到两行，第一行右边会空出一大块） */
   font-size: var(--fs-2xl);
   font-weight: var(--fw-title);
   line-height: 1.35;

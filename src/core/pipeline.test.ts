@@ -330,7 +330,23 @@ describe('runJob：图片', () => {
     expect(calls.chat).toBe(1)
   })
 
-  it('提取内容：视频把转写直接放进草稿，不再调用文字整理', async () => {
+  it('提取内容：配了文字服务时，AI 只补标题和分段，正文一字不改', async () => {
+    const { fetch, calls } = fakeServices([chatOk({ ...AI_RESULT, body: '改写过的正文', paragraphs: [1, 3, 4] })])
+    const job = jobAfterExtract()
+    job.mode = '提取内容'
+    const c = ctx(fetch)
+    c.config.services.text.apiKey = 'sk-test'
+    await runJob(job, c)
+    expect(calls.chat).toBe(1)
+    expect(job.draft?.title).toBe(AI_RESULT.title)
+    expect(job.draft?.tags).toEqual(AI_RESULT.tags)
+    expect(job.draft?.body).toBe(
+      '读书笔记的三个重点分享给大家。第一个重点呢叫做记录问题。\n\n第二个重点呢叫做摘录线索。\n\n读书笔记的三个重点分享给大家。第一个重点呢叫做记录问题。第二个重点呢叫做摘录线索。',
+    )
+    expect(job.draft?.body.replace(/\s/g, '')).toBe(`${CLEANED}${CLEANED}`)
+  })
+
+  it('提取内容：没配文字服务时，视频把转写直接放进草稿', async () => {
     const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
     const job = jobAfterExtract()
     job.mode = '提取内容'

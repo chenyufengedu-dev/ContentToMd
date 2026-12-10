@@ -220,6 +220,44 @@ fn locate_attachments(root: String) -> AttachmentsHome {
     }
 }
 
+/// 导入笔记：读用户选的 Markdown 文件；rel 不为空时读它引用的本地图片（相对笔记所在文件夹，或绝对路径）。
+/// 只认笔记和图片的扩展名，别的文件一概不读
+#[tauri::command]
+fn read_import_file(note: String, rel: Option<String>) -> Result<tauri::ipc::Response, String> {
+    let note_path = PathBuf::from(&note);
+    let path = match rel.as_deref() {
+        None | Some("") => {
+            if !has_extension(&note_path, &["md", "markdown", "txt"]) {
+                return Err("只能导入 Markdown 文件。".into());
+            }
+            note_path
+        }
+        Some(rel) => {
+            let target = Path::new(rel);
+            let path = if target.is_absolute() {
+                target.to_path_buf()
+            } else {
+                note_path.parent().unwrap_or(Path::new("")).join(target)
+            };
+            if !has_extension(
+                &path,
+                &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif"],
+            ) {
+                return Err("不是图片文件。".into());
+            }
+            path
+        }
+    };
+    let bytes = fs::read(&path).map_err(|e| io_msg(&path, e))?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+fn has_extension(path: &Path, allowed: &[&str]) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| allowed.iter().any(|a| a.eq_ignore_ascii_case(e)))
+}
+
 /// 把挪进领域文件夹的“附件”移回收藏库最外层；原处已有同名文件夹时不动
 #[tauri::command]
 fn restore_attachments(root: String, folder: String) -> Result<(), String> {
@@ -3756,6 +3794,7 @@ fn main() {
             dir_exists,
             locate_attachments,
             restore_attachments,
+            read_import_file,
             folder_has_notes,
             inspect_collection,
             watch_collection,

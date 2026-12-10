@@ -25,6 +25,26 @@ async function imageJob(): Promise<Job> {
 }
 
 const job = query.has('image') ? await imageJob() : SAMPLE_JOB
+// ?styles=1 正文排版样例：表格、代码、流程图、分隔线、各级标题、中文旁的加粗
+if (query.has('styles'))
+  job.draft = {
+    ...job.draft!,
+    title: '图标设计规范速查',
+    body: [
+      '# 一级标题：设计规范',
+      '正文段落，**「不可用 / 已禁用」**——中文标点旁的加粗。行内代码 `ArrowLeft` 和 `R3`。',
+      '## 二级标题：圆角',
+      '五档圆角速查表',
+      '| 档位 | 圆角值 | 适用部位 |\n| :-: | :-: | --- |\n| `R3` | `3.2` | 外框、纸张 |\n| `R` | `2.75` | 卡片、窗口 |\n| `M` | `2.25` | 按钮、标签 |\n| `r` | `1.75` | 内块、线条端 |\n| `S` | `1.15` | 小圆点、脚注 |',
+      '### 小标题：工作流',
+      '```mermaid\nflowchart LR\n  A["沉淀规则"] --> B["AI 生成初稿"]\n  B --> C["五档尺寸验收"]\n  C -->|"14px 认不出"| D["重画轮廓"]\n  D --> C\n  C -->|"清晰可辨"| E["交付"]\n```',
+      '### 小标题：代码块',
+      '```ts\nexport const radius = { R3: 3.2, R: 2.75, M: 2.25 }\n```',
+      '---',
+      '> 引用块：双阶只给本来就有体积的物件。',
+      '> [!IMPORTANT]\n> **破局思路**：没写标题的提示框，上方不该空一行。',
+    ].join('\n\n'),
+  }
 const config = defaultConfig()
 config.vaultPath = 'D:/演示收藏库'
 config.domains.unshift({ id: 1, name: '学习阅读' })

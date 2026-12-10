@@ -9,9 +9,14 @@ import { retryOnRateLimit } from './retry'
 import { CONCURRENCY, isCondensed, lengthProblem, mapPool, REFINE_SINGLE_MAX, splitTextChunks } from './longText'
 import { estimateAsrCost, estimateCost, keyId, type Usage, type UsageRecord } from './cost'
 import { autoCrop, type Pixels, type Rect } from './image'
+import { mergeLabels, type ImportedFacts } from './importNote'
 import {
   buildImageExtractionBody,
+  buildMetaPrompt,
   buildSystemPrompt,
+  joinParagraphs,
+  parseMetaResult,
+  splitSentences,
   buildUserMessage,
   parseAiResult,
   previewText,
@@ -21,6 +26,9 @@ import {
   type Prompts,
   type SourceType,
 } from './note'
+
+/** 只补信息时最多给 AI 看的字数：够判断标题和标签，长文不多花钱 */
+const META_MAX_CHARS = 6000
 
 export type StepId = 'extract' | 'transcribe' | 'read' | 'organize'
 export const STEP_LABELS: Record<StepId, string> = {
@@ -85,6 +93,10 @@ export interface Job {
   chunkResults?: Record<number, { draft: NoteDraft; domainFallback: boolean } | 'skip'>
   chunkTotal?: number
   organizePrompt?: string
+  /** 导入笔记（F38）：笔记自带的标题、标签、关键词，AI 只补缺的 */
+  imported?: ImportedFacts
+  /** 导入笔记里引用的本机图片，正文里已换成占位链接，保存时写进附件 */
+  bodyImages?: { src: string; file: File }[]
 }
 
 export function newJob(fileName: string, type: SourceType, mode: Mode): Job {
@@ -277,7 +289,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState) => Prom
       }
       if (!isServiceConfigured(ctx.config.services.text)) throw new AppError('auth', '请先在设置中配置文字整理服务。')
     }
-    // 视频/音频的提取内容只要口播稿，不再花一次文字整理的钱
+    // 文字和音视频的提取内容：正文用原文，AI 只补标题、领域、标签等（音视频另给分段位置），不改一个字
     if (job.mode === '提取内容' && !images) {
       const text = (job.transcript ?? '').trim()
       if (!text) throw new AppError('no_text', '没有可提取的文字。')
@@ -293,6 +305,15 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState) => Prom
         image_captions: [],
         image_texts: [],
       }
+      // 没配文字整理服务时照旧只用原文，不因此失败
+      if (isServiceConfigured(ctx.config.services.text)) await fillMeta(job, ctx, step, text)
+      const own = job.imported
+      if (own) {
+        const draft = job.draft!
+        if (own.title) draft.title = own.title
+        draft.tags = mergeLabels(own.tags, draft.tags, 8)
+        draft.keywords = mergeLabels(own.keywords, draft.keywords, 12)
+      } else job.draft!.summary = '' // 提取内容不写摘要（确认页也不显示）
       return
     }
     const system = job.organizePrompt!
@@ -360,6 +381,27 @@ const sourceDesc = (job: Job) =>
 
 /** 调一次整理服务并校验结果。服务回了话就记一笔费用（没带用量时金额记为不知道），连不上、超时这些没花钱的不记；
  * 返回格式不对要重试时，这次也已经花了钱，照样记 */
+/** 只补信息：一次 AI 调用拿标题、领域、标签、关键词、摘要；音视频的转写另按 AI 给的位置分段 */
+async function fillMeta(job: Job, ctx: RunContext, step: StepState, text: string) {
+  const spoken = job.type === '视频' || job.type === '音频'
+  const sentences = spoken ? splitSentences(text) : []
+  const system = buildMetaPrompt(ctx.prompts, ctx.config.domains, ctx.existingTags, spoken)
+  const material = spoken ? sentences.map((s, i) => `[${i + 1}] ${s}`).join('\n') : text.slice(0, META_MAX_CHARS)
+  const user = buildUserMessage(sourceDesc(job), material, { shareText: job.shareText, request: job.request })
+  for (let attempt = 0; ; attempt++) {
+    const parsed = parseMetaResult(await askJson(job, ctx, step, 'text', system, user), ctx.config.domains)
+    if (parsed) {
+      job.draft = {
+        ...parsed.draft,
+        body: spoken ? joinParagraphs(sentences, parsed.paragraphs, parsed.headings) : text,
+      }
+      job.domainFallback = parsed.domainFallback
+      return
+    }
+    if (attempt >= 1) throw new AppError('format', '整理结果缺少标题，请重试。')
+  }
+}
+
 async function askOnce(
   job: Job,
   ctx: RunContext,

@@ -443,6 +443,24 @@ it('在正文里粘贴截图，图片插在光标处，保存后仍属于正文'
   expect(parseNoteBody(markdown).body).toMatch(/^!\[image\]\(.*附件\/.*\.png\)\n\n原始正文$/)
 })
 
+it('新笔记在正文里粘贴截图，保存时写进附件，链接指向附件', async () => {
+  const file = new File(['image'], 'image.png', { type: 'image/png' })
+  vi.mocked(writeAttachment).mockImplementation(async (_root, _month, name) => `附件/2026-10/${name}`)
+  vi.mocked(writeNote).mockResolvedValue('为人处世/旧标题.md')
+  const view = await mount('原始正文', false)
+  view.editor.commands.setTextSelection(1)
+  const paste = new Event('paste', { bubbles: true, cancelable: true })
+  Object.defineProperty(paste, 'clipboardData', { value: { files: [file], getData: () => '' } })
+  editor!.view.dom.dispatchEvent(paste)
+  await nextTick()
+  expect(view.root.querySelector('.body-pic')).not.toBeNull()
+  view.save.click()
+  await view.flush()
+  expect(writeAttachment).toHaveBeenCalledOnce()
+  const markdown = vi.mocked(writeNote).mock.calls[0][3].replace(/^---[\s\S]*?\n---\n/, '')
+  expect(parseNoteBody(markdown).body).toMatch(/^!\[image\]\(\.\.\/附件\/2026-10\/.*\.png\)\n\n原始正文$/)
+})
+
 it('新插入的正文图片调整大小后写成 <img width>，保存时图片文件照样写入附件', async () => {
   const file = new File(['image'], 'image.png', { type: 'image/png' })
   vi.mocked(writeAttachment).mockImplementation(async (_root, _month, name) => `附件/2026-10/${name}`)

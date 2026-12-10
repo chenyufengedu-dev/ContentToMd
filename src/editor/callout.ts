@@ -28,7 +28,9 @@ export const Callout = Extension.create({
               if (!m) return
               const start = offset + 2 // 引用块开头 + 段落开头
               decos.push(Decoration.node(offset, offset + node.nodeSize, { class: `callout callout-${m[1]}` }))
-              decos.push(Decoration.inline(start, start + m[0].length, { class: 'callout-mark' }))
+              // 没写标题（> [!IMPORTANT] 后直接换行）时，连同那个换行一起藏起来，不然正文上方空一行
+              const untitled = text[m[0].length] === '\n'
+              decos.push(Decoration.inline(start, start + m[0].length + (untitled ? 1 : 0), { class: 'callout-mark' }))
               const newline = text.indexOf('\n')
               const titleEnd = start + (newline < 0 ? text.length : newline)
               if (titleEnd > start + m[0].length)
