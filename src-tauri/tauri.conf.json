@@ -40,6 +40,14 @@
     "publisher": "Caraxes",
     "copyright": "Copyright © 2026 Caraxes",
     "shortDescription": "把视频、截图、文档整理成 Markdown 笔记",
+    "macOS": {
+      "dmg": {
+        "background": "dmg/background.png",
+        "windowSize": { "width": 640, "height": 420 },
+        "appPosition": { "x": 170, "y": 115 },
+        "applicationFolderPosition": { "x": 470, "y": 115 }
+      }
+    },
     "windows": {
       "nsis": {
         "installerHooks": "nsis-hooks.nsh"
