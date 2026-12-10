@@ -57,6 +57,14 @@ function commit() {
   draft.value = ''
 }
 
+/** 删除时被删的那个先脱离排版淡出，留在原位，其余的同时滑过去补位（FLIP） */
+function holdPlace(el: Element) {
+  const node = el as HTMLElement
+  node.style.left = `${node.offsetLeft}px`
+  node.style.top = `${node.offsetTop}px`
+  node.style.width = `${node.offsetWidth}px`
+}
+
 const removeTag = (t: string) => (tags.value = tags.value.filter((x) => x !== t))
 const removeKeyword = (k: string) => (keywords.value = keywords.value.filter((x) => x !== k))
 
@@ -88,7 +96,7 @@ const TIPS = {
         <InfoTip :text="TIPS.tags" />
       </div>
       <p v-if="preservedLabels?.includes('tags')" class="warn">按原文件保留，可在外部编辑器修改。</p>
-      <div v-else class="chips">
+      <TransitionGroup v-else tag="div" name="chip" class="chips" @before-leave="holdPlace">
         <span v-for="t in tags" :key="t" class="chip">
           {{ t }}
           <button v-press="'icon'" class="chip-x" :aria-label="`删除标签 ${t}`" @click="removeTag(t)">
@@ -98,6 +106,7 @@ const TIPS = {
         </span>
         <input
           v-if="adding === 'tags'"
+          key="input"
           ref="inputEl"
           v-model="draft"
           class="chip-input"
@@ -107,10 +116,10 @@ const TIPS = {
           @blur="commit"
           @keyup.esc="adding = null"
         />
-        <button v-else v-press="'icon'" class="chip-add" aria-label="添加标签" @click="startAdding('tags')">
+        <button v-else key="add" v-press="'icon'" class="chip-add" aria-label="添加标签" @click="startAdding('tags')">
           <Plus :size="14" /><span>添加标签</span>
         </button>
-      </div>
+      </TransitionGroup>
     </div>
 
     <div class="field">
@@ -119,7 +128,7 @@ const TIPS = {
         <InfoTip :text="TIPS.keywords" />
       </div>
       <p v-if="preservedLabels?.includes('keywords')" class="warn">按原文件保留，可在外部编辑器修改。</p>
-      <div v-else class="chips">
+      <TransitionGroup v-else tag="div" name="chip" class="chips" @before-leave="holdPlace">
         <span v-for="k in keywords" :key="k" class="chip">
           {{ k }}
           <button v-press="'icon'" class="chip-x" :aria-label="`删除关键词 ${k}`" @click="removeKeyword(k)">
@@ -128,6 +137,7 @@ const TIPS = {
         </span>
         <input
           v-if="adding === 'keywords'"
+          key="input"
           ref="inputEl"
           v-model="draft"
           class="chip-input"
@@ -137,10 +147,17 @@ const TIPS = {
           @blur="commit"
           @keyup.esc="adding = null"
         />
-        <button v-else v-press="'icon'" class="chip-add" aria-label="添加关键词" @click="startAdding('keywords')">
+        <button
+          v-else
+          key="add"
+          v-press="'icon'"
+          class="chip-add"
+          aria-label="添加关键词"
+          @click="startAdding('keywords')"
+        >
           <Plus :size="14" /><span>添加关键词</span>
         </button>
-      </div>
+      </TransitionGroup>
     </div>
   </div>
 </template>
@@ -156,10 +173,37 @@ const TIPS = {
   font-weight: var(--fw-label);
 }
 .chips {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--sp-2);
+}
+/* 增删标签：被删的淡出缩小，其余的滑到新位置；新加的淡入。时长曲线同全站 --ease */
+.chip-move {
+  transition: transform var(--ease);
+}
+.chip.chip-enter-active,
+.chip.chip-leave-active {
+  transition:
+    opacity var(--ease),
+    transform var(--ease);
+}
+.chip.chip-enter-from,
+.chip.chip-leave-to {
+  opacity: 0;
+  transform: scale(0.85);
+}
+.chip.chip-leave-active {
+  position: absolute;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .chip-move,
+  .chip.chip-enter-active,
+  .chip.chip-leave-active {
+    transition: none;
+  }
 }
 .chip {
   position: relative;

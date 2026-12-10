@@ -825,8 +825,17 @@ let originalBody = start.body
 let originalEditorBody: string | undefined
 const sourceMode = ref(false)
 const sourceBody = ref(start.body)
-const editorBody = () =>
-  sourceMode.value ? sourceBody.value : editor.value ? fixCallouts(editor.value.getMarkdown()) : ''
+// 正文转 Markdown 要遍历整篇，改标签、关键词这些属性时正文没变，沿用上次结果，免得每次操作都卡一下。
+// 编辑器的文档不可变：同一个文档对象，转出来的 Markdown 一定相同
+let lastBody: { doc: unknown; markdown: string } | undefined
+function editorBody() {
+  if (sourceMode.value) return sourceBody.value
+  const current = editor.value
+  if (!current) return ''
+  if (lastBody?.doc !== current.state.doc)
+    lastBody = { doc: current.state.doc, markdown: fixCallouts(current.getMarkdown()) }
+  return lastBody.markdown
+}
 function bodyToSave() {
   const current = editorBody()
   return current === originalEditorBody ? originalBody : current
