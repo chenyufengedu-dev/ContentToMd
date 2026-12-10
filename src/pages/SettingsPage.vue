@@ -84,7 +84,6 @@ const annotationStyles: { value: Config['annotationStyle']; label: string }[] = 
 ]
 const displayedAnnotation = computed(() => annotationStyles.find(({ value }) => value === draft.annotationStyle)?.label)
 const annotationChoice = ref<Config['annotationStyle']>()
-const pasteLabel = computed(() => (draft.pasteMarkdown ? '自动排版' : '保持原样'))
 const annotationColorChoice = ref<string>()
 const annotationPickerOpen = ref(false)
 const annotationColorInvalid = ref(false)
@@ -1576,7 +1575,7 @@ onMounted(() => {
     </NoticeDialog>
     <SettingCard
       id="appearance"
-      title="外观"
+      title="个性化"
       desc="更改界面字体、正文标注样式和粘贴方式。"
       :open="open === 'appearance'"
       :closing="closing === 'appearance'"
@@ -1596,11 +1595,12 @@ onMounted(() => {
         </button>
         <button
           type="button"
+          role="switch"
           class="settings-entry"
-          :aria-pressed="draft.pasteMarkdown"
+          :aria-checked="draft.pasteMarkdown"
           @click.stop="draft.pasteMarkdown = !draft.pasteMarkdown"
         >
-          <span>粘贴 Markdown</span><span class="entry-value">{{ pasteLabel }}</span>
+          <span>粘贴时自动排版 Markdown</span><span class="toggle" aria-hidden="true" />
         </button>
       </div>
       <dl v-else class="appearance-summary">
@@ -1615,8 +1615,8 @@ onMounted(() => {
           </dd>
         </div>
         <div>
-          <dt>粘贴 Markdown</dt>
-          <dd>{{ pasteLabel }}</dd>
+          <dt>粘贴时自动排版 Markdown</dt>
+          <dd>{{ draft.pasteMarkdown ? '开' : '关' }}</dd>
         </div>
       </dl>
     </SettingCard>
@@ -1915,6 +1915,39 @@ onMounted(() => {
 }
 .entry-value {
   color: var(--muted);
+}
+/* 滑动开关：开时主题色、圆点在右；关时浅灰、圆点在左 */
+.toggle {
+  position: relative;
+  flex: none;
+  width: 36px;
+  height: 20px;
+  margin-inline-start: auto;
+  border-radius: 10px;
+  background: var(--faint);
+  transition: background var(--ease);
+}
+.toggle::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
+  transition: transform var(--ease);
+}
+[aria-checked='true'] > .toggle {
+  background: var(--accent);
+}
+[aria-checked='true'] > .toggle::after {
+  transform: translateX(16px);
+}
+.settings-entry:focus-visible > .toggle {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 .editor-toolbar {
   display: flex;
