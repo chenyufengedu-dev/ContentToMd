@@ -152,7 +152,7 @@ function restore() {
     class="pic pic-sized body-pic"
     :class="{
       'pic-menu-open': menu,
-      'body-pic-selected': selected && !dragging && !failed,
+      'body-pic-selected': selected && !dragging,
       'body-pic-dragging': dragging,
     }"
     :style="{ width }"
