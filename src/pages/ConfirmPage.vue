@@ -738,9 +738,23 @@ function showPasteUndo(revert: () => boolean, at: number, block: boolean) {
       pasteUndo.value = { x: c.right + 8, y: c.top - 2, atBlock: false, revert }
     }
   }
+  // 贴得多时把贴进来的最后一块滚进视野，并给下面的按钮留出位置（滚动时按钮会跟着挪）；
+  // 流程图贴完才画出来、块会变高，所以刚贴完的一小会儿里块变大就再滚一次
+  const revealUntil = Date.now() + 1500
+  const reveal = () => {
+    const last = block ? (e.view.nodeDOM(at) as HTMLElement | null) : null
+    if (!last || Date.now() > revealUntil) return
+    last.style.scrollMarginBottom = '48px'
+    last.scrollIntoView({ block: 'nearest' })
+    last.style.scrollMarginBottom = ''
+  }
   placePasteUndo()
+  reveal()
   if (typeof ResizeObserver !== 'undefined') {
-    pasteUndoResize = new ResizeObserver(() => placePasteUndo?.())
+    pasteUndoResize = new ResizeObserver(() => {
+      reveal()
+      placePasteUndo?.()
+    })
     pasteUndoResize.observe(e.view.dom)
   }
   window.addEventListener('scroll', onPasteUndoScroll, true)
@@ -1935,7 +1949,7 @@ onBeforeUnmount(() => {
             @mousedown.prevent
             @click="undoPasteFormat"
           >
-            <Undo2 :size="14" aria-hidden="true" />改为原文
+            <Undo2 :size="14" aria-hidden="true" />只粘贴原文，不自动排版
           </button>
         </div>
       </div>
@@ -2650,11 +2664,12 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-3);
   font-size: var(--fs-sm);
-  padding: var(--sp-1) var(--sp-2);
-  background: var(--card);
+  color: var(--on-primary);
+  background: var(--fg-strong);
   border-radius: var(--radius-sm);
-  box-shadow: 0 1px 4px rgb(0 0 0 / 0.12);
+  box-shadow: var(--shadow-pop);
 }
 /* 整块粘贴时按钮右边对齐那一块 */
 .paste-undo.at-block {
