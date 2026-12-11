@@ -19,6 +19,7 @@ import {
   AudioLines,
   ImageOff,
   ExternalLink,
+  Undo2,
 } from '../components/icons'
 import {
   type Config,
@@ -704,6 +705,60 @@ async function loadInlineImage(src: string, wiki = false) {
   }
 }
 
+// ---- 粘贴排版后的「改为原文」：贴着刚贴进来那段的末尾；继续打字、点别处或 8 秒后消失，滚动时跟着走 ----
+const pasteUndo = ref<{ x: number; y: number; atBlock: boolean; revert: () => boolean } | null>(null)
+let pasteUndoTimer: number | undefined
+/** 按当前位置重新摆按钮（滚动、流程图画完块变高时调用） */
+let placePasteUndo: (() => void) | undefined
+let pasteUndoResize: ResizeObserver | undefined
+const onPasteUndoScroll = () => placePasteUndo?.()
+function hidePasteUndo() {
+  if (!pasteUndo.value) return
+  pasteUndo.value = null
+  placePasteUndo = undefined
+  window.clearTimeout(pasteUndoTimer)
+  pasteUndoResize?.disconnect()
+  editor.value?.off('update', hidePasteUndo)
+  editor.value?.off('selectionUpdate', hidePasteUndo)
+  window.removeEventListener('scroll', onPasteUndoScroll, true)
+}
+function showPasteUndo(revert: () => boolean, at: number, block: boolean) {
+  const e = editor.value
+  if (!e) return
+  hidePasteUndo()
+  // 贴进来的是整块（标题、代码块、流程图……）时放在最后一块的右下角；只贴了几个字时放在字后面。
+  // 每次都按位置重新找那一块：流程图贴完会重建一次，旧的元素已经不在页面上
+  placePasteUndo = () => {
+    const dom = block ? (e.view.nodeDOM(at) as HTMLElement | null) : null
+    if (dom) {
+      const r = dom.getBoundingClientRect()
+      pasteUndo.value = { x: r.right, y: r.bottom + 4, atBlock: true, revert }
+    } else {
+      const c = e.view.coordsAtPos(at)
+      pasteUndo.value = { x: c.right + 8, y: c.top - 2, atBlock: false, revert }
+    }
+  }
+  placePasteUndo()
+  if (typeof ResizeObserver !== 'undefined') {
+    pasteUndoResize = new ResizeObserver(() => placePasteUndo?.())
+    pasteUndoResize.observe(e.view.dom)
+  }
+  window.addEventListener('scroll', onPasteUndoScroll, true)
+  // 粘贴后编辑器还会自己补一两步整理，等它们过去再开始听「继续打字、点别处」
+  window.setTimeout(() => {
+    if (!pasteUndo.value || editor.value !== e) return
+    e.on('update', hidePasteUndo)
+    e.on('selectionUpdate', hidePasteUndo)
+  })
+  pasteUndoTimer = window.setTimeout(hidePasteUndo, 8000)
+}
+function undoPasteFormat() {
+  const current = pasteUndo.value
+  hidePasteUndo()
+  if (current && !current.revert()) toast('粘贴后正文又改过，没法改为原文。', { kind: 'error' })
+}
+onBeforeUnmount(hidePasteUndo)
+
 const editor = useEditor({
   extensions: [
     ...editorExtensions(
@@ -715,16 +770,8 @@ const editor = useEditor({
         crop: cropBodyImage,
         missingLabel,
       },
-      // 粘贴的 Markdown 排好版后就地提示，可以一键换回原文
-      (revert) =>
-        toast('已按 Markdown 排版。', {
-          action: {
-            label: '改为原文',
-            run: () => {
-              if (!revert()) toast('粘贴后正文又改过，没法改为原文。', { kind: 'error' })
-            },
-          },
-        }),
+      // 粘贴的 Markdown 排好版后，在这段末尾放「改为原文」
+      (revert, at, block) => showPasteUndo(revert, at, block),
     ),
     // 官方文件处理扩展：拖入和粘贴的图片都插到对应位置；新笔记先放在内存里，保存时一起写进附件
     FileHandler.configure({
@@ -1879,6 +1926,17 @@ onBeforeUnmount(() => {
             @input="onSourceInput"
           />
           <EditorContent v-else :editor="editor" class="body" @click="onBodyClick" />
+          <button
+            v-if="pasteUndo"
+            v-press
+            class="link paste-undo"
+            :class="{ 'at-block': pasteUndo.atBlock }"
+            :style="{ left: `${pasteUndo.x}px`, top: `${pasteUndo.y}px` }"
+            @mousedown.prevent
+            @click="undoPasteFormat"
+          >
+            <Undo2 :size="14" aria-hidden="true" />改为原文
+          </button>
         </div>
       </div>
     </article>
@@ -2584,6 +2642,23 @@ onBeforeUnmount(() => {
 }
 .body :deep(tr:nth-child(even) td) {
   background: var(--hover-soft);
+}
+/* 粘贴排版后贴在那段末尾的「改为原文」 */
+.paste-undo {
+  position: fixed;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  font-size: var(--fs-sm);
+  padding: var(--sp-1) var(--sp-2);
+  background: var(--card);
+  border-radius: var(--radius-sm);
+  box-shadow: 0 1px 4px rgb(0 0 0 / 0.12);
+}
+/* 整块粘贴时按钮右边对齐那一块 */
+.paste-undo.at-block {
+  transform: translateX(-100%);
 }
 /* 行内代码和代码块：方案 A 轻盈细边框，和无边框的输入框明确区分 */
 .body :deep(code) {

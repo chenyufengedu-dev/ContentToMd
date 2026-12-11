@@ -70,6 +70,16 @@ function pasteFormatted(editor: Editor, slice: Slice, text: string) {
   const tr = view.state.tr.replaceSelection(slice)
   const start = tr.mapping.map(from, -1)
   const end = tr.mapping.map(to)
+  // 整块粘贴时找贴进来的最后一块在新正文里的位置：从粘贴处那一块起往后，第一块和它一样的
+  // （光标、改动范围都可能落到后面别的段落，比如贴进空标题时）
+  const lastNode = slice.openStart === 0 ? slice.content.lastChild : null
+  const $start = tr.doc.resolve(start)
+  const from0 = $start.depth > 0 ? $start.before(1) : start
+  let lastBlock: number | null = null
+  if (lastNode)
+    tr.doc.forEach((node, pos) => {
+      if (lastBlock === null && pos >= from0 && node.eq(lastNode)) lastBlock = pos
+    })
   view.dispatch(tr.scrollIntoView().setMeta('paste', true).setMeta('uiEvent', 'paste'))
   const after = view.state.doc
   const revert = () => {
@@ -81,7 +91,7 @@ function pasteFormatted(editor: Editor, slice: Slice, text: string) {
     editor.commands.focus()
     return true
   }
-  options(editor)?.onFormatted?.(revert)
+  options(editor)?.onFormatted?.(revert, lastBlock ?? tr.selection.to, lastBlock !== null)
 }
 
 /** 右键菜单粘贴复用同一套 Markdown 解析（富文本 HTML、代码块内或非 Markdown 返回 false，走原粘贴逻辑） */
@@ -111,8 +121,11 @@ const options = (editor: Editor) =>
     MarkdownPasteOptions | undefined
 
 export interface MarkdownPasteOptions {
-  /** 粘贴的 Markdown 排好版后调用；revert 把这段换回原文 */
-  onFormatted?: (revert: () => boolean) => void
+  /**
+   * 粘贴的 Markdown 排好版后调用：revert 把这段换回原文；
+   * block 为 true 时 at 是贴进来最后一块的位置，false（只嵌进当前段落几个字）时 at 是这几个字末尾的位置
+   */
+  onFormatted?: (revert: () => boolean, at: number, block: boolean) => void
 }
 
 export const MarkdownPaste = Extension.create<MarkdownPasteOptions>({
