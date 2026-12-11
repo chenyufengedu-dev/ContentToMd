@@ -1943,13 +1943,13 @@ onBeforeUnmount(() => {
           <button
             v-if="pasteUndo"
             v-press
-            class="link paste-undo"
+            class="primary paste-undo"
             :class="{ 'at-block': pasteUndo.atBlock }"
             :style="{ left: `${pasteUndo.x}px`, top: `${pasteUndo.y}px` }"
             @mousedown.prevent
             @click="undoPasteFormat"
           >
-            <Undo2 :size="14" aria-hidden="true" />只粘贴原文，不自动排版
+            <Undo2 :size="16" aria-hidden="true" />只粘贴原文，不自动排版
           </button>
         </div>
       </div>
@@ -2664,11 +2664,6 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: var(--sp-1);
-  padding: var(--sp-1) var(--sp-3);
-  font-size: var(--fs-sm);
-  color: var(--on-primary);
-  background: var(--fg-strong);
-  border-radius: var(--radius-sm);
   box-shadow: var(--shadow-pop);
 }
 /* 整块粘贴时按钮右边对齐那一块 */
