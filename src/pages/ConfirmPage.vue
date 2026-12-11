@@ -705,9 +705,18 @@ async function loadInlineImage(src: string, wiki = false) {
   }
 }
 
-// ---- 粘贴排版后的「改为原文」：贴着刚贴进来那段的末尾；继续打字、点别处或 8 秒后消失，滚动时跟着走 ----
+// ---- 粘贴排版后的「不自动排版 Markdown」：贴着刚贴进来那段的末尾；继续打字、点别处或 12 秒后消失，滚动时跟着走 ----
 const pasteUndo = ref<{ x: number; y: number; atBlock: boolean; revert: () => boolean } | null>(null)
 let pasteUndoTimer: number | undefined
+/** 按钮停留多久；鼠标放在上面时不计时，移开后重新计时 */
+const PASTE_UNDO_MS = 12000
+function holdPasteUndo() {
+  window.clearTimeout(pasteUndoTimer)
+}
+function releasePasteUndo() {
+  window.clearTimeout(pasteUndoTimer)
+  if (pasteUndo.value) pasteUndoTimer = window.setTimeout(hidePasteUndo, PASTE_UNDO_MS)
+}
 /** 按当前位置重新摆按钮（滚动、流程图画完块变高时调用） */
 let placePasteUndo: (() => void) | undefined
 let pasteUndoResize: ResizeObserver | undefined
@@ -764,7 +773,7 @@ function showPasteUndo(revert: () => boolean, at: number, block: boolean) {
     e.on('update', hidePasteUndo)
     e.on('selectionUpdate', hidePasteUndo)
   })
-  pasteUndoTimer = window.setTimeout(hidePasteUndo, 8000)
+  pasteUndoTimer = window.setTimeout(hidePasteUndo, PASTE_UNDO_MS)
 }
 function undoPasteFormat() {
   const current = pasteUndo.value
@@ -1940,17 +1949,22 @@ onBeforeUnmount(() => {
             @input="onSourceInput"
           />
           <EditorContent v-else :editor="editor" class="body" @click="onBodyClick" />
-          <button
-            v-if="pasteUndo"
-            v-press
-            class="primary paste-undo"
-            :class="{ 'at-block': pasteUndo.atBlock }"
-            :style="{ left: `${pasteUndo.x}px`, top: `${pasteUndo.y}px` }"
-            @mousedown.prevent
-            @click="undoPasteFormat"
-          >
-            <Undo2 :size="16" aria-hidden="true" />只粘贴原文，不自动排版
-          </button>
+          <Transition name="paste-undo">
+            <button
+              v-if="pasteUndo"
+              v-press
+              class="primary paste-undo"
+              :class="{ 'at-block': pasteUndo.atBlock }"
+              :style="{ left: `${pasteUndo.x}px`, top: `${pasteUndo.y}px` }"
+              title="刚贴进来的内容已自动排成标题、代码块等格式；换回粘贴时的原样文字，保留 #、``` 等符号"
+              @mousedown.prevent
+              @mouseenter="holdPasteUndo"
+              @mouseleave="releasePasteUndo"
+              @click="undoPasteFormat"
+            >
+              <Undo2 :size="16" aria-hidden="true" />不自动排版 Markdown
+            </button>
+          </Transition>
         </div>
       </div>
     </article>
@@ -2666,9 +2680,31 @@ onBeforeUnmount(() => {
   gap: var(--sp-1);
   box-shadow: var(--shadow-pop);
 }
-/* 整块粘贴时按钮右边对齐那一块 */
+/* 整块粘贴时按钮右边对齐那一块（用 translate，transform 留给浮出动画） */
 .paste-undo.at-block {
-  transform: translateX(-100%);
+  translate: -100% 0;
+}
+/* 浮出：从下面 8px 处淡入上浮；消失时淡出。只动 transform 和 opacity（《动画经验》第四节） */
+.paste-undo-enter-active {
+  transition:
+    opacity 180ms ease-out,
+    transform 240ms cubic-bezier(0.2, 0, 0, 1);
+}
+.paste-undo-leave-active {
+  transition: opacity 150ms ease-in;
+}
+.paste-undo-enter-from {
+  opacity: 0;
+  transform: translateY(8px);
+}
+.paste-undo-leave-to {
+  opacity: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .paste-undo-enter-active,
+  .paste-undo-leave-active {
+    transition: none;
+  }
 }
 /* 行内代码和代码块：方案 A 轻盈细边框，和无边框的输入框明确区分 */
 .body :deep(code) {
