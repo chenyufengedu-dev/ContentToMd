@@ -1956,13 +1956,13 @@ onBeforeUnmount(() => {
               class="primary paste-undo"
               :class="{ 'at-block': pasteUndo.atBlock }"
               :style="{ left: `${pasteUndo.x}px`, top: `${pasteUndo.y}px` }"
-              title="刚贴进来的内容已自动排成标题、代码块等格式；换回粘贴时的原样文字，保留 #、``` 等符号"
+              title="改为粘贴原文本，# 和 ``` 等符号原样保留"
               @mousedown.prevent
               @mouseenter="holdPasteUndo"
               @mouseleave="releasePasteUndo"
               @click="undoPasteFormat"
             >
-              <Undo2 :size="16" aria-hidden="true" />不自动排版 Markdown
+              <Undo2 :size="16" aria-hidden="true" />仅粘贴文本，不排版 Markdown
             </button>
           </Transition>
         </div>
