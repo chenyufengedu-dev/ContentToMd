@@ -35,7 +35,10 @@ const domainChoice = computed({
 type Field = 'tags' | 'keywords'
 const adding = ref<Field | null>(null)
 const draft = ref('')
-const inputEl = ref<HTMLInputElement | null>(null)
+// 标签、关键词各用各的输入框引用：共用一个时，关掉的那个卸载会把引用清空，新开的输入框拿不到光标
+const tagInput = ref<HTMLInputElement | null>(null)
+const keywordInput = ref<HTMLInputElement | null>(null)
+const inputEl = computed(() => (adding.value === 'tags' ? tagInput.value : keywordInput.value))
 /** 输入框刚出现时和「添加」按钮一样宽，待在按钮原来的位置；打字时跟着内容变宽，放不下才换行 */
 const addWidth = ref(0)
 let measureCtx: CanvasRenderingContext2D | null = null
@@ -53,13 +56,23 @@ const inputWidth = computed(() =>
   draft.value && inputEl.value ? Math.max(addWidth.value, textWidth(inputEl.value, draft.value)) : addWidth.value,
 )
 
-async function startAdding(f: Field, event: MouseEvent) {
+/**
+ * 按下鼠标就开始（不等松开）：另一栏正在输入时先把它存下，排版随之变化也不会让这次点击落空。
+ * 键盘的回车、空格走 click，同一次操作两个都触发时第二次不重复处理
+ */
+async function startAdding(f: Field, event: Event) {
+  if (adding.value === f) return
+  if (adding.value) commit()
   addWidth.value = (event.currentTarget as HTMLElement).offsetWidth
   adding.value = f
   draft.value = ''
   await nextTick()
   inputEl.value?.focus()
 }
+
+/** 输入框只收自己那一栏：切到另一栏时，旧输入框卸载可能再触发一次失去焦点，不能把新开的那栏关掉 */
+const commitField = (f: Field) => adding.value === f && commit()
+const cancelField = (f: Field) => adding.value === f && (adding.value = null)
 
 /** 一次可以输入多个，用逗号或顿号分开；去空白、去重 */
 function commit() {
@@ -124,15 +137,15 @@ const TIPS = {
         <input
           v-if="adding === 'tags'"
           key="input"
-          ref="inputEl"
+          ref="tagInput"
           v-model="draft"
           class="chip-input"
           :style="{ width: `${inputWidth}px` }"
           aria-label="新标签"
           placeholder="回车添加"
-          @keyup.enter="commit"
-          @blur="commit"
-          @keyup.esc="adding = null"
+          @keyup.enter="commitField('tags')"
+          @blur="commitField('tags')"
+          @keyup.esc="cancelField('tags')"
         />
         <button
           v-else
@@ -140,6 +153,7 @@ const TIPS = {
           v-press="'icon'"
           class="chip-add"
           aria-label="添加标签"
+          @mousedown.prevent="startAdding('tags', $event)"
           @click="startAdding('tags', $event)"
         >
           <Plus :size="14" /><span>添加标签</span>
@@ -163,15 +177,15 @@ const TIPS = {
         <input
           v-if="adding === 'keywords'"
           key="input"
-          ref="inputEl"
+          ref="keywordInput"
           v-model="draft"
           class="chip-input"
           :style="{ width: `${inputWidth}px` }"
           aria-label="新关键词"
           placeholder="回车添加"
-          @keyup.enter="commit"
-          @blur="commit"
-          @keyup.esc="adding = null"
+          @keyup.enter="commitField('keywords')"
+          @blur="commitField('keywords')"
+          @keyup.esc="cancelField('keywords')"
         />
         <button
           v-else
@@ -179,6 +193,7 @@ const TIPS = {
           v-press="'icon'"
           class="chip-add"
           aria-label="添加关键词"
+          @mousedown.prevent="startAdding('keywords', $event)"
           @click="startAdding('keywords', $event)"
         >
           <Plus :size="14" /><span>添加关键词</span>
