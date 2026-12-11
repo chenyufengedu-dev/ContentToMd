@@ -36,8 +36,25 @@ type Field = 'tags' | 'keywords'
 const adding = ref<Field | null>(null)
 const draft = ref('')
 const inputEl = ref<HTMLInputElement | null>(null)
+/** 输入框刚出现时和「添加」按钮一样宽，待在按钮原来的位置；打字时跟着内容变宽，放不下才换行 */
+const addWidth = ref(0)
+let measureCtx: CanvasRenderingContext2D | null = null
+/** 按输入框的字体量一段文字有多宽（含左右内边距和边框） */
+function textWidth(el: HTMLInputElement, text: string) {
+  measureCtx ??= document.createElement('canvas').getContext('2d')
+  if (!measureCtx) return 0
+  const style = getComputedStyle(el)
+  measureCtx.font = style.font
+  return Math.ceil(
+    measureCtx.measureText(text).width + parseFloat(style.paddingLeft) + parseFloat(style.paddingRight) + 2,
+  )
+}
+const inputWidth = computed(() =>
+  draft.value && inputEl.value ? Math.max(addWidth.value, textWidth(inputEl.value, draft.value)) : addWidth.value,
+)
 
-async function startAdding(f: Field) {
+async function startAdding(f: Field, event: MouseEvent) {
+  addWidth.value = (event.currentTarget as HTMLElement).offsetWidth
   adding.value = f
   draft.value = ''
   await nextTick()
@@ -110,13 +127,21 @@ const TIPS = {
           ref="inputEl"
           v-model="draft"
           class="chip-input"
+          :style="{ width: `${inputWidth}px` }"
           aria-label="新标签"
-          placeholder="输入标签后按回车"
+          placeholder="回车添加"
           @keyup.enter="commit"
           @blur="commit"
           @keyup.esc="adding = null"
         />
-        <button v-else key="add" v-press="'icon'" class="chip-add" aria-label="添加标签" @click="startAdding('tags')">
+        <button
+          v-else
+          key="add"
+          v-press="'icon'"
+          class="chip-add"
+          aria-label="添加标签"
+          @click="startAdding('tags', $event)"
+        >
           <Plus :size="14" /><span>添加标签</span>
         </button>
       </TransitionGroup>
@@ -141,8 +166,9 @@ const TIPS = {
           ref="inputEl"
           v-model="draft"
           class="chip-input"
+          :style="{ width: `${inputWidth}px` }"
           aria-label="新关键词"
-          placeholder="输入关键词后按回车"
+          placeholder="回车添加"
           @keyup.enter="commit"
           @blur="commit"
           @keyup.esc="adding = null"
@@ -153,7 +179,7 @@ const TIPS = {
           v-press="'icon'"
           class="chip-add"
           aria-label="添加关键词"
-          @click="startAdding('keywords')"
+          @click="startAdding('keywords', $event)"
         >
           <Plus :size="14" /><span>添加关键词</span>
         </button>
@@ -196,6 +222,14 @@ const TIPS = {
 }
 .chip.chip-leave-active {
   position: absolute;
+  pointer-events: none;
+}
+/* 「添加」按钮和输入框互换时：离开的那个立刻脱离排版、不放动画，新的直接占它的位置，不会被挤到下一行再跳回来 */
+.chip-add.chip-leave-active,
+.chip-input.chip-leave-active {
+  position: absolute;
+  opacity: 0;
+  transition: none;
   pointer-events: none;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -269,7 +303,7 @@ const TIPS = {
   font-size: var(--fs-sm);
 }
 .chip-input {
-  width: 130px;
+  max-width: 100%;
   height: var(--h-sm);
   font-size: var(--fs-sm);
 }
