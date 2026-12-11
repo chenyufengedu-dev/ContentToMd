@@ -9,8 +9,13 @@ afterEach(() => {
   app?.unmount()
   document.body.replaceChildren()
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
 })
 async function mount() {
+  // jsdom 没有 Canvas，给宽度计算一个可预测的测量结果。
+  const context = { measureText: (text: string) => ({ width: text.length * 10 }) } as CanvasRenderingContext2D
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context)
+
   vi.stubGlobal('matchMedia', () => ({ matches: true }))
   const values = reactive<{ tags: string[]; keywords: string[] }>({ tags: [], keywords: [] })
   const onUpdateTags = vi.fn((v: string[]) => (values.tags = v))
@@ -96,4 +101,48 @@ it('空输入失焦不触发更新，输入法选词回车不提前提交', asyn
   input.dispatchEvent(new FocusEvent('blur'))
   await nextTick()
   expect(onUpdateTags).not.toHaveBeenCalled()
+})
+
+it.each([1, 2])('非主键按下不会打开输入框或提交另一栏（button=%s）', async (button) => {
+  const { add, onUpdateTags } = await mount()
+  const input = await add('标签')
+  input.value = '草稿标签'
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  document
+    .querySelector('[aria-label="添加关键词"]')
+    ?.dispatchEvent(new MouseEvent('mousedown', { button, bubbles: true, cancelable: true }))
+  await nextTick()
+  expect(document.activeElement).toBe(input)
+  expect(document.querySelector('[aria-label="新关键词"]')).toBeNull()
+  expect(onUpdateTags).not.toHaveBeenCalled()
+})
+
+it.each(['标签', '关键词'])('Esc 取消新增%s后恢复按钮焦点', async (label) => {
+  const { add } = await mount()
+  const input = await add(label)
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  await nextTick()
+  expect(document.querySelector(`[aria-label="新${label}"]`)).toBeNull()
+  expect(document.activeElement?.getAttribute('aria-label')).toBe(`添加${label}`)
+})
+
+it('输入框从添加按钮的宽度开始，文字变长时随内容扩展', async () => {
+  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(80)
+  const { add } = await mount()
+  const input = await add('标签')
+  expect(input.style.width).toBe('80px')
+  input.style.paddingLeft = '4px'
+  input.style.paddingRight = '4px'
+  input.value = 'abcdefghijkl'
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+  expect(input.style.width).toBe('130px')
+})
+
+it('打开属性输入框时聚焦但不滚动侧栏', async () => {
+  const focus = vi.spyOn(HTMLInputElement.prototype, 'focus')
+  const { add } = await mount()
+  const input = await add('关键词')
+  expect(document.activeElement).toBe(input)
+  expect(focus).toHaveBeenCalledWith({ preventScroll: true })
 })

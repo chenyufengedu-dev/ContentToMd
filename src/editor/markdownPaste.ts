@@ -60,22 +60,41 @@ export function parseMarkdownSlice(editor: Editor, text: string): Slice | null {
 }
 
 /** 网址：http(s):// 开头，到空白或常见收尾标点为止 */
-const URL_PATTERN = /https?:\/\/[^\s<>"'）】》，。；！？]+[^\s<>"'）】》，。；！？.,;:!?)]/g
+const URL_PATTERN = /https?:\/\/[^\s<>"'）】》，。；！？]+/g
+
+function trimUrlEnding(url: string): string {
+  let excessClosers = (url.match(/\)/g)?.length ?? 0) - (url.match(/\(/g)?.length ?? 0)
+  let end = url.length
+  while (end > 0) {
+    const char = url[end - 1]
+    if (char === ')' && excessClosers > 0) excessClosers--
+    else if (!'.,;:!?'.includes(char)) break
+    end--
+  }
+  const target = url.slice(0, end)
+  return target.length > target.indexOf('://') + 3 ? target : ''
+}
 
 /**
  * 原样文字变成段落：一行一段，# ** ``` 等符号一律不转换，只把网址变成链接（方便点开）。
  * Ctrl+Shift+V 和「仅粘贴文本」共用，两处「原样」效果一样
  */
-function plainParagraphs(schema: Schema, lines: string[]) {
+function plainParagraphs(schema: Schema, text: string) {
+  const lines = text
+    .replace(/\r\n?/g, '\n')
+    .replace(/\n{2,}$/, '\n')
+    .split('\n')
   const link = schema.marks.link
   return lines.map((line) => {
     const parts = []
     let last = 0
     for (const match of line.matchAll(URL_PATTERN)) {
+      const url = trimUrlEnding(match[0])
+      if (!url) continue
       const at = match.index
       if (at > last) parts.push(schema.text(line.slice(last, at)))
-      parts.push(schema.text(match[0], link ? [link.create({ href: match[0] })] : []))
-      last = at + match[0].length
+      parts.push(schema.text(url, link ? [link.create({ href: url })] : []))
+      last = at + url.length
     }
     if (last < line.length) parts.push(schema.text(line.slice(last)))
     return schema.nodes.paragraph.create(null, parts)
@@ -84,8 +103,7 @@ function plainParagraphs(schema: Schema, lines: string[]) {
 
 /** 按 Ctrl+Shift+V（Mac 上 Cmd+Shift+V）原样粘贴：不走编辑器自带的粘贴规则（会把 **粗**、==高亮== 转成格式） */
 function pastePlain(editor: Editor, text: string) {
-  const normalized = text.replace(/\r\n?/g, '\n').replace(/\n{2,}$/, '\n')
-  const paragraphs = plainParagraphs(editor.state.schema, normalized.split('\n'))
+  const paragraphs = plainParagraphs(editor.state.schema, text)
   editor.view.dispatch(editor.state.tr.replaceSelection(new Slice(Fragment.from(paragraphs), 1, 1)).scrollIntoView())
 }
 
@@ -137,10 +155,7 @@ function pasteFormatted(editor: Editor, slice: Slice, text: string) {
     if (editor.isDestroyed || editor.state.doc !== after || !editor.commands.undo()) return false
     const { schema } = editor.state
     const open = slice.openStart === 0 ? 0 : 1
-    // 末尾的换行和 Ctrl+Shift+V 一致：嵌在一行里粘贴时保留一个（后面的字换到下一行），多个算一个；整块粘贴时本来就另起一段，不再多加空段
-    const normalized = text.replace(/\r\n?/g, '\n')
-    const lines = (open ? normalized.replace(/\n{2,}$/, '\n') : normalized.replace(/\n+$/, '')).split('\n')
-    const paragraphs = plainParagraphs(schema, lines)
+    const paragraphs = plainParagraphs(schema, text)
     const plain = editor.state.tr.replaceSelection(new Slice(Fragment.from(paragraphs), open, open))
     editor.view.dispatch(plain.scrollIntoView())
     editor.commands.focus()

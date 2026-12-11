@@ -272,3 +272,31 @@ it('Ctrl+Shift+V 原样粘贴：加粗、高亮等符号不转换，网址变成
   expect(editor.getText()).toContain('## 不是标题')
   editor.destroy()
 })
+
+it('原样粘贴保留网址的成对括号，排除句子外层括号和收尾标点', () => {
+  const editor = createEditor('')
+  try {
+    const url = 'https://example.com/wiki/Example_(film)'
+    dispatchPaste(editor, `查看 (${url}).`, '', true)
+    expect(editor.view.dom.querySelector('a')?.getAttribute('href')).toBe(url)
+    expect(editor.getText()).toBe(`查看 (${url}).`)
+  } finally {
+    editor.destroy()
+  }
+})
+
+it('两种原样粘贴都给独立 Markdown 块保留一个末尾换行', () => {
+  let revert: (() => boolean) | undefined
+  const button = createEditor('', (r) => (revert = r))
+  const shortcut = createEditor('')
+  try {
+    dispatchPaste(button, '## 标题\r\n\r\n')
+    expect(revert?.()).toBe(true)
+    dispatchPaste(shortcut, '## 标题\r\n\r\n', '', true)
+    expect(button.getJSON()).toEqual(shortcut.getJSON())
+    expect(button.view.dom.querySelectorAll('p')).toHaveLength(2)
+  } finally {
+    button.destroy()
+    shortcut.destroy()
+  }
+})

@@ -67,12 +67,19 @@ async function startAdding(f: Field, event: Event) {
   adding.value = f
   draft.value = ''
   await nextTick()
-  inputEl.value?.focus()
+  inputEl.value?.focus({ preventScroll: true })
 }
 
 /** 输入框只收自己那一栏：切到另一栏时，旧输入框卸载可能再触发一次失去焦点，不能把新开的那栏关掉 */
 const commitField = (f: Field) => adding.value === f && commit()
-const cancelField = (f: Field) => adding.value === f && (adding.value = null)
+async function cancelField(f: Field, event: KeyboardEvent) {
+  if (event.isComposing || adding.value !== f) return
+  event.preventDefault()
+  const slot = inputEl.value?.parentElement
+  adding.value = null
+  await nextTick()
+  if (!adding.value) slot?.querySelector('button')?.focus({ preventScroll: true })
+}
 function onEnter(f: Field, event: KeyboardEvent) {
   if (event.isComposing) return
   event.preventDefault()
@@ -153,14 +160,14 @@ const TIPS = {
             placeholder="回车添加"
             @keydown.enter="onEnter('tags', $event)"
             @blur="commitField('tags')"
-            @keydown.esc.prevent="cancelField('tags')"
+            @keydown.esc="cancelField('tags', $event)"
           />
           <button
             v-else
             type="button"
             class="chip-add"
             aria-label="添加标签"
-            @mousedown.prevent="startAdding('tags', $event)"
+            @mousedown.left.prevent="startAdding('tags', $event)"
             @click="startAdding('tags', $event)"
           >
             <Plus :size="14" /><span>添加标签</span>
@@ -193,14 +200,14 @@ const TIPS = {
             placeholder="回车添加"
             @keydown.enter="onEnter('keywords', $event)"
             @blur="commitField('keywords')"
-            @keydown.esc.prevent="cancelField('keywords')"
+            @keydown.esc="cancelField('keywords', $event)"
           />
           <button
             v-else
             type="button"
             class="chip-add"
             aria-label="添加关键词"
-            @mousedown.prevent="startAdding('keywords', $event)"
+            @mousedown.left.prevent="startAdding('keywords', $event)"
             @click="startAdding('keywords', $event)"
           >
             <Plus :size="14" /><span>添加关键词</span>
@@ -324,6 +331,7 @@ const TIPS = {
   font-size: var(--fs-sm);
 }
 .chip-input {
+  box-sizing: border-box;
   max-width: 100%;
   height: var(--h-sm);
   font-size: var(--fs-sm);
