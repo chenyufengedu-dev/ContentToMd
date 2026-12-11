@@ -1576,7 +1576,7 @@ onMounted(() => {
     <SettingCard
       id="appearance"
       title="个性化"
-      desc="更改界面字体、正文标注样式和粘贴方式。"
+      desc="更改界面字体和正文标注样式。"
       :open="open === 'appearance'"
       :closing="closing === 'appearance'"
       @activate="activate('appearance')"
@@ -1593,15 +1593,6 @@ onMounted(() => {
           </span>
           <ChevronRight :size="14" aria-hidden="true" />
         </button>
-        <button
-          type="button"
-          role="switch"
-          class="settings-entry"
-          :aria-checked="draft.pasteMarkdown"
-          @click.stop="draft.pasteMarkdown = !draft.pasteMarkdown"
-        >
-          <span>粘贴时自动排版 Markdown</span><span class="toggle" aria-hidden="true" />
-        </button>
       </div>
       <dl v-else class="appearance-summary">
         <div>
@@ -1613,10 +1604,6 @@ onMounted(() => {
           <dd class="annotation-value">
             {{ displayedAnnotation }}<span class="annotation-swatch" :style="annotationSwatch" aria-hidden="true" />
           </dd>
-        </div>
-        <div>
-          <dt>粘贴时自动排版 Markdown</dt>
-          <dd>{{ draft.pasteMarkdown ? '开' : '关' }}</dd>
         </div>
       </dl>
     </SettingCard>
@@ -1915,35 +1902,6 @@ onMounted(() => {
 }
 .entry-value {
   color: var(--muted);
-}
-/* 滑动开关：开时主题色、圆点在右；关时浅灰、圆点在左 */
-.toggle {
-  position: relative;
-  flex: none;
-  width: 36px;
-  height: 20px;
-  margin-inline-start: auto;
-  border-radius: 10px;
-  background: var(--faint);
-  transition: background var(--ease);
-}
-.toggle::after {
-  content: '';
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 16px;
-  height: 16px;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.2);
-  transition: transform var(--ease);
-}
-[aria-checked='true'] > .toggle {
-  background: var(--accent);
-}
-[aria-checked='true'] > .toggle::after {
-  transform: translateX(16px);
 }
 
 .editor-toolbar {

@@ -12,12 +12,12 @@ afterEach(() => {
   document.body.replaceChildren()
 })
 
-function createEditor(content = '', pasteMarkdown?: () => boolean) {
+function createEditor(content = '', onFormatted?: (revert: () => boolean) => void) {
   const host = document.createElement('div')
   document.body.append(host)
   return new Editor({
     element: host,
-    extensions: editorExtensions(undefined, undefined, pasteMarkdown),
+    extensions: editorExtensions(undefined, undefined, onFormatted),
     content,
     contentType: 'markdown',
     editorProps: { handleScrollToSelection: () => true },
@@ -160,16 +160,24 @@ it('从代码编辑器复制 Markdown 时自动排版，按 Shift 仍贴纯文�
   editor.destroy()
 })
 
-it('设置里关掉自动排版后粘贴原样文字，重新打开立刻恢复', () => {
-  let enabled = false
-  const editor = createEditor('', () => enabled)
-  dispatchPaste(editor, '| 甲 | 乙 |\n| --- | --- |\n| 1 | 2 |')
-  expect(editor.getHTML()).not.toContain('<table')
-  expect(editor.getText()).toContain('| 甲 | 乙 |')
-  expect(pasteMarkdownText(editor, '### 标题')).toBe(false)
-  enabled = true
-  expect(pasteMarkdownText(editor, '### 标题')).toBe(true)
-  expect(editor.getHTML()).toContain('<h3>')
+it('排版后可以一键改为原文；粘贴后正文又改过就不动', () => {
+  let revert: (() => boolean) | undefined
+  const editor = createEditor('<p>前文</p>', (r) => (revert = r))
+  editor.commands.setTextSelection(editor.state.doc.content.size)
+  editor.commands.enter()
+  dispatchPaste(editor, '### 标题\n\n```ts\nconst a = 1\n```')
+  expect(editor.view.dom.querySelector('h3')).not.toBeNull()
+  expect(revert!()).toBe(true)
+  expect(editor.view.dom.querySelector('h3')).toBeNull()
+  expect(editor.view.dom.querySelector('.code-block')).toBeNull()
+  expect(editor.getText()).toContain('### 标题')
+  expect(editor.getText()).toContain('```ts')
+  expect(editor.getText()).toContain('前文')
+
+  dispatchPaste(editor, '## 再贴一次')
+  editor.commands.insertContent('后来打的字')
+  expect(revert!()).toBe(false)
+  expect(editor.view.dom.querySelector('h2')).not.toBeNull()
   editor.destroy()
 })
 

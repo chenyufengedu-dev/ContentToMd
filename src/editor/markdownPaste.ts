@@ -1,7 +1,7 @@
 // 粘贴纯文本 Markdown 时自动排版（标题、代码块、流程图、列表、表格、加粗、高亮等）。
 // 网页富文本、编辑器内部复制、代码块内粘贴、Ctrl+Shift+V 粘贴纯文本、以及不含 Markdown 语法的普通文字都保持原样
 import { Extension, type Editor } from '@tiptap/core'
-import { Slice } from '@tiptap/pm/model'
+import { Fragment, Slice } from '@tiptap/pm/model'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 
 const MARKDOWN_PATTERNS = [
@@ -60,13 +60,37 @@ function dispatchPasteSlice(editor: Editor, slice: Slice) {
   view.dispatch(tr.scrollIntoView().setMeta('paste', true).setMeta('uiEvent', 'paste'))
 }
 
+/**
+ * 排版粘贴进来的 Markdown，并告诉页面（页面就地提示「改为原文」）。
+ * 改为原文：刚贴进来的这段换回原样文字，一行一段；粘贴后正文又改过就不动，返回 false
+ */
+function pasteFormatted(editor: Editor, slice: Slice, text: string) {
+  const { view } = editor
+  const { from, to } = view.state.selection
+  const tr = view.state.tr.replaceSelection(slice)
+  const start = tr.mapping.map(from, -1)
+  const end = tr.mapping.map(to)
+  view.dispatch(tr.scrollIntoView().setMeta('paste', true).setMeta('uiEvent', 'paste'))
+  const after = view.state.doc
+  const revert = () => {
+    if (editor.isDestroyed || editor.state.doc !== after) return false
+    const { schema } = editor.state
+    const lines = text.replace(/\r\n?/g, '\n').replace(/\n+$/, '').split('\n')
+    const paragraphs = lines.map((line) => schema.nodes.paragraph.create(null, line ? schema.text(line) : null))
+    editor.view.dispatch(editor.state.tr.replaceRange(start, end, new Slice(Fragment.from(paragraphs), 1, 1)))
+    editor.commands.focus()
+    return true
+  }
+  options(editor)?.onFormatted?.(revert)
+}
+
 /** 右键菜单粘贴复用同一套 Markdown 解析（富文本 HTML、代码块内或非 Markdown 返回 false，走原粘贴逻辑） */
 export function pasteMarkdownText(editor: Editor, text: string, html?: string): boolean {
-  if (!pasteEnabled(editor) || editor.view.state.selection.$from.parent.type.spec.code) return false
+  if (editor.view.state.selection.$from.parent.type.spec.code) return false
   if (html && prefersRichHtml(html, text)) return false
   const slice = parseMarkdownSlice(editor, text)
   if (!slice) return false
-  dispatchPasteSlice(editor, slice)
+  pasteFormatted(editor, slice, text)
   return true
 }
 
@@ -82,20 +106,18 @@ function vscodeMode(data: DataTransfer): string | undefined {
   return undefined
 }
 
-/** 设置里关掉「粘贴时自动排版」时为 false；每次粘贴时现读，改设置立刻生效 */
-const pasteEnabled = (editor: Editor) =>
-  (
-    editor.extensionManager.extensions.find((e) => e.name === 'markdownPaste')?.options as
-      MarkdownPasteOptions | undefined
-  )?.enabled() ?? true
+const options = (editor: Editor) =>
+  editor.extensionManager.extensions.find((e) => e.name === 'markdownPaste')?.options as
+    MarkdownPasteOptions | undefined
 
-interface MarkdownPasteOptions {
-  enabled: () => boolean
+export interface MarkdownPasteOptions {
+  /** 粘贴的 Markdown 排好版后调用；revert 把这段换回原文 */
+  onFormatted?: (revert: () => boolean) => void
 }
 
 export const MarkdownPaste = Extension.create<MarkdownPasteOptions>({
   name: 'markdownPaste',
-  addOptions: () => ({ enabled: () => true }),
+  addOptions: (): MarkdownPasteOptions => ({}),
   // 排在 CodeBlock 内置的 VS Code 粘贴处理之前，让复制 .md 文件时先按 Markdown 排版（图片和其他语言代码仍放行）
   priority: 200,
   addProseMirrorPlugins() {
@@ -126,8 +148,8 @@ export const MarkdownPaste = Extension.create<MarkdownPasteOptions>({
             if (!data || view.state.selection.$from.parent.type.spec.code) return false
             if (data.files?.length) return false
             const mode = vscodeMode(data)
-            if (shiftHeld || !pasteEnabled(editor)) {
-              // 按 Shift 或设置里关掉自动排版时原样粘贴，也挡住 CodeBlock 内置的 VS Code 粘贴处理器把它包成代码块
+            if (shiftHeld) {
+              // 按 Shift 粘贴纯文本时，也挡住 CodeBlock 内置的 VS Code 粘贴处理器把它包成代码块
               if (!mode) return false
               dispatchPasteSlice(editor, slice)
               return true
@@ -139,7 +161,7 @@ export const MarkdownPaste = Extension.create<MarkdownPasteOptions>({
             if (html && mode !== 'markdown' && prefersRichHtml(html, text)) return false
             const parsed = parseMarkdownSlice(editor, text)
             if (!parsed) return false
-            dispatchPasteSlice(editor, parsed)
+            pasteFormatted(editor, parsed, text)
             return true
           },
         },

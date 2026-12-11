@@ -10,7 +10,7 @@ import { Highlight } from './highlight'
 import { InlineImage, type ImageActions } from './inlineImage'
 import { ImageCaret } from './imageCaret'
 import { CjkStrong } from './cjkStrong'
-import { MarkdownPaste } from './markdownPaste'
+import { MarkdownPaste, type MarkdownPasteOptions } from './markdownPaste'
 import { MermaidCodeBlock } from './mermaidBlock'
 
 // 官方段落遇到“只有一张图”的段落会把图拆出来当独立块，那是给块级图片用的。
@@ -27,7 +27,7 @@ const ImageParagraph = Paragraph.extend({
 export const editorExtensions = (
   loadImage?: ImageActions['load'],
   imageActions?: Omit<ImageActions, 'load'>,
-  pasteMarkdown: () => boolean = () => true,
+  onMarkdownPasted?: MarkdownPasteOptions['onFormatted'],
 ) => [
   // 保留已有 Markdown 的代码和链接；链接在编辑区只编辑，不直接打开。
   StarterKit.configure({
@@ -39,7 +39,7 @@ export const editorExtensions = (
     dropcursor: { color: 'var(--accent)', width: 2, class: 'drop-cursor' },
   }),
   ImageParagraph,
-  MarkdownPaste.configure({ enabled: pasteMarkdown }),
+  MarkdownPaste.configure({ onFormatted: onMarkdownPasted }),
   MermaidCodeBlock,
   Markdown,
   CjkStrong,

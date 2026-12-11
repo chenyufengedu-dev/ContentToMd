@@ -715,7 +715,16 @@ const editor = useEditor({
         crop: cropBodyImage,
         missingLabel,
       },
-      () => props.config.pasteMarkdown,
+      // 粘贴的 Markdown 排好版后就地提示，可以一键换回原文
+      (revert) =>
+        toast('已按 Markdown 排版。', {
+          action: {
+            label: '改为原文',
+            run: () => {
+              if (!revert()) toast('粘贴后正文又改过，没法改为原文。', { kind: 'error' })
+            },
+          },
+        }),
     ),
     // 官方文件处理扩展：拖入和粘贴的图片都插到对应位置；新笔记先放在内存里，保存时一起写进附件
     FileHandler.configure({
