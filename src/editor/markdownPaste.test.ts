@@ -218,3 +218,18 @@ it('粘贴含重复块的内容时，撤回按钮定位在最后一块而不是�
   expect(editor.getText()).toContain('前文')
   editor.destroy()
 })
+
+it('贴进空标题后改为原文，不动后面的小标题', () => {
+  let revert: (() => boolean) | undefined
+  const editor = createEditor('', (r) => (revert = r))
+  editor.commands.setContent('<h3></h3><h3>记录问题</h3><p>正文</p>', { contentType: 'html' })
+  editor.commands.setTextSelection(1)
+  dispatchPaste(editor, '### 贴进空标题\n\n```ts\nconst a = 1\n```')
+  expect(revert!()).toBe(true)
+  const heads = [...editor.view.dom.querySelectorAll('h3')].map((h) => h.textContent)
+  expect(heads).toContain('记录问题')
+  expect(heads.some((h) => h?.includes('###'))).toBe(false)
+  expect(editor.getText()).toContain('### 贴进空标题')
+  expect(editor.getText()).toContain('```ts')
+  editor.destroy()
+})

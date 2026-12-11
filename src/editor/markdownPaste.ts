@@ -2,6 +2,7 @@
 // 网页富文本、编辑器内部复制、代码块内粘贴、Ctrl+Shift+V 粘贴纯文本、以及不含 Markdown 语法的普通文字都保持原样
 import { Extension, type Editor } from '@tiptap/core'
 import { Fragment, Slice } from '@tiptap/pm/model'
+import { closeHistory } from '@tiptap/pm/history'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 
 const HEADING_PATTERN = /^[ \t]{0,3}#{1,6}[ \t]+\S/m // 标题
@@ -65,13 +66,16 @@ function dispatchPasteSlice(editor: Editor, slice: Slice) {
 }
 
 /**
- * 排版粘贴进来的 Markdown，并告诉页面（页面就地提示「改为原文」）。
- * 改为原文：刚贴进来的这段换回原样文字，一行一段；粘贴后正文又改过就不动，返回 false
+ * 排版粘贴进来的 Markdown，并告诉页面（页面就地显示「仅粘贴文本」按钮）。
+ * 仅粘贴文本：撤销这次粘贴（粘贴单独记成一步撤销），再在原来的光标处把原样文字贴进去，一行一段；
+ * 不按位置区间替换——贴进空标题等情况下算出来的区间会伸进后面的段落，把别的内容一起改坏。
+ * 粘贴后正文又改过就不动，返回 false
  */
 function pasteFormatted(editor: Editor, slice: Slice, text: string) {
   const { view } = editor
   const { from, to } = view.state.selection
-  const tr = view.state.tr.replaceSelection(slice)
+  // 粘贴单独成一步撤销，不和前面刚打的字并在一起，「仅粘贴文本」撤销时只撤这次粘贴
+  const tr = closeHistory(view.state.tr.replaceSelection(slice))
   // 直接从步骤映射取本次实际插入的区间：光标在非空段开头粘贴整块时，replaceSelection 会在段前插入，
   // 原先的 from/to 都会跟着旧段落一起后移，单靠 map(from)/map(to) 会算成空区间
   let start = Infinity
@@ -103,13 +107,17 @@ function pasteFormatted(editor: Editor, slice: Slice, text: string) {
     lastBlock ??= fallbackBlock
   }
   view.dispatch(tr.scrollIntoView().setMeta('paste', true).setMeta('uiEvent', 'paste'))
-  const after = view.state.doc
+  // 粘贴后编辑器可能马上再补一步整理（会并进同一步撤销），等它过去再记下「粘贴完的正文」
+  let after = view.state.doc
+  window.setTimeout(() => (after = editor.state.doc))
   const revert = () => {
-    if (editor.isDestroyed || editor.state.doc !== after) return false
+    if (editor.isDestroyed || editor.state.doc !== after || !editor.commands.undo()) return false
     const { schema } = editor.state
     const lines = text.replace(/\r\n?/g, '\n').replace(/\n+$/, '').split('\n')
     const paragraphs = lines.map((line) => schema.nodes.paragraph.create(null, line ? schema.text(line) : null))
-    editor.view.dispatch(editor.state.tr.replaceRange(start, end, new Slice(Fragment.from(paragraphs), 1, 1)))
+    const open = slice.openStart === 0 ? 0 : 1
+    const plain = editor.state.tr.replaceSelection(new Slice(Fragment.from(paragraphs), open, open))
+    editor.view.dispatch(plain.scrollIntoView())
     editor.commands.focus()
     return true
   }
