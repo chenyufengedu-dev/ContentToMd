@@ -147,6 +147,8 @@ export const onCollectionChanged = (handle: (root: string, directories: boolean)
   listen<[string, boolean]>('collection-changed', ({ payload }) => handle(...payload))
 export const onMenuHistory = (handle: (action: HistoryAction) => void) =>
   listen<HistoryAction>('menu-history', ({ payload }) => handle(payload))
+export const onMenuPastePlain = (handle: () => void) => listen('menu-paste-plain', () => handle())
+export const onMenuSelectAll = (handle: () => void) => listen('menu-select-all', () => handle())
 
 /** 准备要导入的笔记：拆出属性和正文，正文原样保留（不读外部本地图片） */
 export async function prepareImportNote(name: string, text: string) {

@@ -1634,6 +1634,20 @@ it('撤销期内保存，先通知结束撤销期再照常保存', async () => {
   expect(saveNote).toHaveBeenCalledOnce()
 })
 
+it.each([{ shiftKey: true }, { altKey: true }, { metaKey: true }, { isComposing: true }, { defaultPrevented: true }])(
+  '保存快捷键忽略非指定组合或已被处理的按键：%j',
+  async ({ defaultPrevented, ...modifiers }) => {
+    const view = await mount()
+    await view.setTitle('尚未保存的标题')
+    expect(view.save.disabled).toBe(false)
+    const event = new KeyboardEvent('keydown', { key: 's', ctrlKey: true, cancelable: true, ...modifiers })
+    if (defaultPrevented) event.preventDefault()
+    window.dispatchEvent(event)
+    await view.flush()
+    expect(saveNote).not.toHaveBeenCalled()
+  },
+)
+
 it('重名时标题跟着文件名加序号，另存的内容与外壳写入的一致', async () => {
   vi.mocked(saveNote).mockResolvedValue('为人处世/新名-2.md')
   const view = await mount()

@@ -3608,13 +3608,22 @@ fn app_menu(app: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wr
     let redo = MenuItemBuilder::with_id("redo", "重做")
         .accelerator("Cmd+Shift+Z")
         .build(app)?;
+    // WebKit 只在菜单有对应项时才响应粘贴快捷键；原样粘贴由网页从剪贴板读文字执行。
+    let paste_plain = MenuItemBuilder::with_id("paste_plain", "粘贴为纯文本")
+        .accelerator("Cmd+Shift+V")
+        .build(app)?;
+    // 系统自带的全选在正文以小标题开头时选不中（起点落在不可编辑的序号上），改由网页执行。
+    let select_all = MenuItemBuilder::with_id("select_all", "全选")
+        .accelerator("Cmd+A")
+        .build(app)?;
     let edit = SubmenuBuilder::new(app, "编辑")
         .items(&[&undo, &redo])
         .separator()
         .cut_with_text("剪切")
         .copy_with_text("复制")
         .paste_with_text("粘贴")
-        .select_all_with_text("全选")
+        .item(&paste_plain)
+        .item(&select_all)
         .build()?;
     let window = SubmenuBuilder::new(app, "窗口")
         .minimize_with_text("最小化")
@@ -3680,6 +3689,11 @@ fn main() {
             "quit" => quit_from_menu(app),
             action @ ("undo" | "redo") => {
                 if let Err(error) = app.emit("menu-history", action) {
+                    eprintln!("无法执行菜单操作：{error}");
+                }
+            }
+            action @ ("paste_plain" | "select_all") => {
+                if let Err(error) = app.emit(&format!("menu-{}", action.replace('_', "-")), ()) {
                     eprintln!("无法执行菜单操作：{error}");
                 }
             }

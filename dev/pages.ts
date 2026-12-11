@@ -123,7 +123,7 @@ function procView() {
       h(ProcessingView, {
         job,
         failed,
-        summary: { name: '读书笔记.mp4', info: '13.5 MB · 3:01 · 要点提炼' },
+        summary: { name: '读书笔记.mp4', info: ['13.5 MB', '3:01', '要点提炼'] },
         error: failed ? { code: 'network', message: '网络连接失败，请检查网络和接口地址后重试' } : null,
         now: now.value,
       }),

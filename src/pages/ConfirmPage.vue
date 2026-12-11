@@ -1740,13 +1740,13 @@ const confirmingDiscard = ref(false)
 
 // Esc 优先收起局部状态，笔记编辑模式再复用返回入口。
 function onKey(e: KeyboardEvent) {
-  if (!props.active || videoExpanded.value) return
-  if (hasPrimaryModifier(e) && e.key.toLowerCase() === 's') {
-    if (askKeepVideo.value || zoomFrame.value || videoExpanded.value) return
+  if (!props.active || videoExpanded.value || e.defaultPrevented || e.isComposing) return
+  if (hasPrimaryModifier(e) && !e.shiftKey && !e.altKey && !(e.metaKey && e.ctrlKey) && e.key.toLowerCase() === 's') {
+    if (askKeepVideo.value || zoomFrame.value) return
     e.preventDefault()
     save()
   } else if (e.key === 'Escape') {
-    if (e.defaultPrevented || e.isComposing || e.repeat || failDialog.value) return
+    if (e.repeat || failDialog.value) return
     e.preventDefault()
     if (comparing.value) setComparing(false)
     else if (confirmingDiscard.value) confirmingDiscard.value = false
@@ -3005,6 +3005,9 @@ onBeforeUnmount(() => {
   outline: none;
   counter-reset: section;
 }
+/* 小标题：左边序号圆圈，右边文字区占满整行。
+   圆圈是编辑器生成的不可编辑元素（numberedHeading.ts），不用 ::before：
+   空小标题里只有伪元素时，Mac 的 WebKit 光标画错位置、点不进标题 */
 .body :deep(h3) {
   counter-increment: section;
   display: flex;
@@ -3020,8 +3023,11 @@ onBeforeUnmount(() => {
 .body :deep(h3:first-child) {
   margin-top: var(--sp-2);
 }
-.body :deep(h3)::before {
-  content: counter(section);
+.body :deep(h3 > .heading-text) {
+  flex: 1;
+  min-width: 0;
+}
+.body :deep(h3 > .heading-num) {
   flex: none;
   width: 32px;
   height: 32px;
@@ -3032,18 +3038,24 @@ onBeforeUnmount(() => {
   color: var(--num-fg);
   font-size: var(--fs-md);
   font-weight: 600;
+  user-select: none;
+}
+.body :deep(h3 > .heading-num)::before {
+  content: counter(section);
 }
 /* “原文金句”这类后面紧跟引用的小标题：不编号，圆圈里放引号 */
 .body :deep(h3:has(+ blockquote)) {
   counter-increment: none;
 }
-.body :deep(h3:has(+ blockquote))::before {
-  content: '“';
+.body :deep(h3:has(+ blockquote) > .heading-num) {
   font-family: Georgia, 'Times New Roman', serif;
   font-size: var(--fs-deco);
   line-height: 1;
   padding-top: 12px;
   box-sizing: border-box;
+}
+.body :deep(h3:has(+ blockquote) > .heading-num)::before {
+  content: '“';
 }
 /* 小标题下面的内容和小标题文字对齐（让出序号的宽度）；第一个小标题之前的开头段落不缩进 */
 .body :deep(.tiptap > h3 ~ p),

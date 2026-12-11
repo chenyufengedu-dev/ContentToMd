@@ -12,6 +12,7 @@ import { ImageCaret } from './imageCaret'
 import { CjkStrong } from './cjkStrong'
 import { MarkdownPaste, type MarkdownPasteOptions } from './markdownPaste'
 import { MermaidCodeBlock } from './mermaidBlock'
+import { NumberedHeading } from './numberedHeading'
 
 // 官方段落遇到“只有一张图”的段落会把图拆出来当独立块，那是给块级图片用的。
 // 这里的图片是行内节点，拆出来文档结构就不合法（图在最后一段时整篇正文显示空白），所以仍包在段落里
@@ -33,12 +34,14 @@ export const editorExtensions = (
   StarterKit.configure({
     underline: false,
     paragraph: false,
+    heading: false,
     codeBlock: false,
     link: { openOnClick: false },
     // 拖图片、拖文字时，落点显示一条主题色的竖线（默认是看不清的细灰线）
     dropcursor: { color: 'var(--accent)', width: 2, class: 'drop-cursor' },
   }),
   ImageParagraph,
+  NumberedHeading,
   MarkdownPaste.configure({ onFormatted: onMarkdownPasted }),
   MermaidCodeBlock,
   Markdown,

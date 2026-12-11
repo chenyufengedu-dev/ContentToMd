@@ -101,8 +101,15 @@ function plainParagraphs(schema: Schema, text: string) {
   })
 }
 
-/** 按 Ctrl+Shift+V（Mac 上 Cmd+Shift+V）原样粘贴：不走编辑器自带的粘贴规则（会把 **粗**、==高亮== 转成格式） */
-function pastePlain(editor: Editor, text: string) {
+/**
+ * 按 Ctrl+Shift+V（Mac 上 Cmd+Shift+V）原样粘贴：不走编辑器自带的粘贴规则（会把 **粗**、==高亮== 转成格式）。
+ * Mac 的 Cmd+Shift+V 经顶部「编辑」菜单调用（WebKit 不会为它触发 paste 事件）；代码块里按文字原样插入
+ */
+export function pastePlain(editor: Editor, text: string) {
+  if (editor.state.selection.$from.parent.type.spec.code) {
+    editor.view.dispatch(editor.state.tr.insertText(text).scrollIntoView())
+    return
+  }
   const paragraphs = plainParagraphs(editor.state.schema, text)
   editor.view.dispatch(editor.state.tr.replaceSelection(new Slice(Fragment.from(paragraphs), 1, 1)).scrollIntoView())
 }
