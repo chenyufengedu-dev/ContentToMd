@@ -233,3 +233,29 @@ it('贴进空标题后改为原文，不动后面的小标题', () => {
   expect(editor.getText()).toContain('```ts')
   editor.destroy()
 })
+
+it('粘贴后紧接着打了字，就不再转换，新写的字不会被撤掉', async () => {
+  let revert: (() => boolean) | undefined
+  const editor = createEditor('<p>前文</p>', (r) => (revert = r))
+  editor.commands.setTextSelection(editor.state.doc.content.size)
+  editor.commands.enter()
+  dispatchPaste(editor, '## 标题')
+  editor.commands.insertContent('新写的字')
+  // 等一轮定时器再点：以前粘贴后会延后一拍重新记正文，这时打的字会被当成粘贴的一部分撤掉
+  await new Promise((resolve) => setTimeout(resolve))
+  expect(revert!()).toBe(false)
+  expect(editor.getText()).toContain('新写的字')
+  expect(editor.view.dom.querySelector('h2')).not.toBeNull()
+  editor.destroy()
+})
+
+it('嵌在一行里粘贴时，原文末尾的换行和 Ctrl+Shift+V 一样保留，后面的字换到下一行', () => {
+  let revert: (() => boolean) | undefined
+  const editor = createEditor('<p>前后</p>', (r) => (revert = r))
+  editor.commands.setTextSelection(2)
+  dispatchPaste(editor, '**粗**\n')
+  expect(revert!()).toBe(true)
+  const paragraphs = [...editor.view.dom.querySelectorAll('p')].map((p) => p.textContent)
+  expect(paragraphs).toEqual(['前**粗**', '后'])
+  editor.destroy()
+})

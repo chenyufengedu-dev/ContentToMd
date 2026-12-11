@@ -107,15 +107,16 @@ function pasteFormatted(editor: Editor, slice: Slice, text: string) {
     lastBlock ??= fallbackBlock
   }
   view.dispatch(tr.scrollIntoView().setMeta('paste', true).setMeta('uiEvent', 'paste'))
-  // 粘贴后编辑器可能马上再补一步整理（会并进同一步撤销），等它过去再记下「粘贴完的正文」
-  let after = view.state.doc
-  window.setTimeout(() => (after = editor.state.doc))
+  // 粘贴完马上记下正文；之后有任何改动（哪怕紧接着打的字）都不再转换，免得撤销时把新写的字一起撤掉
+  const after = view.state.doc
   const revert = () => {
     if (editor.isDestroyed || editor.state.doc !== after || !editor.commands.undo()) return false
     const { schema } = editor.state
-    const lines = text.replace(/\r\n?/g, '\n').replace(/\n+$/, '').split('\n')
-    const paragraphs = lines.map((line) => schema.nodes.paragraph.create(null, line ? schema.text(line) : null))
     const open = slice.openStart === 0 ? 0 : 1
+    // 末尾的换行和 Ctrl+Shift+V 一致：嵌在一行里粘贴时保留一个（后面的字换到下一行），多个算一个；整块粘贴时本来就另起一段，不再多加空段
+    const normalized = text.replace(/\r\n?/g, '\n')
+    const lines = (open ? normalized.replace(/\n{2,}$/, '\n') : normalized.replace(/\n+$/, '')).split('\n')
+    const paragraphs = lines.map((line) => schema.nodes.paragraph.create(null, line ? schema.text(line) : null))
     const plain = editor.state.tr.replaceSelection(new Slice(Fragment.from(paragraphs), open, open))
     editor.view.dispatch(plain.scrollIntoView())
     editor.commands.focus()
