@@ -1,7 +1,7 @@
 // 粘贴纯文本 Markdown 时自动排版（标题、代码块、流程图、列表、表格、加粗、高亮等）。
 // 网页富文本、编辑器内部复制、代码块内粘贴、Ctrl+Shift+V 粘贴纯文本、以及不含 Markdown 语法的普通文字都保持原样
 import { Extension, type Editor } from '@tiptap/core'
-import { Fragment, Slice } from '@tiptap/pm/model'
+import { Fragment, Slice, type Schema } from '@tiptap/pm/model'
 import { closeHistory } from '@tiptap/pm/history'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 
@@ -59,10 +59,34 @@ export function parseMarkdownSlice(editor: Editor, text: string): Slice | null {
   }
 }
 
-function dispatchPasteSlice(editor: Editor, slice: Slice) {
-  const { view } = editor
-  const tr = view.state.tr.replaceSelection(slice)
-  view.dispatch(tr.scrollIntoView().setMeta('paste', true).setMeta('uiEvent', 'paste'))
+/** 网址：http(s):// 开头，到空白或常见收尾标点为止 */
+const URL_PATTERN = /https?:\/\/[^\s<>"'）】》，。；！？]+[^\s<>"'）】》，。；！？.,;:!?)]/g
+
+/**
+ * 原样文字变成段落：一行一段，# ** ``` 等符号一律不转换，只把网址变成链接（方便点开）。
+ * Ctrl+Shift+V 和「仅粘贴文本」共用，两处「原样」效果一样
+ */
+function plainParagraphs(schema: Schema, lines: string[]) {
+  const link = schema.marks.link
+  return lines.map((line) => {
+    const parts = []
+    let last = 0
+    for (const match of line.matchAll(URL_PATTERN)) {
+      const at = match.index
+      if (at > last) parts.push(schema.text(line.slice(last, at)))
+      parts.push(schema.text(match[0], link ? [link.create({ href: match[0] })] : []))
+      last = at + match[0].length
+    }
+    if (last < line.length) parts.push(schema.text(line.slice(last)))
+    return schema.nodes.paragraph.create(null, parts)
+  })
+}
+
+/** 按 Ctrl+Shift+V（Mac 上 Cmd+Shift+V）原样粘贴：不走编辑器自带的粘贴规则（会把 **粗**、==高亮== 转成格式） */
+function pastePlain(editor: Editor, text: string) {
+  const normalized = text.replace(/\r\n?/g, '\n').replace(/\n{2,}$/, '\n')
+  const paragraphs = plainParagraphs(editor.state.schema, normalized.split('\n'))
+  editor.view.dispatch(editor.state.tr.replaceSelection(new Slice(Fragment.from(paragraphs), 1, 1)).scrollIntoView())
 }
 
 /**
@@ -116,7 +140,7 @@ function pasteFormatted(editor: Editor, slice: Slice, text: string) {
     // 末尾的换行和 Ctrl+Shift+V 一致：嵌在一行里粘贴时保留一个（后面的字换到下一行），多个算一个；整块粘贴时本来就另起一段，不再多加空段
     const normalized = text.replace(/\r\n?/g, '\n')
     const lines = (open ? normalized.replace(/\n{2,}$/, '\n') : normalized.replace(/\n+$/, '')).split('\n')
-    const paragraphs = lines.map((line) => schema.nodes.paragraph.create(null, line ? schema.text(line) : null))
+    const paragraphs = plainParagraphs(schema, lines)
     const plain = editor.state.tr.replaceSelection(new Slice(Fragment.from(paragraphs), open, open))
     editor.view.dispatch(plain.scrollIntoView())
     editor.commands.focus()
@@ -187,15 +211,16 @@ export const MarkdownPaste = Extension.create<MarkdownPasteOptions>({
           },
           // 粘贴纯文本 Markdown，或从 VS Code / 编辑器复制 .md（附带纯样式 div/span HTML 与 mode=markdown）时自动排版；
           // 按 Shift 粘贴纯文本、代码块内粘贴、图片粘贴、网页富文本粘贴、以及复制非 markdown 代码文件都走原逻辑
-          handlePaste(view, event, slice) {
+          handlePaste(view, event) {
             const data = event.clipboardData
             if (!data || view.state.selection.$from.parent.type.spec.code) return false
             if (data.files?.length) return false
             const mode = vscodeMode(data)
             if (shiftHeld) {
-              // 按 Shift 粘贴纯文本时，也挡住 CodeBlock 内置的 VS Code 粘贴处理器把它包成代码块
-              if (!mode) return false
-              dispatchPasteSlice(editor, slice)
+              // 原样粘贴：符号不转换、网址变链接；也挡住 CodeBlock 内置的 VS Code 粘贴处理器把它包成代码块
+              const plain = data.getData('text/plain')
+              if (!plain) return false
+              pastePlain(editor, plain)
               return true
             }
             const text = data.getData('text/plain')

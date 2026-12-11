@@ -259,3 +259,16 @@ it('嵌在一行里粘贴时，原文末尾的换行和 Ctrl+Shift+V 一样保�
   expect(paragraphs).toEqual(['前**粗**', '后'])
   editor.destroy()
 })
+
+it('Ctrl+Shift+V 原样粘贴：加粗、高亮等符号不转换，网址变成链接', () => {
+  const editor = createEditor('<p>前文</p>')
+  editor.commands.setTextSelection(editor.state.doc.content.size - 1)
+  dispatchPaste(editor, '**粗** 和 ==高亮== 见 https://example.com/a?b=1。\n## 不是标题', '', true)
+  expect(editor.view.dom.querySelector('strong')).toBeNull()
+  expect(editor.view.dom.querySelector('mark')).toBeNull()
+  expect(editor.view.dom.querySelector('h2')).toBeNull()
+  expect(editor.view.dom.querySelector('a')?.getAttribute('href')).toBe('https://example.com/a?b=1')
+  expect(editor.getText()).toContain('**粗** 和 ==高亮== 见 https://example.com/a?b=1。')
+  expect(editor.getText()).toContain('## 不是标题')
+  editor.destroy()
+})
