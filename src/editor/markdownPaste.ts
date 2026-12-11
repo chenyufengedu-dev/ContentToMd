@@ -24,6 +24,15 @@ const MARKDOWN_PATTERNS = [
 const RICH_HTML =
   /data-pm-slice|<(?:h[1-6]|strong|b|em|i|mark|del|s|ul|ol|li|blockquote|pre|code|table|tr|td|th|a|img|hr)\b/i
 
+/**
+ * 纯文本里出现这些写法，说明它本身就是 Markdown 源码（网页转成的纯文本不会带 # 标题、``` 围栏、表格分隔行）。
+ * Typora 等编辑器复制时同时给源码和渲染后的网页，这时用源码排版，网页里的代码块和流程图会被拆坏
+ */
+const SOURCE_PATTERNS = [MARKDOWN_PATTERNS[0], MARKDOWN_PATTERNS[1], MARKDOWN_PATTERNS[6]]
+/** 编辑器内部复制一律走富文本；别处的富文本只有在纯文本不像源码时才走富文本 */
+const prefersRichHtml = (html: string, text: string) =>
+  /data-pm-slice/.test(html) || (RICH_HTML.test(html) && !SOURCE_PATTERNS.some((pattern) => pattern.test(text)))
+
 /** 判断一段纯文本是否包含常见 Markdown 语法；不含时交回编辑器按普通纯文本粘贴 */
 export function looksLikeMarkdown(text: string): boolean {
   return MARKDOWN_PATTERNS.some((pattern) => pattern.test(text))
@@ -54,7 +63,7 @@ function dispatchPasteSlice(editor: Editor, slice: Slice) {
 /** 右键菜单粘贴复用同一套 Markdown 解析（富文本 HTML、代码块内或非 Markdown 返回 false，走原粘贴逻辑） */
 export function pasteMarkdownText(editor: Editor, text: string, html?: string): boolean {
   if (!pasteEnabled(editor) || editor.view.state.selection.$from.parent.type.spec.code) return false
-  if (html && RICH_HTML.test(html)) return false
+  if (html && prefersRichHtml(html, text)) return false
   const slice = parseMarkdownSlice(editor, text)
   if (!slice) return false
   dispatchPasteSlice(editor, slice)
@@ -127,7 +136,7 @@ export const MarkdownPaste = Extension.create<MarkdownPasteOptions>({
             if (!text) return false
             const html = data.getData('text/html')
             if (mode && mode !== 'markdown') return false
-            if (html && mode !== 'markdown' && RICH_HTML.test(html)) return false
+            if (html && mode !== 'markdown' && prefersRichHtml(html, text)) return false
             const parsed = parseMarkdownSlice(editor, text)
             if (!parsed) return false
             dispatchPasteSlice(editor, parsed)

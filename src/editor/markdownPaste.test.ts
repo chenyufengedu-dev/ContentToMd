@@ -123,7 +123,8 @@ it('在代码块里粘贴 Markdown 保持原样，按 Shift 粘贴纯文本也�
 
 it('剪贴板同时带富文本 HTML 时仍走富文本粘贴；右键纯文本粘贴也能排版 Markdown', () => {
   const editor = createEditor('')
-  dispatchPaste(editor, '# 忽略纯文本', '<p><em>保留富文本</em></p>')
+  // 网页复制：纯文本里没有 # 标题、``` 围栏等源码写法，走富文本
+  dispatchPaste(editor, '保留富文本 **不按源码**', '<p><em>保留富文本</em></p>')
   expect(editor.view.dom.querySelector('h1')).toBeNull()
   expect(editor.getHTML()).toBe('<p><em>保留富文本</em></p>')
 
@@ -169,5 +170,20 @@ it('设置里关掉自动排版后粘贴原样文字，重新打开立刻恢复'
   enabled = true
   expect(pasteMarkdownText(editor, '### 标题')).toBe(true)
   expect(editor.getHTML()).toContain('<h3>')
+  editor.destroy()
+})
+
+it('从 Typora 复制（同时带源码和渲染网页）时按源码排版，代码块和流程图不被拆坏', () => {
+  const editor = createEditor('')
+  const typoraHtml =
+    '<h3 mdtype="heading"><span>1. TypeScript 代码块</span></h3><pre class="md-fences" lang="ts"><div class="CodeMirror">x</div></pre>'
+  dispatchPaste(
+    editor,
+    '### 1. TypeScript 代码块\n\n```ts\nconst a = 1\n```\n\n```mermaid\nflowchart LR\n  A --> B\n```',
+    typoraHtml,
+  )
+  expect(editor.view.dom.querySelector('h3')?.textContent).toBe('1. TypeScript 代码块')
+  expect(editor.view.dom.querySelector('.code-block[data-lang="ts"] code')?.textContent).toBe('const a = 1')
+  expect(editor.view.dom.querySelector('.mermaid-block')).not.toBeNull()
   editor.destroy()
 })
