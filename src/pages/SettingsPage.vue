@@ -810,29 +810,6 @@ for (const k of KINDS) {
 const savedRoot = () => notesRoot(JSON.parse(saved.value) as Config)
 const domainBusy = ref(false)
 let domainUndoToast: number | undefined
-/** 开关点了就生效、马上写进配置，不排在「保存设置」后面；也不连带保存别的未保存改动 */
-async function togglePasteMarkdown() {
-  const value = !draft.pasteMarkdown
-  const before = saved.value
-  const base = JSON.parse(before) as Config
-  base.pasteMarkdown = value
-  // 开关和「已保存的配置」同时改，保存条不会因为两者短暂不一致而闪一下
-  draft.pasteMarkdown = value
-  saved.value = JSON.stringify(base)
-  try {
-    await saveConfig(base)
-  } catch (e) {
-    draft.pasteMarkdown = !value
-    saved.value = before
-    toast(`设置没保存成功：${String(e)}。`, { kind: 'error' })
-    return
-  }
-  emit('saved', base)
-  // 和点「保存设置」一样，底部闪一下「已保存」
-  justSaved.value = true
-  window.clearTimeout(justSavedTimer)
-  justSavedTimer = window.setTimeout(() => (justSaved.value = false), 1200)
-}
 async function persistDomains(): Promise<boolean> {
   const base = JSON.parse(saved.value) as Config
   base.domains = JSON.parse(JSON.stringify(draft.domains))
@@ -1621,7 +1598,7 @@ onMounted(() => {
           role="switch"
           class="settings-entry"
           :aria-checked="draft.pasteMarkdown"
-          @click.stop="togglePasteMarkdown"
+          @click.stop="draft.pasteMarkdown = !draft.pasteMarkdown"
         >
           <span>粘贴时自动排版 Markdown</span><span class="toggle" aria-hidden="true" />
         </button>
