@@ -73,18 +73,26 @@ async function startAdding(f: Field, event: Event) {
 /** 输入框只收自己那一栏：切到另一栏时，旧输入框卸载可能再触发一次失去焦点，不能把新开的那栏关掉 */
 const commitField = (f: Field) => adding.value === f && commit()
 const cancelField = (f: Field) => adding.value === f && (adding.value = null)
+function onEnter(f: Field, event: KeyboardEvent) {
+  if (event.isComposing) return
+  event.preventDefault()
+  commitField(f)
+}
 
-/** 一次可以输入多个，用逗号或顿号分开；去空白、去重 */
+/** 一次可以输入多个，用逗号或顿号分开；去空白、去重；没新增内容时不触发外部更新 */
 function commit() {
   const field = adding.value
   if (!field) return
   adding.value = null
   const list = field === 'tags' ? tags.value : keywords.value
-  const next = [...list]
-  for (const x of draft.value.split(/[,，、]/).map((s) => s.trim())) if (x && !next.includes(x)) next.push(x)
-  if (field === 'tags') tags.value = next
-  else keywords.value = next
+  const added = draft.value
+    .split(/[,，、]/)
+    .map((s) => s.trim())
+    .filter((x, i, all) => x && !list.includes(x) && all.indexOf(x) === i)
   draft.value = ''
+  if (!added.length) return
+  if (field === 'tags') tags.value = [...list, ...added]
+  else keywords.value = [...list, ...added]
 }
 
 /** 删除时被删的那个先脱离排版淡出，留在原位，其余的同时滑过去补位（FLIP） */
@@ -134,30 +142,30 @@ const TIPS = {
           </button>
           <span v-if="!known.has(t)" class="new-dot" title="新标签，保存笔记后生效。" />
         </span>
-        <input
-          v-if="adding === 'tags'"
-          key="input"
-          ref="tagInput"
-          v-model="draft"
-          class="chip-input"
-          :style="{ width: `${inputWidth}px` }"
-          aria-label="新标签"
-          placeholder="回车添加"
-          @keyup.enter="commitField('tags')"
-          @blur="commitField('tags')"
-          @keyup.esc="cancelField('tags')"
-        />
-        <button
-          v-else
-          key="add"
-          v-press="'icon'"
-          class="chip-add"
-          aria-label="添加标签"
-          @mousedown.prevent="startAdding('tags', $event)"
-          @click="startAdding('tags', $event)"
-        >
-          <Plus :size="14" /><span>添加标签</span>
-        </button>
+        <span key="adder" class="chip-adder">
+          <input
+            v-if="adding === 'tags'"
+            ref="tagInput"
+            v-model="draft"
+            class="chip-input"
+            :style="{ width: `${inputWidth}px` }"
+            aria-label="新标签"
+            placeholder="回车添加"
+            @keydown.enter="onEnter('tags', $event)"
+            @blur="commitField('tags')"
+            @keydown.esc.prevent="cancelField('tags')"
+          />
+          <button
+            v-else
+            type="button"
+            class="chip-add"
+            aria-label="添加标签"
+            @mousedown.prevent="startAdding('tags', $event)"
+            @click="startAdding('tags', $event)"
+          >
+            <Plus :size="14" /><span>添加标签</span>
+          </button>
+        </span>
       </TransitionGroup>
     </div>
 
@@ -174,30 +182,30 @@ const TIPS = {
             <X :size="13" />
           </button>
         </span>
-        <input
-          v-if="adding === 'keywords'"
-          key="input"
-          ref="keywordInput"
-          v-model="draft"
-          class="chip-input"
-          :style="{ width: `${inputWidth}px` }"
-          aria-label="新关键词"
-          placeholder="回车添加"
-          @keyup.enter="commitField('keywords')"
-          @blur="commitField('keywords')"
-          @keyup.esc="cancelField('keywords')"
-        />
-        <button
-          v-else
-          key="add"
-          v-press="'icon'"
-          class="chip-add"
-          aria-label="添加关键词"
-          @mousedown.prevent="startAdding('keywords', $event)"
-          @click="startAdding('keywords', $event)"
-        >
-          <Plus :size="14" /><span>添加关键词</span>
-        </button>
+        <span key="adder" class="chip-adder">
+          <input
+            v-if="adding === 'keywords'"
+            ref="keywordInput"
+            v-model="draft"
+            class="chip-input"
+            :style="{ width: `${inputWidth}px` }"
+            aria-label="新关键词"
+            placeholder="回车添加"
+            @keydown.enter="onEnter('keywords', $event)"
+            @blur="commitField('keywords')"
+            @keydown.esc.prevent="cancelField('keywords')"
+          />
+          <button
+            v-else
+            type="button"
+            class="chip-add"
+            aria-label="添加关键词"
+            @mousedown.prevent="startAdding('keywords', $event)"
+            @click="startAdding('keywords', $event)"
+          >
+            <Plus :size="14" /><span>添加关键词</span>
+          </button>
+        </span>
       </TransitionGroup>
     </div>
   </div>
@@ -239,13 +247,11 @@ const TIPS = {
   position: absolute;
   pointer-events: none;
 }
-/* 「添加」按钮和输入框互换时：离开的那个立刻脱离排版、不放动画，新的直接占它的位置，不会被挤到下一行再跳回来 */
-.chip-add.chip-leave-active,
-.chip-input.chip-leave-active {
-  position: absolute;
-  opacity: 0;
-  transition: none;
-  pointer-events: none;
+/* 「添加」按钮和输入框共占一个稳定槽位，互换时不触发 TransitionGroup 的离场/入场与重排 */
+.chip-adder {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
 }
 @media (prefers-reduced-motion: reduce) {
   .chip-move,
