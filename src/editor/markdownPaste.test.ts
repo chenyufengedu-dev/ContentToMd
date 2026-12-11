@@ -12,7 +12,7 @@ afterEach(() => {
   document.body.replaceChildren()
 })
 
-function createEditor(content = '', onFormatted?: (revert: () => boolean) => void) {
+function createEditor(content = '', onFormatted?: (revert: () => boolean, at: number, block: boolean) => void) {
   const host = document.createElement('div')
   document.body.append(host)
   return new Editor({
@@ -193,5 +193,28 @@ it('从 Typora 复制（同时带源码和渲染网页）时按源码排版，�
   expect(editor.view.dom.querySelector('h3')?.textContent).toBe('1. TypeScript 代码块')
   expect(editor.view.dom.querySelector('.code-block[data-lang="ts"] code')?.textContent).toBe('const a = 1')
   expect(editor.view.dom.querySelector('.mermaid-block')).not.toBeNull()
+  editor.destroy()
+})
+
+it('粘贴含重复块的内容时，撤回按钮定位在最后一块而不是第一块，在非空段开头粘贴也能干净撤回', () => {
+  let reported: { revert: () => boolean; at: number; block: boolean } | undefined
+  const editor = createEditor('前文\n\n---\n\n后文', (revert, at, block) => {
+    reported = { revert, at, block }
+  })
+  editor.commands.setTextSelection(1)
+  dispatchPaste(editor, '---\n\n中间一段\n\n---')
+  expect(reported?.block).toBe(true)
+  const hrs: number[] = []
+  editor.state.doc.forEach((node, pos) => {
+    if (node.type.name === 'horizontalRule') hrs.push(pos)
+  })
+  // 共 3 条分隔线：本次粘贴的 2 条 + 原文后方的 1 条；应落在本次粘贴的第 2 条
+  expect(hrs).toHaveLength(3)
+  expect(reported?.at).toBe(hrs[1])
+  expect(reported?.revert()).toBe(true)
+  // 撤回后本次粘贴的 2 条分隔线还原为纯文本，只剩原文后方的 1 条
+  expect(editor.view.dom.querySelectorAll('hr')).toHaveLength(1)
+  expect(editor.getText()).toContain('---')
+  expect(editor.getText()).toContain('前文')
   editor.destroy()
 })

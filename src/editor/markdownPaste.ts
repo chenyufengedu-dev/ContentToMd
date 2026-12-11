@@ -4,14 +4,18 @@ import { Extension, type Editor } from '@tiptap/core'
 import { Fragment, Slice } from '@tiptap/pm/model'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 
+const HEADING_PATTERN = /^[ \t]{0,3}#{1,6}[ \t]+\S/m // 标题
+const FENCE_PATTERN = /^[ \t]{0,3}(?:`{3,}|~{3,})/m // 围栏代码块 / Mermaid
+const TABLE_PATTERN = /^\|.+\|\r?\n\|[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?/m // 表格
+
 const MARKDOWN_PATTERNS = [
-  /^[ \t]{0,3}#{1,6}[ \t]+\S/m, // 标题
-  /^[ \t]{0,3}(?:`{3,}|~{3,})/m, // 围栏代码块 / Mermaid
+  HEADING_PATTERN,
+  FENCE_PATTERN,
   /^[ \t]{0,3}>[ \t]?\S/m, // 引用 / 提示框
   /^[ \t]{0,3}[-*+][ \t]+(?:\[[ xX]\][ \t]+)?\S/m, // 无序列表 / 任务列表
   /^[ \t]{0,3}\d+\.[ \t]+\S/m, // 有序列表
   /^[ \t]{0,3}(?:[-*_][ \t]*){3,}$/m, // 分隔线
-  /^\|.+\|\r?\n\|[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?/m, // 表格
+  TABLE_PATTERN,
   /\*\*(?![\s*]).+?(?<![\s\\])\*\*/, // 加粗
   /~~(?!\s).+?(?<!\s)~~/, // 删除线
   /==(?!\s).+?(?<!\s)==/, // 高亮
@@ -28,7 +32,7 @@ const RICH_HTML =
  * 纯文本里出现这些写法，说明它本身就是 Markdown 源码（网页转成的纯文本不会带 # 标题、``` 围栏、表格分隔行）。
  * Typora 等编辑器复制时同时给源码和渲染后的网页，这时用源码排版，网页里的代码块和流程图会被拆坏
  */
-const SOURCE_PATTERNS = [MARKDOWN_PATTERNS[0], MARKDOWN_PATTERNS[1], MARKDOWN_PATTERNS[6]]
+const SOURCE_PATTERNS = [HEADING_PATTERN, FENCE_PATTERN, TABLE_PATTERN]
 /** 编辑器内部复制一律走富文本；别处的富文本只有在纯文本不像源码时才走富文本 */
 const prefersRichHtml = (html: string, text: string) =>
   /data-pm-slice/.test(html) || (RICH_HTML.test(html) && !SOURCE_PATTERNS.some((pattern) => pattern.test(text)))
@@ -68,18 +72,36 @@ function pasteFormatted(editor: Editor, slice: Slice, text: string) {
   const { view } = editor
   const { from, to } = view.state.selection
   const tr = view.state.tr.replaceSelection(slice)
-  const start = tr.mapping.map(from, -1)
-  const end = tr.mapping.map(to)
-  // 整块粘贴时找贴进来的最后一块在新正文里的位置：从粘贴处那一块起往后，第一块和它一样的
-  // （光标、改动范围都可能落到后面别的段落，比如贴进空标题时）
+  // 直接从步骤映射取本次实际插入的区间：光标在非空段开头粘贴整块时，replaceSelection 会在段前插入，
+  // 原先的 from/to 都会跟着旧段落一起后移，单靠 map(from)/map(to) 会算成空区间
+  let start = Infinity
+  let end = -1
+  for (let i = 0; i < tr.mapping.maps.length; i++) {
+    const rest = tr.mapping.slice(i + 1)
+    tr.mapping.maps[i].forEach((_oldStart, _oldEnd, newStart, newEnd) => {
+      start = Math.min(start, rest.map(newStart, -1))
+      end = Math.max(end, rest.map(newEnd, 1))
+    })
+  }
+  if (end < start) {
+    start = tr.mapping.map(from, -1)
+    end = tr.mapping.map(to)
+  }
+  // 整块粘贴时找本次粘贴范围内最后一块在新正文里的位置（取最后一个匹配，避免内容里有重复块时停在中间）
   const lastNode = slice.openStart === 0 ? slice.content.lastChild : null
   const $start = tr.doc.resolve(start)
   const from0 = $start.depth > 0 ? $start.before(1) : start
   let lastBlock: number | null = null
-  if (lastNode)
+  let fallbackBlock: number | null = null
+  if (lastNode) {
     tr.doc.forEach((node, pos) => {
-      if (lastBlock === null && pos >= from0 && node.eq(lastNode)) lastBlock = pos
+      if (pos >= from0 && pos + node.nodeSize <= end) {
+        fallbackBlock = pos
+        if (node.eq(lastNode)) lastBlock = pos
+      }
     })
+    lastBlock ??= fallbackBlock
+  }
   view.dispatch(tr.scrollIntoView().setMeta('paste', true).setMeta('uiEvent', 'paste'))
   const after = view.state.doc
   const revert = () => {
