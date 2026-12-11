@@ -138,7 +138,6 @@ export const restoreAttachments = (root: string, folder: string) =>
 export async function noteDestination(_root: string, domain: string, staysAtRoot = false): Promise<string> {
   return staysAtRoot && domain === '其他' ? '' : domain
 }
-export const folderHasNotes = (path: string) => invoke<boolean>('folder_has_notes', { path })
 export async function inspectCollection(config: Config): Promise<{ config: Config; hasNotes: boolean }> {
   const info = await invoke<{ domains: string[]; hasNotes: boolean }>('inspect_collection', { root: notesRoot(config) })
   return { config: inspectCollectionDomains(config, info.domains), hasNotes: info.hasNotes }

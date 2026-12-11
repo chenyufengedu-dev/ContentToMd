@@ -6,7 +6,7 @@ import {
   checkSubfolder,
   checkDomainName,
   defaultConfig,
-  isConfigComplete,
+  isServiceConfigured,
   maskKey,
   mergeCollectionDomains,
   nextDomainId,
@@ -52,17 +52,6 @@ describe('parseConfig', () => {
   })
 })
 
-describe('isConfigComplete', () => {
-  it('收藏库和三项服务都填好才算完成', () => {
-    const c = defaultConfig()
-    c.vaultPath = 'D:\\收藏库'
-    c.services.text.apiKey = c.services.vision.apiKey = 'sk-1'
-    expect(isConfigComplete(c)).toBe(false)
-    c.services.asr.apiKey = 'sk-2'
-    expect(isConfigComplete(c)).toBe(true)
-  })
-})
-
 describe('领域', () => {
   const domains = [{ id: 5, name: '设计UI' }, ...defaultConfig().domains]
   it('名称校验', () => {
@@ -97,10 +86,10 @@ describe('接口地址只允许 HTTPS', () => {
 
   it('用 http 地址的服务不算已配置', () => {
     const c = defaultConfig()
-    c.vaultPath = 'D:\\收藏库'
-    for (const k of ['text', 'vision', 'asr'] as const) c.services[k].apiKey = 'sk-1'
+    c.services.asr.apiKey = 'sk-1'
+    expect(isServiceConfigured(c.services.asr)).toBe(true)
     c.services.asr.baseUrl = 'http://api.siliconflow.cn/v1'
-    expect(isConfigComplete(c)).toBe(false)
+    expect(isServiceConfigured(c.services.asr)).toBe(false)
   })
 })
 

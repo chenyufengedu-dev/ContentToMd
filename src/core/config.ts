@@ -167,11 +167,6 @@ export function isServiceConfigured(s: ServiceConfig): boolean {
   return !!(s.model.trim() && s.apiKey.trim()) && checkBaseUrl(s.baseUrl) === null
 }
 
-/** S1 首次使用：收藏库和三项服务都填好才算配置完成（方案第 6.3 节） */
-export function isConfigComplete(c: Config): boolean {
-  return !!c.vaultPath && SERVICE_KINDS.every((k) => isServiceConfigured(c.services[k]))
-}
-
 /** 设置页里的密钥显示为 sk-****abcd（方案第 13 节） */
 export function maskKey(key: string): string {
   if (!key) return ''

@@ -109,10 +109,6 @@ export const FileText = icon(
   'FileText',
   '<g transform="translate(1.32 1.32) scale(.64)" style="stroke-width:2.34"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path class="l2" d="M14 2v5a1 1 0 0 0 1 1h5"/><path class="a txt-line" d="M10 9H8"/><path class="l2 a txt-line txt-line2" d="M16 13H8"/><path class="l2 a txt-line txt-line3" d="M16 17H8"/></g>',
 )
-export const PenLine = icon(
-  'PenLine',
-  '<path class="l2" d="M3.5 5h5M3.5 9h8M3.5 13h11"/><path class="soft a part plus-s" d="M13.25 2.75l.9 2.35 2.35.9-2.35.9-.9 2.35-.9-2.35-2.35-.9 2.35-.9z"/>',
-)
 export const ImageIcon = icon(
   'ImageIcon',
   '<rect class="soft l2" x="2.5" y="3" width="13" height="12" rx="3"/><circle class="a part img-sun" cx="6.5" cy="7" r="1.25"/><path class="a img-hills" d="M2.75 12.25l3.4-3.1a1.5 1.5 0 0 1 2 0l2.1 1.9 1.2-1a1.5 1.5 0 0 1 1.9 0l2.15 1.85"/>',

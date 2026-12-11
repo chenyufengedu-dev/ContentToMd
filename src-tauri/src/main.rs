@@ -239,20 +239,6 @@ fn restore_attachments(root: String, folder: String) -> Result<(), String> {
     fs::rename(&from, &to).map_err(|e| io_msg(&from, e))
 }
 
-/// 领域文件夹里是否已有笔记；有的话不允许删除这个领域（方案第 10.2 节）
-#[tauri::command]
-fn folder_has_notes(path: String) -> bool {
-    fs::read_dir(path)
-        .map(|entries| {
-            entries.flatten().any(|e| {
-                e.path()
-                    .extension()
-                    .is_some_and(|x| x.eq_ignore_ascii_case("md"))
-            })
-        })
-        .unwrap_or(false)
-}
-
 // ---------------- 整理指令（方案第 9.7 节） ----------------
 
 /// 把内置默认指令写进 %APPDATA%\ContentToMd\prompts\；用户改过的文件不覆盖
@@ -3756,7 +3742,6 @@ fn main() {
             dir_exists,
             locate_attachments,
             restore_attachments,
-            folder_has_notes,
             inspect_collection,
             watch_collection,
             ensure_prompts,
@@ -4864,17 +4849,6 @@ cover: \"../附件/2026-10/a.png\"
             list_vault_tags(v.path()),
             vec!["读书笔记", "单个标签", "品牌营销", "职场沟通"]
         );
-    }
-
-    #[test]
-    fn 领域文件夹里有笔记才算有笔记() {
-        let v = TempVault::new("hasnotes");
-        let dir = v.0.join("设计UI");
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("说明.txt"), "x").unwrap();
-        assert!(!folder_has_notes(dir.to_string_lossy().into_owned()));
-        fs::write(dir.join("笔记.MD"), "x").unwrap();
-        assert!(folder_has_notes(dir.to_string_lossy().into_owned()));
     }
 
     #[test]
