@@ -164,7 +164,7 @@ const fromSpeech = props.job.type === '音频' || props.job.type === '视频'
 const attachmentPicker = ref<HTMLInputElement>()
 const inlineImagePicker = ref<HTMLInputElement>()
 const inlineImages = new Map<string, { file: File; stored?: string }>(
-  props.recoveryMedia?.inlineImages?.map(({ src, file }) => [src, { file }]),
+  (props.recoveryMedia ?? props.job.draftMedia)?.inlineImages?.map(({ src, file }) => [src, { file }]),
 )
 const savedAttachments = ref([...(props.edit?.attachments ?? [])])
 const pendingAttachments = ref<File[]>([])
@@ -266,7 +266,7 @@ const askKeepVideo = ref(false)
 const keepVideo = ref(false)
 const capturing = ref(false)
 const zoomFrame = ref('')
-const removedDraftPictures = ref<number[]>([])
+const removedDraftPictures = ref<number[]>([...(props.job.draftMedia?.removed ?? [])])
 const frameToDelete = ref<{ saved: boolean; index: number; picture?: boolean } | null>(null)
 
 function addVideoFrame(frame: RecoveryMedia['frames'][number]) {
@@ -440,7 +440,7 @@ onBeforeUnmount(() => {
   savedFrameUrls.forEach((url) => URL.revokeObjectURL(url))
 })
 
-const pics = reactive(props.job.images ?? [])
+const pics = reactive([...(props.job.images ?? [])])
 let savedImages = props.edit?.images.map((img) => ({ ...img })) ?? []
 let savedCrops = pics.map((p) => (p.crop ? { ...p.crop } : null))
 let savedCover = props.edit?.meta.cover ?? ''
@@ -967,6 +967,7 @@ watch(
         if (saved) p.crop = saved.savedCrop ? { ...saved.savedCrop } : null
       }
     }
+    if (!props.edit) for (const frame of props.job.draftMedia?.frames ?? []) addVideoFrame(frame)
     if (props.edit) baseline.value = snapshot()
     if (props.recovery) {
       const recovery = props.recovery
@@ -1010,16 +1011,32 @@ let recoveryWrite: Promise<void> | undefined
 function reportRecoveryError(error: unknown) {
   recoveryError.value = `本地恢复副本未能更新：${String(error)}。请检查磁盘空间或权限。`
 }
-function persistRecovery(): Promise<void> {
-  if (!props.edit || props.recoveryPaused || recoveryDiscarded || saving.value || baseline.value === null)
-    return Promise.resolve()
-  const root = notesRoot(props.config)
+function currentMedia() {
   const pending: { src: string; file: File }[] = []
   const body = inlineImageLinks(bodyToSave(), (src) => {
     const image = inlineImages.get(src)
     if (image && !pending.some((item) => item.src === src)) pending.push({ src, file: image.file })
     return src
   })
+  return {
+    body,
+    media: {
+      inlineImages: pending.length ? pending : undefined,
+      frames: videoFrames.value.map((frame) => {
+        const pic = pics.find((picture) => picture.file === frame.file)
+        return { ...frame, crop: pic?.crop ? { ...pic.crop } : null, displayWidth: pic?.width }
+      }),
+    },
+  }
+}
+function draftMedia() {
+  return { ...currentMedia().media, removed: [...removedDraftPictures.value] }
+}
+function persistRecovery(): Promise<void> {
+  if (!props.edit || props.recoveryPaused || recoveryDiscarded || saving.value || baseline.value === null)
+    return Promise.resolve()
+  const root = notesRoot(props.config)
+  const { body, media } = currentMedia()
   const operation = dirty.value
     ? saveEditRecovery(
         {
@@ -1050,11 +1067,7 @@ function persistRecovery(): Promise<void> {
         },
         {
           attachments: [...pendingAttachments.value],
-          ...(pending.length ? { inlineImages: pending } : {}),
-          frames: videoFrames.value.map((frame) => {
-            const pic = pics.find((picture) => picture.file === frame.file)
-            return { ...frame, crop: pic?.crop ? { ...pic.crop } : null, displayWidth: pic?.width }
-          }),
+          ...media,
         },
       )
     : clearEditRecovery(root, recoveryPath)
@@ -1103,18 +1116,21 @@ let draftTimer: number | undefined
 function rememberEdits() {
   if (props.edit) return // 打开已有笔记不存草稿
   clearTimeout(draftTimer)
-  draftTimer = window.setTimeout(() => {
-    if (!editor.value) return
-    emit('edited', {
-      ...d,
-      ...form,
-      tags: [...form.tags],
-      keywords: [...form.keywords],
-      body: bodyToSave(),
-    })
-  }, 800)
+  draftTimer = window.setTimeout(flushDraft, 800)
 }
-watch(form, rememberEdits, { deep: true })
+function flushDraft() {
+  if (draftTimer === undefined || !editor.value) return
+  clearTimeout(draftTimer)
+  draftTimer = undefined
+  emit('edited', {
+    ...d,
+    ...form,
+    tags: [...form.tags],
+    keywords: [...form.keywords],
+    body: bodyToSave(),
+  })
+}
+watch([form, videoFrames, removedDraftPictures], rememberEdits, { deep: true })
 
 const duration = computed(() => {
   const s = Math.round(props.job.duration ?? 0)
@@ -1242,6 +1258,8 @@ function updateLink() {
 // ---------------- 保存 ----------------
 const saving = ref(false)
 defineExpose({
+  draftMedia,
+  flushDraft,
   discardRecovery,
   saving,
   saveChanges: () => save(),

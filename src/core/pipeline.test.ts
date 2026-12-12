@@ -470,6 +470,11 @@ describe('视频视觉收藏', () => {
           scenario === '有说话内容' ? '> 以下文字根据视频里的说话内容整理。\n\n' + AI_RESULT.body : '',
         )
         expect(calls.chat).toBe(scenario === '有说话内容' ? 1 : 0)
+        if (calls.chat) {
+          const system = (calls.bodies[0] as { messages: { content: string }[] }).messages[0].content
+          expect(system).toContain('只收到语音转写')
+          expect(system).not.toContain('按 3～6 个类别')
+        }
       }
     },
   )

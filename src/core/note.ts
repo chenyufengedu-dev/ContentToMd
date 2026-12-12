@@ -110,7 +110,15 @@ const AiResultSchema = z.object({
   keywords: strList(12),
   summary: z.string().trim().catch(''),
   body: z.string().trim().min(1),
-  image_captions: strList(9),
+  // 图注与图片按位置对应，中间的空项和重复值不能删。
+  image_captions: z
+    .array(z.unknown())
+    .catch([])
+    .transform((values) => {
+      const captions = values.slice(0, 9)
+      while (captions.length && typeof captions.at(-1) !== 'string') captions.pop()
+      return captions.map((value) => (typeof value === 'string' ? value.trim() : ''))
+    }),
   /** 提取内容：按图片顺序每张一项，保留这张图里的段落；这张没有文字时是空字符串 */
   image_texts: z
     .array(z.unknown())

@@ -48,8 +48,10 @@ import {
   saveDraft,
 } from '../shell/tauri'
 import { collectShortcut, hasPrimaryModifier, isMac } from '../shell/platform'
-import { fromDraft, type DraftData } from '../core/draft'
+import { fromDraft, toDraft, type DraftData } from '../core/draft'
 import NoticeDialog from '../components/NoticeDialog.vue'
+import { toast } from '../components/useToast'
+import { isTauri } from '@tauri-apps/api/core'
 import ConfirmPage, { type SavedNote } from './ConfirmPage.vue'
 import SavedView from '../components/SavedView.vue'
 import ProcessingView from '../components/ProcessingView.vue'
@@ -167,6 +169,21 @@ function cancelImport() {
 
 function accept(files: File[]) {
   if (!files.length) return
+  if (pendingDraft.value && waitingForMedia.value) {
+    const old = pendingDraft.value.data.job
+    const f = files[0]
+    const identity = old.mediaIdentity
+    if (
+      files.length !== 1 ||
+      f.name !== old.fileName ||
+      (identity && (identity.size !== f.size || identity.lastModified !== f.lastModified))
+    ) {
+      errors.value = [`文件与草稿不匹配，请重新导入「${old.fileName}」。`]
+      return
+    }
+    void resumeDraft(f)
+    return
+  }
   if (!checkingImages.value) errors.value = []
   const media = files.filter((f) => !f.type.startsWith('image/'))
   const pics = files.filter((f) => f.type.startsWith('image/'))
@@ -271,7 +288,7 @@ function probeMedia(f: File, type: SourceType, signal: AbortSignal) {
     })
   }
   el.onerror = () => {
-    if (signal.aborted || file.value !== f) return // 用户已经移除或换了别的文件
+    if (signal.aborted || file.value !== f || phase.value !== 'drop' || job.value) return // 用户已经移除或换了别的文件
     clearContent(true)
     errors.value.push(
       importFailed(f.name, type === '视频' ? '视频无法读取，请转为 MP4 后导入。' : '音频无法读取，请转为 MP3 后导入。'),
@@ -447,14 +464,73 @@ function clearContent(keepDraftFile = false) {
   errors.value = []
   if (!keepDraftFile) {
     resetModeChoice()
-    dropDraft()
+    if (!pendingDraft.value && !loadingDraft.value && !draftReadError.value) dropDraft()
   }
 }
 
 // 草稿（F10）：任务开始、每一步做完、停下来时存；保存成功、放弃、移除内容时删。存不了不打断处理
-const keepDraft = (withFiles = false) => job.value && void saveDraft(job.value, withFiles).catch(() => {})
-const dropDraft = () => void clearDraft().catch(() => {})
+const confirmPage = ref<InstanceType<typeof ConfirmPage>>()
+let lastWrite = Promise.resolve(true)
+function keepDraft(withFiles = false) {
+  if (!job.value) return
+  lastWrite = saveDraft(job.value, withFiles).then(
+    () => true,
+    () => {
+      toast('草稿未能保存，请检查磁盘空间和写入权限。', { kind: 'error' })
+      return false
+    },
+  )
+}
+const dropDraft = () =>
+  void clearDraft().catch(() => toast('未能清除草稿，下次打开时可能仍会看到它。', { kind: 'error' }))
+const closing = ref(false)
+async function finishClose() {
+  if (closing.value) return
+  closing.value = true
+  try {
+    if (confirmPage.value?.saving) {
+      toast('笔记正在保存，请稍后再关闭。')
+      cancelClose()
+      return
+    }
+    if (job.value && phase.value !== 'saved') {
+      if (phase.value === 'processing') keepDraft()
+      confirmPage.value?.flushDraft()
+      if (!(await lastWrite)) {
+        keepDraft()
+        if (!(await lastWrite)) {
+          cancelClose()
+          return
+        }
+      }
+    }
+    // 恢复之前的页面，让它的未保存提示可见。
+    cancelClose()
+    await nextTick()
+    await destroyWindow()
+  } finally {
+    closing.value = false
+  }
+}
 
+const modeHelp = computed(() => {
+  if (importChosen.value) return '保留 Markdown 正文，补充标题、分类、标签和摘要。'
+  const video = kind.value === '视频'
+  switch (mode.value) {
+    case '视觉收藏':
+      return video ? '手动截取画面。有说话声时，只根据语音整理文字。' : '保留图片，描述画面细节，方便以后查找。'
+    case '提取内容':
+      return kind.value === '图片'
+        ? '按图片顺序提取文字，可先框选范围。'
+        : video || kind.value === '音频'
+          ? '把语音转成文字并分段，不做总结。'
+          : '保留原文，不写摘要。'
+    case '原文精修':
+      return (video ? '只处理语音。' : '') + '按原有顺序去掉重复、补标点，保留原话和例子。'
+    default:
+      return (video ? '只处理语音。' : '') + '提炼结论和具体做法，保留关键条件和例外。'
+  }
+})
 const autoPicked = computed(
   () =>
     kind.value && !importChosen.value && mode.value !== manualMode.value && mode.value === preselectMode(kind.value),
@@ -538,6 +614,9 @@ let longOk = false
 const starting = ref(false)
 async function start() {
   if (
+    loadingDraft.value ||
+    draftReadError.value ||
+    pendingDraft.value ||
     starting.value ||
     checkingImages.value ||
     !hasContent.value ||
@@ -559,15 +638,21 @@ async function start() {
       askImportImages.value = true
       return
     }
+    starting.value = true
+    const stale = () => textFile.value !== current || !importChosen.value || phase.value !== 'drop' || disposed
     try {
       const note = await prepareImportNote(current.name, current.text)
+      if (stale()) return
       const imported = newTextJob(current.name, note.body, '导入笔记')
       Object.assign(imported, { imported: note.facts, author: note.author })
       if (!source.value.trim() && note.source) source.value = note.source
       job.value = reactive(imported) as Job
     } catch (e) {
+      if (stale()) return
       errors.value.push(importFailed(current.name, typeof e === 'string' ? e : describeError(e).message))
       return
+    } finally {
+      starting.value = false
     }
   } else if (!same) {
     job.value = reactive(
@@ -582,6 +667,7 @@ async function start() {
     ) as Job
   }
   const current = job.value!
+  if (file.value) current.mediaIdentity = { size: file.value.size, lastModified: file.value.lastModified }
   const input = {
     source: source.value.trim(),
     shareText: share.value?.raw ?? '',
@@ -626,7 +712,16 @@ async function run(useDefault = false) {
   abort = new AbortController()
   now.value = Date.now()
   ticker = window.setInterval(() => (now.value = Date.now()), 500)
-  let doneSteps = job.value.steps.filter((s) => s.status === 'done').length
+  function completedParts() {
+    const current = job.value
+    if (!current) return ''
+    return [
+      current.steps.filter((s) => s.status === 'done').length,
+      current.transcribedChunks?.length ?? 0,
+      Object.keys(current.chunkResults ?? {}).length,
+    ].join('/')
+  }
+  let lastProgress = completedParts()
   try {
     const cancel = abort.signal
     await runJob(job.value, {
@@ -646,9 +741,9 @@ async function run(useDefault = false) {
       // 费用记录写不进去不打断处理
       onUsage: (rec) => void appendUsage(rec).catch(() => {}),
       onUpdate: () => {
-        const done = job.value?.steps.filter((s) => s.status === 'done').length ?? 0
-        if (done > doneSteps) keepDraft()
-        doneSteps = done
+        const progress = completedParts()
+        if (progress !== lastProgress) keepDraft()
+        lastProgress = progress
       },
     })
     phase.value = 'confirm'
@@ -675,12 +770,19 @@ function cancel() {
 
 /** 返回修改：保留放入的内容，丢掉这次的处理结果 */
 function backToEdit() {
+  if (job.value && !hasContent.value) {
+    // 恢复的音视频只有转写，没有原文件，保留草稿供重新选择。
+    const { data, files } = toDraft(job.value)
+    pendingDraft.value = { data, files: Object.fromEntries(files.map((f) => [f.name, f.blob])) }
+  } else dropDraft()
   job.value = null
-  dropDraft()
   phase.value = 'drop'
 }
 
 // ---------------- 草稿恢复（F10，设计稿 设计稿/投放页/状态-有草稿.webp） ----------------
+const loadingDraft = ref(true)
+const draftReadError = ref(false)
+const waitingForMedia = ref(false)
 const pendingDraft = shallowRef<{ data: DraftData; files: Record<string, Blob> } | null>(null)
 const confirmingDrop = ref(false)
 const draftLabel = computed(() => {
@@ -691,11 +793,18 @@ const draftLabel = computed(() => {
 })
 
 /** 继续：整理完的回确认页；没整理完的接着处理（已完成的步骤不重做）；音视频没转写完要重新放入原文件 */
-async function resumeDraft() {
+async function resumeDraft(media?: File) {
   const d = pendingDraft.value
   if (!d) return
-  pendingDraft.value = null
   const { job: j, needsFile, atConfirm } = fromDraft(d.data, d.files)
+  confirmingDrop.value = false
+  if (needsFile && !media) {
+    waitingForMedia.value = true
+    errors.value = [`请重新导入「${j.fileName}」。`]
+    return
+  }
+  waitingForMedia.value = false
+  pendingDraft.value = null
   clearContent(true)
   if (j.mode === '导入笔记') chooseImport()
   else chooseMode(j.mode)
@@ -705,19 +814,27 @@ async function resumeDraft() {
       ? { url: j.source ?? '', platform: j.platform ?? '', author: j.author ?? '', raw: j.shareText ?? '' }
       : null
   request.value = j.request ?? ''
-  if (needsFile) {
-    errors.value.push(`请重新导入「${j.fileName}」。`)
-    dropDraft()
-    return
+  if (media) {
+    file.value = media
+    fileType.value = j.type
+    fileUrl.value = URL.createObjectURL(media)
+    if (!j.draft && j.type === '视频') {
+      importController = new AbortController()
+      probeMedia(media, j.type, importController.signal)
+    }
   }
   if (j.images)
     images.value = j.images.map((i) => ({ file: i.file, url: URL.createObjectURL(i.file), region: i.region }))
   else if (j.type === '文字' || j.type === '文档')
     textFile.value = { name: j.fileName, text: j.transcript ?? '', type: j.type }
   job.value = reactive(j) as Job
+  const restored = job.value
+  phase.value = atConfirm || (media && j.draft && j.steps.every((step) => step.status === 'done')) ? 'confirm' : 'drop'
+  starting.value = true
   existingTags.value = await listVaultTags(notesRoot(props.config)).catch(() => [])
-  if (atConfirm) phase.value = 'confirm'
-  else await run()
+  starting.value = false
+  if (job.value !== restored || disposed) return
+  if (phase.value === 'drop') await run()
 }
 function discardDraft() {
   if (!confirmingDrop.value) {
@@ -725,6 +842,8 @@ function discardDraft() {
     return
   }
   confirmingDrop.value = false
+  if (waitingForMedia.value) errors.value = []
+  waitingForMedia.value = false
   pendingDraft.value = null
   dropDraft()
 }
@@ -747,6 +866,7 @@ const saved = ref<SavedNote | null>(null)
 function onEdited(edits: NoteDraft) {
   if (!job.value) return
   job.value.edits = edits
+  job.value.draftMedia = confirmPage.value?.draftMedia()
   keepDraft()
 }
 function onSaved(note: SavedNote) {
@@ -776,12 +896,21 @@ onMounted(() => {
   // 不在软件里（开发预览）时没有外壳，这两件事都跳过
   loadDraft()
     .then((d) => (pendingDraft.value = d))
-    .catch(() => {})
-  guardClose(hasUnsaved, async () => {
-    emit('revealForClose')
-    await nextTick()
-    askClose.value = true
-  })
+    .catch(() => {
+      draftReadError.value = isTauri()
+    })
+    .finally(() => {
+      loadingDraft.value = false
+    })
+  guardClose(
+    hasUnsaved,
+    async () => {
+      emit('revealForClose')
+      await nextTick()
+      askClose.value = true
+    },
+    true,
+  )
     .then((f) => {
       if (disposed) f()
       else unguard = f
@@ -803,6 +932,7 @@ onBeforeUnmount(() => {
   <div v-page-fade="phase">
     <ConfirmPage
       v-if="phase === 'confirm' && job?.draft"
+      ref="confirmPage"
       :active="active"
       :config="config"
       :job="job"
@@ -846,7 +976,8 @@ onBeforeUnmount(() => {
     <!-- 投放（设计稿 设计稿/投放页/基准-已放视频.webp 和 状态-*.webp）：只有一张白卡片，里面不套卡片、输入框不带边框 -->
     <main v-else class="page import-page">
       <div class="card" @dragover.prevent="dragging = true" @dragleave.self="dragging = false" @drop.prevent="onDrop">
-        <div v-if="pendingDraft && !hasContent" class="draft-line">
+        <p v-if="draftReadError" class="notice">无法读取草稿。为避免覆盖原有内容，请检查文件权限后重新打开软件。</p>
+        <div v-if="pendingDraft" class="draft-line">
           <Clock :size="16" aria-hidden="true" />
           <span class="draft-text">有未保存的草稿：{{ draftLabel }}</span>
           <button
@@ -857,7 +988,7 @@ onBeforeUnmount(() => {
           >
             {{ confirmingDrop ? '确认放弃' : '放弃草稿' }}
           </button>
-          <button v-press="'tactile'" class="primary small" @click="resumeDraft">继续</button>
+          <button v-press="'tactile'" class="primary small" @click="resumeDraft()">继续</button>
         </div>
         <div v-import-size="`${kind}:${images.length}`">
           <template v-if="images.length">
@@ -993,6 +1124,7 @@ onBeforeUnmount(() => {
             </button>
             <span v-if="autoPicked" class="hint">已按文件类型选择</span>
           </div>
+          <p v-if="hasContent" class="hint">{{ modeHelp }}</p>
         </div>
 
         <label class="field">
@@ -1021,7 +1153,15 @@ onBeforeUnmount(() => {
           <button
             v-press="'tactile'"
             class="primary start"
-            :disabled="starting || checkingImages || !hasContent || (!missingService && !!lengthNotice)"
+            :disabled="
+              loadingDraft ||
+              draftReadError ||
+              !!pendingDraft ||
+              starting ||
+              checkingImages ||
+              !hasContent ||
+              (!missingService && !!lengthNotice)
+            "
             @click="missingService ? emit('goSettings') : start()"
           >
             <template v-if="missingService && hasContent">去配置服务</template>
@@ -1066,9 +1206,13 @@ onBeforeUnmount(() => {
     cancel-text="暂不关闭"
     ok-text="关闭软件"
     @cancel="cancelClose"
-    @ok="destroyWindow"
+    @ok="finishClose"
   >
-    <p>{{ phase === 'drop' ? '内容尚未处理，关闭后需要重新放入。' : '草稿会保留，下次打开可继续。' }}</p>
+    <p>
+      {{
+        phase === 'drop' ? '内容尚未处理，关闭后需要重新放入。' : '关闭前会保存草稿，未完成转写的音视频需要重新导入。'
+      }}
+    </p>
   </NoticeDialog>
 </template>
 

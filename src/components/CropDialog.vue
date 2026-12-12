@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 调整裁剪（F29）：居中的大浮层，原图上叠一个裁剪框，拖四边、四角调整大小，拖框内移动。
-// 多张图时底部缩略图切换；“恢复原图”= 这张不裁。点“完成”才生效，“取消”或 Esc 不改
+// 一次只裁选中的图片；“恢复原图”= 这张不裁。点“完成”才生效，“取消”或 Esc 不改
 import { vPress } from './pressFeedback'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { X } from './icons'
@@ -13,7 +13,7 @@ const dialog = ref<HTMLElement>()
 useModal(dialog, () => emit('cancel'))
 
 const crops = ref(props.images.map((i) => (i.crop ? { ...i.crop } : null)))
-const index = ref(props.start)
+const index = props.start
 const imgEl = ref<HTMLImageElement>()
 const stageEl = ref<HTMLElement>()
 const moveEl = ref<HTMLButtonElement>()
@@ -114,7 +114,7 @@ async function onImageLoad() {
 }
 
 /** 当前这张的裁剪框；不裁时框就是整张图 */
-const box = computed<Rect>(() => crops.value[index.value] ?? { x: 0, y: 0, w: natural.value.w, h: natural.value.h })
+const box = computed<Rect>(() => crops.value[index] ?? { x: 0, y: 0, w: natural.value.w, h: natural.value.h })
 const scale = computed(() => (natural.value.w ? shown.value.w / natural.value.w : 0))
 const boxStyle = computed(() => ({
   left: `${box.value.x * scale.value}px`,
@@ -125,7 +125,7 @@ const boxStyle = computed(() => ({
 const previewStyle = computed(() => ({
   viewBox: `${box.value.x} ${box.value.y} ${box.value.w} ${box.value.h}`,
 }))
-const cropped = computed(() => !!crops.value[index.value])
+const cropped = computed(() => !!crops.value[index])
 
 // ---- 拖动 ----
 type Dir = 'move' | 'n' | 's' | 'e' | 'w' | 'ne' | 'nw' | 'se' | 'sw'
@@ -177,18 +177,23 @@ function adjust(dir: Dir, s: Rect, dx: number, dy: number) {
   }
   const r = { x: Math.round(x0), y: Math.round(y0), w: Math.round(x1 - x0), h: Math.round(y1 - y0) }
   // 框回到整张图时等于不裁
-  crops.value[index.value] = r.x === 0 && r.y === 0 && r.w === W && r.h === H ? null : r
+  crops.value[index] = r.x === 0 && r.y === 0 && r.w === W && r.h === H ? null : r
 }
 function onUp() {
   drag = null
 }
 
 function restore() {
-  crops.value[index.value] = null
+  crops.value[index] = null
 }
 
 function onAdjustKey(e: KeyboardEvent, dir: Dir) {
   if (!scale.value || e.ctrlKey || e.altKey || e.metaKey) return
+  if (e.key === 'Enter' && !e.isComposing) {
+    e.preventDefault()
+    emit('done', crops.value)
+    return
+  }
   const step = e.shiftKey ? 10 : 1
   let dx = 0
   let dy = 0
@@ -272,7 +277,7 @@ onBeforeUnmount(() => {
                 type="button"
                 class="move"
                 :aria-label="HANDLE_LABELS.move"
-                title="方向键微调，按住 Shift 加速"
+                aria-description="方向键微调，按住 Shift 加速"
                 @pointerdown="onDown($event, 'move')"
                 @keydown="onAdjustKey($event, 'move')"
               />
@@ -284,7 +289,7 @@ onBeforeUnmount(() => {
                 class="handle"
                 :class="h"
                 :aria-label="HANDLE_LABELS[h]"
-                title="方向键微调，按住 Shift 加速"
+                aria-description="方向键微调，按住 Shift 加速"
                 @pointerdown.stop="onDown($event, h)"
                 @keydown="onAdjustKey($event, h)"
               />
@@ -316,23 +321,10 @@ onBeforeUnmount(() => {
             +
           </button>
         </div>
-        <div v-if="images.length > 1" class="thumbs">
-          <button
-            v-for="(img, i) in images"
-            :key="img.url"
-            v-press
-            class="thumb"
-            :class="{ on: i === index }"
-            :aria-label="`第 ${i + 1} 张`"
-            @click="index = i"
-          >
-            <img :src="img.url" alt="" />
-          </button>
-        </div>
         <div class="buttons">
           <button v-press class="link" :disabled="!cropped" @click="restore">恢复原图</button>
           <button v-press class="secondary" @click="emit('cancel')">取消</button>
-          <button v-press="'tactile'" class="primary" @click="emit('done', crops)">应用裁剪</button>
+          <button v-press="'tactile'" class="primary" @click="emit('done', crops)">完成</button>
         </div>
       </footer>
     </section>
@@ -513,32 +505,13 @@ onBeforeUnmount(() => {
   cursor: ew-resize;
 }
 .foot {
+  flex: none;
+  flex-wrap: wrap;
+  white-space: nowrap;
   display: flex;
   align-items: center;
   gap: var(--sp-4);
   padding: var(--sp-4) var(--sp-5);
-}
-.thumbs {
-  display: flex;
-  gap: var(--sp-2);
-}
-.thumb {
-  width: 64px;
-  height: 64px;
-  padding: 0;
-  border: 2px solid transparent;
-  border-radius: var(--radius-sm);
-  overflow: hidden;
-  background: var(--card-muted);
-}
-.thumb.on {
-  border-color: var(--primary);
-}
-.thumb img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  object-position: top;
 }
 .buttons {
   margin-left: auto;

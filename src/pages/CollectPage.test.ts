@@ -7,8 +7,18 @@ import CollectPage from './CollectPage.vue'
 import { defaultConfig } from '../core/config'
 import { DEFAULT_PROMPTS } from '../core/defaultPrompts'
 import { readDocx, readPdf } from '../core/docText'
-import { runJob } from '../core/pipeline'
-import { loadDraft, writeNote, guardClose, listVaultTags, writeClipboard, prepareImportNote } from '../shell/tauri'
+import { toDraft } from '../core/draft'
+import { newJob, newTextJob, runJob } from '../core/pipeline'
+import {
+  clearDraft,
+  saveDraft,
+  loadDraft,
+  writeNote,
+  guardClose,
+  listVaultTags,
+  writeClipboard,
+  prepareImportNote,
+} from '../shell/tauri'
 
 vi.mock('../shell/tauri', () => ({
   loadDraft: vi.fn().mockResolvedValue(null),
@@ -397,6 +407,9 @@ it('图片的提取内容可框选识别范围，开始处理时随任务带上�
   const left = document.querySelector<HTMLButtonElement>('.dialog .handle.w')
   const done = document.querySelector<HTMLButtonElement>('.dialog .buttons button.primary')
   if (!left || !done) throw new Error('缺少框选控件')
+  expect(document.querySelector('.dialog .thumbs')).toBeNull()
+  expect(left.hasAttribute('title')).toBe(false)
+  expect(done.textContent).toBe('完成')
   left.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true }))
   done.click()
   await flush()
@@ -462,7 +475,6 @@ it.each(['request', 'source', 'unchanged'] as const)('重新开始时按 %s 判�
 })
 
 it('草稿恢复后返回修改仍保留图片框选范围', async () => {
-  const { toDraft } = await import('../core/draft')
   const { newImageJob } = await import('../core/pipeline')
   const file = new File(['image'], '图.png', { type: 'image/png' })
   const region = { x: 4, y: 8, w: 60, h: 40 }
@@ -594,4 +606,55 @@ it('导入笔记含本地图片时弹窗提示，点取消停留原页，点继�
     .click()
   await vi.waitFor(() => expect(runJob).toHaveBeenCalledTimes(1))
   expect(prepareImportNote).toHaveBeenCalledTimes(1)
+})
+
+function clickButton(root: HTMLElement, label: string) {
+  const btn = [...root.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)
+  if (!btn) throw Error('缺少按钮' + label)
+  btn.click()
+}
+it('旧草稿未确认放弃不能被新任务替换', async () => {
+  const old = newTextJob('甲.txt', '原文', '原文精修')
+  old.steps[0].status = 'done'
+  old.draft = { title: '甲', body: '正文', domainId: 1, tags: [], keywords: [], image_captions: [], summary: '' }
+  old.edits = { ...old.draft, body: '用户修改过的正文' }
+  vi.mocked(loadDraft).mockResolvedValueOnce({ data: toDraft(old).data, files: {} })
+  const { root, pick } = await mount()
+  expect(root.textContent).toContain('甲.txt')
+  pick('乙.txt')
+  await flush()
+  root.querySelector<HTMLButtonElement>('.start')!.click()
+  await flush()
+  expect(saveDraft).not.toHaveBeenCalled()
+})
+it('导入途中换文件不应送出先前文件', async () => {
+  const wait = deferred<Awaited<ReturnType<typeof prepareImportNote>>>()
+  vi.mocked(prepareImportNote).mockReturnValueOnce(wait.promise)
+  const { root, pick } = await mount()
+  pick('旧.md')
+  await flush()
+  clickButton(root, '导入笔记')
+  await flush()
+  root.querySelector<HTMLButtonElement>('.start')!.click()
+  await flush()
+  expect(prepareImportNote).toHaveBeenCalledTimes(1)
+  pick('新.txt')
+  await flush()
+  expect(root.textContent).toContain('新.txt')
+  wait.resolve({ body: '旧内容', source: '', author: '', facts: { title: '旧标题', tags: [], keywords: [] } })
+  await flush()
+  expect(runJob).not.toHaveBeenCalled()
+})
+it('无声视频草稿重新选择文件前不应删除手写内容', async () => {
+  const old = newJob('画面.mp4', '视频', '视觉收藏')
+  old.steps.forEach((s) => (s.status = 'done'))
+  old.transcript = ''
+  old.draft = { title: '甲', body: '', domainId: 1, tags: [], keywords: [], image_captions: [], summary: '' }
+  old.edits = { ...old.draft, body: '用户手写的内容' }
+  vi.mocked(loadDraft).mockResolvedValueOnce({ data: toDraft(old).data, files: {} })
+  const { root } = await mount()
+  clickButton(root, '继续')
+  await flush()
+  expect(root.textContent).toContain('请重新导入')
+  expect(clearDraft).not.toHaveBeenCalled()
 })

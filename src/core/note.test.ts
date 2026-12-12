@@ -89,6 +89,9 @@ describe('parseAiResult', () => {
       domains,
     )
     expect(r?.draft.image_captions).toEqual(['首页'])
+    expect(
+      parseAiResult({ ...aiResult, image_captions: ['封面', '封面', '', '末页'] }, domains)?.draft.image_captions,
+    ).toEqual(['封面', '封面', '', '末页'])
     expect(r?.imageRegions).toEqual([[0, 0.1, 1, 0.8], 'x'])
     expect(parseAiResult({ ...aiResult, image_regions: '坏' }, domains)?.imageRegions).toEqual([])
   })

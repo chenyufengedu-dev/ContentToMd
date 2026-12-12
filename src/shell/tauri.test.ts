@@ -32,6 +32,16 @@ describe('guardClose', () => {
     expect(askB).toHaveBeenCalledTimes(1)
   })
 
+  it('确认新增页后，继续询问仍有修改的页面', async () => {
+    const { guardClose, destroyWindow } = await import('./tauri')
+    const second = vi.fn()
+    await guardClose(() => true, vi.fn())
+    await guardClose(() => true, second)
+    handlers[0]({ preventDefault: vi.fn() })
+    await destroyWindow()
+    expect(second).toHaveBeenCalledOnce()
+  })
+
   it('都不用问时不拦', async () => {
     const { guardClose } = await import('./tauri')
     await guardClose(() => false, vi.fn())

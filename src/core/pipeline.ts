@@ -9,7 +9,10 @@ import { retryOnRateLimit } from './retry'
 import { CONCURRENCY, isCondensed, lengthProblem, mapPool, REFINE_SINGLE_MAX, splitTextChunks } from './longText'
 import { estimateAsrCost, estimateCost, keyId, type Usage, type UsageRecord } from './cost'
 import { autoCrop, type Pixels, type Rect } from './image'
-import { mergeLabels, type ImportedFacts } from './importNote'
+import visualSpeech from '../prompts/_视频口播.md?raw'
+import { DEFAULT_PROMPTS } from './defaultPrompts'
+import type { RecoveryMedia } from './noteRecovery'
+import { modelText, mergeLabels, type ImportedFacts } from './importNote'
 import {
   buildImageExtractionBody,
   buildMetaPrompt,
@@ -64,6 +67,7 @@ export interface JobImage {
 
 export interface Job {
   fileName: string
+  mediaIdentity?: { size: number; lastModified: number }
   type: SourceType
   mode: NoteMode
   steps: StepState[]
@@ -88,6 +92,7 @@ export interface Job {
   costUnknown?: boolean
   /** 确认页里改到一半的内容（标题、属性、正文 Markdown），存进草稿，恢复时接着改（F10） */
   edits?: NoteDraft
+  draftMedia?: Pick<RecoveryMedia, 'inlineImages' | 'frames'> & { removed: number[] }
   /** 整理时 AI 已经生成的文字（去掉了格式），处理中的预览框一个字一个字显示 */
   preview?: string
   /** 长文分块精修时已经精修好的块（按块号），失败重试时只补没做完的；整理完成后清掉 */
@@ -188,10 +193,16 @@ function call<T>(fn: () => Promise<T>, ctx: RunContext, step: StepState): Promis
 
 /** 从第一个没完成的步骤开始跑到底；出错时把该步标为失败并抛出 */
 export async function runJob(job: Job, ctx: RunContext): Promise<void> {
+  // 视频只把转写送给文字服务。自定义指令仍由用户决定。
+  const visual = ctx.prompts.视觉收藏
+  const prompts =
+    isVisualVideo(job) && visual.replaceAll('\r\n', '\n') === DEFAULT_PROMPTS.视觉收藏.replaceAll('\r\n', '\n')
+      ? { ...ctx.prompts, 视觉收藏: visualSpeech }
+      : ctx.prompts
   const system =
     job.mode === '导入笔记'
       ? buildMetaPrompt(ctx.prompts, ctx.config.domains, ctx.existingTags, false)
-      : buildSystemPrompt(ctx.prompts, job.mode, ctx.config.domains, ctx.existingTags)
+      : buildSystemPrompt(prompts, job.mode, ctx.config.domains, ctx.existingTags)
   if (job.organizePrompt !== system && (job.organizePrompt !== undefined || job.chunkResults !== undefined)) {
     const old = job.steps.find((step) => step.id === 'organize')
     if (old) old.status = 'pending'
@@ -293,8 +304,8 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState) => Prom
     }
     // 文字和音视频的提取内容、以及导入笔记：正文用原文，AI 只补标题、领域、标签等（音视频另给分段位置），不改一个字
     if ((job.mode === '提取内容' || job.mode === '导入笔记') && !images) {
-      const text = (job.transcript ?? '').trim()
-      if (!text) throw new AppError('no_text', '没有可提取的文字。')
+      const text = job.mode === '导入笔记' ? (job.transcript ?? '') : (job.transcript ?? '').trim()
+      if (!text.trim()) throw new AppError('no_text', '没有可提取的文字。')
       const problem = lengthProblem(job.mode === '导入笔记' ? '提取内容' : job.mode, text.length)
       if (problem) throw new AppError('too_long', problem)
       job.draft = {
@@ -346,7 +357,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState) => Prom
           },
           ...images.map((i) => ({ type: 'image_url', image_url: { url: i.aiUrl! } })),
         ]
-      : buildUserMessage(sourceDesc(job), job.transcript!, extra)
+      : buildUserMessage(sourceDesc(job), modelText(job.transcript!), extra)
     // 返回格式不对时自动重试 1 次（方案第 8 节）
     for (let attempt = 0; ; attempt++) {
       try {
@@ -379,9 +390,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState) => Prom
 
 /** 发给 AI 的“来源”一行：文字文件、文档、音视频的语音转写 */
 const sourceDesc = (job: Job) =>
-  job.type === '文字' || job.type === '文档'
-    ? `${job.type === '文字' ? '文字文件' : '文档'}（${job.fileName}）`
-    : `${job.type}（语音转写）`
+  job.type === '文字' ? '文字文件' : job.type === '文档' ? `文档（${job.fileName}）` : `${job.type}（语音转写）`
 
 /** 调一次整理服务并校验结果。服务回了话就记一笔费用（没带用量时金额记为不知道），连不上、超时这些没花钱的不记；
  * 返回格式不对要重试时，这次也已经花了钱，照样记 */
@@ -390,7 +399,9 @@ async function fillMeta(job: Job, ctx: RunContext, step: StepState, text: string
   const spoken = job.type === '视频' || job.type === '音频'
   const sentences = spoken ? splitSentences(text) : []
   const system = buildMetaPrompt(ctx.prompts, ctx.config.domains, ctx.existingTags, spoken)
-  const material = spoken ? sentences.map((s, i) => `[${i + 1}] ${s}`).join('\n') : text.slice(0, META_MAX_CHARS)
+  const material = spoken
+    ? sentences.map((s, i) => `[${i + 1}] ${s}`).join('\n')
+    : modelText(text).slice(0, META_MAX_CHARS)
   const user = buildUserMessage(sourceDesc(job), material, { shareText: job.shareText, request: job.request })
   for (let attempt = 0; ; attempt++) {
     const parsed = parseMetaResult(await askJson(job, ctx, step, 'text', system, user), ctx.config.domains)
@@ -460,7 +471,7 @@ async function organizeInChunks(
   extra: { shareText?: string; request?: string },
   onText: (soFar: string) => void,
 ) {
-  const chunks = splitTextChunks(job.transcript!)
+  const chunks = splitTextChunks(modelText(job.transcript!))
   // 失败后重试：已经精修好的块留着，只补没做完的（内容变了、块数不一样时从头来）
   if (job.chunkTotal !== chunks.length) {
     job.chunkResults = {}

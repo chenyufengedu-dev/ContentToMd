@@ -31,3 +31,25 @@ it('清除后不会写入此前正在读取的草稿', async () => {
   await saveDraft(job)
   expect(invoke.mock.calls.at(-1)?.[0]).toBe('draft_write')
 })
+it('慢图片先开始写入，不得覆盖较新的草稿', async () => {
+  const { newImageJob } = await import('../core/pipeline')
+  invoke.mockClear()
+  let release!: () => void
+  const blocked = new Promise<void>((r) => (release = r))
+  const file = new File(['mock'], '一.png')
+  const read = file.arrayBuffer.bind(file)
+  vi.spyOn(file, 'arrayBuffer').mockImplementationOnce(async () => {
+    await blocked
+    return read()
+  })
+  const j = newImageJob([file], '视觉收藏')
+  const first = saveDraft(j, true)
+  j.steps[0].status = 'done'
+  const second = saveDraft(j)
+  release()
+  await Promise.all([first, second])
+  const states = invoke.mock.calls
+    .filter(([cmd, , opt]) => cmd === 'draft_write' && opt.headers.name === 'draft.json')
+    .map(([, bytes]) => JSON.parse(new TextDecoder().decode(bytes)).job.steps[0].status)
+  expect(states.at(-1)).toBe('done')
+})

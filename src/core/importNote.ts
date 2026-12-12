@@ -47,3 +47,9 @@ export function localImagePaths(body: string): string[] {
   rebaseBodyAttachments(body, (path) => (isLocalPath(path) && imageMimeType(path) && paths.add(path), path), true)
   return [...paths]
 }
+
+/** 仅处理发给模型的副本，先处理完整 Markdown，再截断或分段。 */
+export function modelText(text: string) {
+  if (!text.includes(']') && !text.includes('<')) return text
+  return rebaseBodyAttachments(text, (path) => (isLocalPath(path) || /^file:/i.test(path) ? 'local-file' : path), true)
+}

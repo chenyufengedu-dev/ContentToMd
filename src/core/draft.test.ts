@@ -90,3 +90,18 @@ describe('草稿（F10）', () => {
     expect(back.atConfirm).toBe(true)
   })
 })
+it('草稿恢复粘贴图、截帧裁剪和移除记录，图片本身不写进 JSON', () => {
+  const job = newJob('视频.mp4', '视频', '视觉收藏')
+  const file = new File(['picture'], '图.png', { type: 'image/png' })
+  job.draftMedia = {
+    inlineImages: [{ src: '附件/图.png', file }],
+    frames: [{ file, caption: '示例', width: 100, height: 80, crop: { x: 1, y: 2, w: 50, h: 60 } }],
+    removed: [1],
+  }
+  const { data, files } = toDraft(job)
+  const restored = fromDraft(JSON.parse(JSON.stringify(data)), Object.fromEntries(files.map((f) => [f.name, f.blob])))
+    .job.draftMedia
+  expect(restored?.inlineImages?.[0].file.size).toBe(file.size)
+  expect(restored?.frames[0].crop?.w).toBe(50)
+  expect(restored?.removed).toEqual([1])
+})

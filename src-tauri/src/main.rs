@@ -270,6 +270,17 @@ fn ensure_prompts(defaults: HashMap<String, String>) -> Result<HashMap<String, S
 
 fn is_legacy_default_prompt(name: &str, current: &str) -> bool {
     let current = current.replace("\r\n", "\n");
+    // 只升级与 1.1.3 内置文件逐字一致的指令，保留用户改写的版本。
+    use sha2::{Digest, Sha256};
+    let old_hash = match name {
+        "要点提炼" => "cc84abaa8d3346cb7251388970a15bc9128c522f3ccdb4720fc7f4caf92b7f46",
+        "原文精修" => "dfd2d6d5aaabb17635d0ecdef75da5c5c4a1fd8bff54cc26aa110fe5f5cc0fb6",
+        "视觉收藏" => "2ccf72592fdff9e4aa6c4baa90ddec8c569633be8f580fd053de438481a4c750",
+        _ => "",
+    };
+    if !old_hash.is_empty() && format!("{:x}", Sha256::digest(current.as_bytes())) == old_hash {
+        return true;
+    }
     match name {
         "_通用" => {
             let old = include_str!("legacy-_通用.md").replace("\r\n", "\n");
@@ -458,20 +469,34 @@ fn draft_dir() -> Result<PathBuf, String> {
     Ok(data_dir()?.join("drafts").join("current"))
 }
 
+// 只有不存在才代表没有草稿，权限等错误必须交给页面处理。
+fn draft_entries(dir: &std::path::Path) -> Result<Vec<String>, String> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(e) => return Err(io_msg(dir, e)),
+    };
+    let mut names = Vec::new();
+    for item in entries {
+        let item = item.map_err(|e| io_msg(dir, e))?;
+        if let Ok(name) = item.file_name().into_string() {
+            names.push(name);
+        }
+    }
+    Ok(names)
+}
+
 /// 读取最近一次完整发布的草稿文件，旧版草稿仍可恢复。
-fn latest_draft_file(dir: &std::path::Path, name: &str) -> (u64, PathBuf) {
-    fs::read_dir(dir.join(".versions").join(name))
+fn latest_draft_file(dir: &std::path::Path, name: &str) -> Result<(u64, PathBuf), String> {
+    let versions = dir.join(".versions").join(name);
+    let latest = draft_entries(&versions)?
         .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| {
-            Some((
-                entry.file_name().to_str()?.parse::<u64>().ok()?,
-                entry.path(),
-            ))
-        })
-        .max_by_key(|(number, _)| *number)
-        .unwrap_or_else(|| (0, dir.join(name)))
+        .filter_map(|n| n.parse::<u64>().ok())
+        .max();
+    Ok(match latest {
+        Some(n) => (n, versions.join(n.to_string())),
+        None => (0, dir.join(name)),
+    })
 }
 
 fn put_draft_file(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Result<(), String> {
@@ -480,7 +505,7 @@ fn put_draft_file(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Result<(),
     fs::create_dir_all(&versions).map_err(|e| io_msg(&versions, e))?;
     let tmp = pending_file(&versions, bytes)?;
     loop {
-        let (number, previous) = latest_draft_file(dir, name);
+        let (number, previous) = latest_draft_file(dir, name)?;
         let target = versions.join((number + 1).to_string());
         match publish_new_file(&tmp, &target) {
             Ok(()) => {
@@ -493,26 +518,17 @@ fn put_draft_file(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Result<(),
     }
 }
 
-fn list_draft_files(dir: &std::path::Path) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return vec![];
-    };
-    let mut names: Vec<String> = entries
-        .flatten()
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|n| !n.starts_with('.'))
-        .collect();
-    if let Ok(versions) = fs::read_dir(dir.join(".versions")) {
-        names.extend(
-            versions
-                .flatten()
-                .filter_map(|e| e.file_name().into_string().ok())
-                .filter(|name| latest_draft_file(dir, name).0 > 0),
-        );
+fn list_draft_files(dir: &std::path::Path) -> Result<Vec<String>, String> {
+    let mut names = draft_entries(dir)?;
+    names.retain(|name| !name.starts_with('.'));
+    for name in draft_entries(&dir.join(".versions"))? {
+        if latest_draft_file(dir, &name)?.0 > 0 {
+            names.push(name);
+        }
     }
     names.sort();
     names.dedup();
-    names
+    Ok(names)
 }
 
 /// 文件内容放在请求体里，文件名放在请求头 name 里（同 write_attachment）
@@ -532,13 +548,13 @@ fn draft_write(request: tauri::ipc::Request<'_>) -> Result<(), String> {
 /// 草稿里有哪些文件；没有草稿时是空的
 #[tauri::command]
 fn draft_list() -> Result<Vec<String>, String> {
-    Ok(list_draft_files(&draft_dir()?))
+    list_draft_files(&draft_dir()?)
 }
 
 #[tauri::command]
 fn draft_read(name: String) -> Result<tauri::ipc::Response, String> {
     check_segment(&name)?;
-    let (_, path) = latest_draft_file(&draft_dir()?, &name);
+    let (_, path) = latest_draft_file(&draft_dir()?, &name)?;
     let bytes = fs::read(&path).map_err(|e| io_msg(&path, e))?;
     Ok(tauri::ipc::Response::new(bytes))
 }
@@ -4775,13 +4791,16 @@ cover: \"../附件/2026-10/a.png\"
     fn 草稿文件_写入后能列出和读回_覆盖时不留临时文件() {
         let v = TempVault::new("draft");
         let dir = v.0.join("current");
-        assert!(list_draft_files(&dir).is_empty());
+        assert!(list_draft_files(&dir).unwrap().is_empty());
         put_draft_file(&dir, "draft.json", b"{\"a\":1}").unwrap();
         put_draft_file(&dir, "image-0", b"png").unwrap();
         put_draft_file(&dir, "draft.json", b"{\"a\":2}").unwrap();
-        assert_eq!(list_draft_files(&dir), vec!["draft.json", "image-0"]);
         assert_eq!(
-            fs::read(latest_draft_file(&dir, "draft.json").1).unwrap(),
+            list_draft_files(&dir).unwrap(),
+            vec!["draft.json", "image-0"]
+        );
+        assert_eq!(
+            fs::read(latest_draft_file(&dir, "draft.json").unwrap().1).unwrap(),
             b"{\"a\":2}"
         );
         assert_eq!(

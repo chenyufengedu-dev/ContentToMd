@@ -333,17 +333,28 @@ function queueDraftIo(operation: () => Promise<void>) {
 async function putDraftFile(generation: number, name: string, data: Blob) {
   if (generation !== draftGeneration) return
   const bytes = new Uint8Array(await data.arrayBuffer())
-  await queueDraftIo(async () => {
-    if (generation === draftGeneration)
-      await invoke<void>('draft_write', bytes, { headers: { name: encodeURIComponent(name) } })
-  })
+  if (generation === draftGeneration)
+    await invoke<void>('draft_write', bytes, { headers: { name: encodeURIComponent(name) } })
 }
-/** withFiles：连图片原文件一起存（只在任务刚开始时存一次，之后只更新 draft.json） */
+// 先固定这一刻的内容，再按调用顺序读图和写入。图片写失败时，下次保存一并重试。
+const savedAssets = new Set<string>()
+let pendingFiles: ReturnType<typeof toDraft>['files'] = []
 export async function saveDraft(job: Job, withFiles = false): Promise<void> {
   const generation = draftGeneration
   const { data, files } = toDraft(job)
-  if (withFiles) for (const f of files) await putDraftFile(generation, f.name, f.blob)
-  await putDraftFile(generation, DRAFT_JSON, new Blob([JSON.stringify(data)]))
+  const json = new Blob([JSON.stringify(data)])
+  return queueDraftIo(async () => {
+    if (generation !== draftGeneration) return
+    if (withFiles) pendingFiles = files.filter((f) => f.name.startsWith('image-'))
+    for (const f of files) {
+      if (!f.name.startsWith('media-') || savedAssets.has(f.name)) continue
+      await putDraftFile(generation, f.name, f.blob)
+      if (generation === draftGeneration) savedAssets.add(f.name)
+    }
+    for (const f of pendingFiles) await putDraftFile(generation, f.name, f.blob)
+    pendingFiles = []
+    await putDraftFile(generation, DRAFT_JSON, json)
+  })
 }
 /** 没有草稿时返回 null */
 export async function loadDraft(): Promise<{ data: DraftData; files: Record<string, Blob> } | null> {
@@ -352,11 +363,23 @@ export async function loadDraft(): Promise<{ data: DraftData; files: Record<stri
   const read = async (name: string) => new Blob([await invoke<ArrayBuffer>('draft_read', { name })])
   const data = JSON.parse(await (await read(DRAFT_JSON)).text()) as DraftData
   const files: Record<string, Blob> = {}
-  for (const n of names.filter((n) => n !== DRAFT_JSON)) files[n] = await read(n)
+  const required = new Set([
+    ...(data.job.images ?? []).map((_, i) => `image-${i}`),
+    ...(data.job.media?.frames ?? []).map((f) => f.asset.path),
+    ...(data.job.media?.inlineImages ?? []).map((f) => f.asset.path),
+  ])
+  for (const name of required) {
+    if (!names.includes(name)) throw new Error('草稿图片缺失')
+    files[name] = await read(name)
+    if (!files[name].size) throw new Error('草稿图片为空')
+    if (name.startsWith('media-')) savedAssets.add(name)
+  }
   return { data, files }
 }
 export function clearDraft() {
   draftGeneration++
+  savedAssets.clear()
+  pendingFiles = []
   return queueDraftIo(() => invoke<void>('draft_clear'))
 }
 
@@ -373,20 +396,32 @@ export const closeWindow = () => getCurrentWindow().close()
  * 只向窗口注册一个监听：Tauri 里每个监听在自己没拦下时都会直接关掉窗口，多个页面各注册一个的话，
  * 前面一个说“不用问”就把后面要问的盖掉了
  */
-const closeGuards = new Set<{ shouldAsk: () => boolean; ask: () => void }>()
+type CloseGuard = { shouldAsk: () => boolean; ask: () => void; first: boolean }
+const closeGuards = new Set<CloseGuard>()
+let remainingGuards: CloseGuard[] = []
+function askNext() {
+  while (remainingGuards.length) {
+    const guard = remainingGuards.shift()!
+    if (closeGuards.has(guard) && guard.shouldAsk()) {
+      guard.ask()
+      return true
+    }
+  }
+  return false
+}
 let closeListener: Promise<unknown> | undefined
-export const guardClose = async (shouldAsk: () => boolean, ask: () => void) => {
-  const guard = { shouldAsk, ask }
+export const guardClose = async (shouldAsk: () => boolean, ask: () => void, first = false) => {
+  const guard = { shouldAsk, ask, first }
   closeGuards.add(guard)
   closeListener ??= getCurrentWindow().onCloseRequested((e) => {
-    const hit = [...closeGuards].find((g) => g.shouldAsk())
-    if (!hit) return
-    e.preventDefault()
-    hit.ask()
+    remainingGuards = [...closeGuards].sort((a, b) => Number(b.first) - Number(a.first))
+    if (askNext()) e.preventDefault()
   })
   await closeListener
   return () => void closeGuards.delete(guard)
 }
-/** 确认后真正关闭，不再触发上面的询问 */
-export const destroyWindow = () => invoke<void>('destroy_window')
+/** 确认当前页后继续检查其余页面，全部确认后才关闭。 */
+export const destroyWindow = async () => {
+  if (!askNext()) await invoke<void>('destroy_window')
+}
 export const restartAfterUpdate = () => invoke<void>('restart_after_update')

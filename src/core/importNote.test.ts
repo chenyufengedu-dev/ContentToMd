@@ -25,3 +25,11 @@ describe('导入笔记', () => {
     expect(imageMimeType('a/unknown.bin')).toBe('')
   })
 })
+it('发给模型的副本隐藏本地链接、图片和引用路径，保留网址', async () => {
+  const { modelText } = await import('./importNote')
+  const copy = modelText(
+    '![图](C:\\Users\\private\\a.png)\n[资料](file:///Users/private/book.pdf)\n![图][a]\n\n[a]: /Users/private/p.png\n\n[网页](https://example.com)',
+  )
+  expect(copy).not.toContain('private')
+  expect(copy).toContain('https://example.com')
+})
