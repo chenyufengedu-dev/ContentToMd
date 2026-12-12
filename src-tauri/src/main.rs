@@ -273,6 +273,7 @@ fn is_legacy_default_prompt(name: &str, current: &str) -> bool {
     // 只升级与 1.1.3 内置文件逐字一致的指令，保留用户改写的版本。
     use sha2::{Digest, Sha256};
     let old_hash = match name {
+        "提取内容" => "30afa708ece6ef187a11da9fcd42ae47ae30ff9b2a7581ae7f6cdccbc0def965",
         "要点提炼" => "cc84abaa8d3346cb7251388970a15bc9128c522f3ccdb4720fc7f4caf92b7f46",
         "原文精修" => "dfd2d6d5aaabb17635d0ecdef75da5c5c4a1fd8bff54cc26aa110fe5f5cc0fb6",
         "视觉收藏" => "2ccf72592fdff9e4aa6c4baa90ddec8c569633be8f580fd053de438481a4c750",

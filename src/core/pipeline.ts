@@ -15,6 +15,7 @@ import type { RecoveryMedia } from './noteRecovery'
 import { modelText, mergeLabels, type ImportedFacts } from './importNote'
 import {
   buildImageExtractionBody,
+  extractionResult,
   buildMetaPrompt,
   buildSystemPrompt,
   joinParagraphs,
@@ -386,9 +387,8 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState) => Prom
       try {
         const parsed = await askOnce(job, ctx, step, kind, system, user, onText)
         if (images && job.mode === '提取内容') {
-          const imageTexts = parsed.draft.image_texts?.length ? parsed.draft.image_texts : [parsed.draft.body]
-          const body = buildImageExtractionBody(imageTexts)
-          if (!body.trim()) throw new AppError('no_text', '这些图片里没有识别到文字，请换更清晰的截图。')
+          const imageTexts = parsed.draft.image_texts ?? []
+          const body = imageTexts.length ? buildImageExtractionBody(imageTexts) : parsed.draft.body
           // 提取内容采用用户选区作为初始裁剪。
           for (const img of images) {
             img.autoCrop = null
@@ -449,7 +449,11 @@ async function askOnce(
   user: string | unknown[],
   onText?: (soFar: string) => void,
 ) {
-  return requireDraft(await askJson(job, ctx, step, kind, system, user, onText), ctx)
+  const raw = await askJson(job, ctx, step, kind, system, user, onText)
+  return requireDraft(
+    job.mode === '提取内容' && job.images ? extractionResult(raw, job.images.length, job.fileName) : raw,
+    ctx,
+  )
 }
 
 function requireDraft(raw: unknown, ctx: RunContext) {

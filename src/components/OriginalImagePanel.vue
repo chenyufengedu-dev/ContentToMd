@@ -5,18 +5,22 @@ import { computed, ref, watch } from 'vue'
 import type { Rect } from '../core/image'
 
 const props = defineProps<{
-  images: { url: string; name: string; region?: Rect | null; text: string }[]
-  /** 正文点中的段落属于第几张图（从 0 开始） */
-  active: number | null
+  images: { originalIndex: number; url: string; name: string; region?: Rect | null; text: string }[]
   showText: boolean
 }>()
 
 const emit = defineEmits<{ preview: [url: string] }>()
 const listEl = ref<HTMLElement>()
-const selected = ref(0)
-const index = computed(() => Math.min(selected.value, props.images.length - 1))
+// 用原导入序号关联正文，删除前面的图片时不改变正在核对的原图。
+const active = defineModel<number | null>('active', { required: true })
+const index = computed(() =>
+  Math.max(
+    0,
+    props.images.findIndex((item) => item.originalIndex === active.value),
+  ),
+)
 const image = computed(() => props.images[index.value])
-const naturals = ref(props.images.map(() => ({ w: 0, h: 0 })))
+const naturals = ref<Record<number, { w: number; h: number }>>({})
 const hasRegions = computed(() => props.images.some((image) => image.region))
 const hint = computed(() => {
   if (!props.showText) return '对照完整原图；识别文字以左侧正文为准。'
@@ -30,7 +34,7 @@ function onLoad(i: number, e: Event) {
 
 function regionStyle(i: number) {
   const region = props.images[i].region
-  const size = naturals.value[i]
+  const size = naturals.value[props.images[i].originalIndex]
   if (!region || !size?.w || !size.h) return { display: 'none' }
   return {
     left: `${(region.x / size.w) * 100}%`,
@@ -41,16 +45,11 @@ function regionStyle(i: number) {
 }
 
 function select(i: number) {
-  selected.value = i
-  if (listEl.value) listEl.value.scrollTop = 0
+  active.value = props.images[i].originalIndex
 }
-
-watch(
-  () => props.active,
-  (i) => {
-    if (i !== null && i >= 0 && i < props.images.length) select(i)
-  },
-)
+watch(image, (current, previous) => {
+  if (current?.originalIndex !== previous?.originalIndex && listEl.value) listEl.value.scrollTop = 0
+})
 </script>
 
 <template>
@@ -64,10 +63,10 @@ watch(
       </button>
     </div>
     <div ref="listEl" class="list">
-      <figure v-if="image" :key="index" class="item">
+      <figure v-if="image" :key="image.originalIndex" class="item">
         <figcaption>原图</figcaption>
         <button type="button" class="frame" :aria-label="`查看原图：${image.name}`" @click="emit('preview', image.url)">
-          <img :src="image.url" :alt="image.name" @load="onLoad(index, $event)" />
+          <img :src="image.url" :alt="image.name" @load="onLoad(image.originalIndex, $event)" />
           <span v-if="image.region" class="region" :style="regionStyle(index)" aria-hidden="true" />
         </button>
         <section v-if="showText" class="text">

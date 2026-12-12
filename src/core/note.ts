@@ -1,7 +1,8 @@
-import type { Rect } from './image'
+import { MAX_IMAGES, type Rect } from './image'
 // 整理指令的拼装、AI 结果的校验、笔记 Markdown 的生成（方案第 9.7、10.3、10.4 节）
 
 import { z } from 'zod'
+import { AppError } from './errors'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import type { Nodes } from 'mdast'
 import {
@@ -115,7 +116,7 @@ const AiResultSchema = z.object({
     .array(z.unknown())
     .catch([])
     .transform((values) => {
-      const captions = values.slice(0, 9)
+      const captions = values.slice(0, MAX_IMAGES)
       while (captions.length && typeof captions.at(-1) !== 'string') captions.pop()
       return captions.map((value) => (typeof value === 'string' ? value.trim() : ''))
     }),
@@ -123,7 +124,7 @@ const AiResultSchema = z.object({
   image_texts: z
     .array(z.unknown())
     .catch([])
-    .transform((v) => v.slice(0, 9).map((x) => (typeof x === 'string' ? x.trim() : ''))),
+    .transform((v) => v.slice(0, MAX_IMAGES).map((x) => (typeof x === 'string' ? x.trim() : ''))),
   /** 每张图的主体区域 [x, y, 宽, 高]（比例），由裁剪（image.ts）逐个校验，这里只要求是数组 */
   image_regions: z.array(z.unknown()).catch([]),
 })
@@ -372,6 +373,28 @@ export function buildImageExtractionBody(texts: string[]): string {
     })
     .filter(Boolean)
     .join('\n\n')
+}
+
+// 只在图片提取时容许省略重复正文。逐图数量不符时不能推断漏了哪一张。
+export function extractionResult(raw: unknown, count: number, fileName: string) {
+  const result = z
+    .object({ title: z.string().catch(''), body: z.string().catch(''), image_texts: z.array(z.unknown()).catch([]) })
+    .passthrough()
+    .safeParse(raw)
+  if (!result.success) return raw
+  const { title, body, image_texts: items } = result.data
+  const texts = items.map((item) => (typeof item === 'string' ? item.trim() : ''))
+  const aligned = items.length === count && items.every((item) => typeof item === 'string')
+  const perImage = texts.filter(Boolean).join('\n\n')
+  const combined = aligned ? perImage : body.trim() || perImage
+  if (!combined && !aligned) return raw
+  if (!combined) throw new AppError('no_text', '这些图片里没有识别到文字，请换更清晰的截图。')
+  return {
+    ...result.data,
+    title: title.trim() || titleFromText(combined, fileName),
+    body: combined,
+    image_texts: aligned ? texts : count === 1 ? [combined] : [],
+  }
 }
 
 /** 从正文取一个标题：第一行文字，去掉 Markdown 标记，按标题上限截短；没有就用文件名 */

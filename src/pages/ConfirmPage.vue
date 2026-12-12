@@ -244,13 +244,18 @@ async function openSourceLink() {
 const transcript = props.job.transcript ?? ''
 /** 提取内容：图片显示原图对照；视频只显示口播稿，不出现原图对照 */
 const extracting = computed(() => props.job.mode === '提取内容')
-const imageCompare = computed(() => extracting.value && (props.job.images?.length ?? 0) > 0)
+const imageCompare = computed(() => extracting.value && comparisonImages.value.length > 0)
 const textCompare = computed(
   () => !extracting.value && props.job.mode !== '导入笔记' && !!transcript && !imageCompare.value,
 )
 const imageTexts = computed(() => props.job.draft?.image_texts ?? [])
-const missingImages = computed(() => imageTexts.value.flatMap((text, i) => (text.trim() ? [] : [i + 1])))
+const alignedImages = computed(() => imageTexts.value.length === pics.length)
+const missingImages = computed(() =>
+  comparisonImages.value.flatMap(({ text, originalIndex }) => (text.trim() ? [] : [originalIndex + 1])),
+)
 const missingImagesText = computed(() => {
+  if (props.edit || !imageCompare.value) return ''
+  if (!alignedImages.value) return '识别结果未按图片完整分开，请对照原图核对正文。'
   const list = missingImages.value
   if (!list.length) return ''
   return `第 ${list.join('、')} 张没有识别到文字；其他图片的文字仍可编辑和保存。`
@@ -449,6 +454,32 @@ let savedCrops = pics.map((p) => (p.crop ? { ...p.crop } : null))
 let savedCover = props.edit?.meta.cover ?? ''
 let savedFileContent = props.edit?.originalText ?? ''
 const picUrls = pics.map((p) => URL.createObjectURL(p.file))
+function pictureVisible(i: number) {
+  const p = pics[i]
+  if (removedDraftPictures.value.includes(i)) return false
+  const index = p.noteImageIndex ?? i
+  if (props.job.type !== '视频') return !props.edit || (index >= 0 && !removedFrames.value.includes(index))
+  return index === -1
+    ? videoFrames.value.some((frame) => frame.file === p.file)
+    : !removedFrames.value.includes(index) && !!savedFrames.value[index]
+}
+const comparisonImages = computed(() =>
+  props.job.type === '图片'
+    ? pics.flatMap((p, i) =>
+        pictureVisible(i)
+          ? [
+              {
+                originalIndex: i,
+                url: picUrls[i],
+                name: p.file.name,
+                region: p.region ?? null,
+                text: imageTexts.value[i] ?? '',
+              },
+            ]
+          : [],
+      )
+    : [],
+)
 const savedFrameUrls = reactive(
   new Map(
     pics.flatMap((pic, i) => {
@@ -1145,6 +1176,9 @@ const duration = computed(() => {
 // 对照原文时，标题下多出一行属性（只看不改），点它回到属性信息。
 const comparing = ref(false)
 const activeImage = ref<number | null>(null)
+watch(imageCompare, (enabled) => {
+  if (!enabled) setComparing(false)
+})
 function setComparing(on: boolean) {
   if (on === comparing.value) return
   comparing.value = on
@@ -1182,7 +1216,7 @@ function markBlock(pos: number | null) {
 }
 const linkedEl = () => paperEl.value?.querySelector<HTMLElement>('.is-linked') ?? null
 
-/** 图片提取：正文段落属于哪张图——往上找最近的“### 第 N 张”，没有就按第一张 */
+/** 图片提取：正文段落属于哪张图——往上找最近的“### 第 N 张”，没有对应序号时保持手动选择 */
 function imageIndexAtBlock(block: HTMLElement): number {
   if (pics.length <= 1) return 0
   const root = paperEl.value?.querySelector('.tiptap')
@@ -1194,7 +1228,7 @@ function imageIndexAtBlock(block: HTMLElement): number {
     }
     el = el.previousElementSibling ?? el.parentElement
   }
-  return 0
+  return -1
 }
 
 /** 对照时点击正文的一段：原文里对应的句子高亮，并画一条连线（F30）；图片提取时高亮对应的原图 */
@@ -1204,7 +1238,8 @@ function onBodyClick(e: MouseEvent) {
   const target = e.target as HTMLElement
   const block = target.closest<HTMLElement>('li') ?? target.closest<HTMLElement>('p')
   if (imageCompare.value) {
-    activeImage.value = block ? imageIndexAtBlock(block) : null
+    const index = block ? imageIndexAtBlock(block) : -1
+    if (comparisonImages.value.some((item) => item.originalIndex === index)) activeImage.value = index
     return
   }
   const blocks = bodyBlocks()
@@ -1842,14 +1877,7 @@ onBeforeUnmount(() => {
         <div v-if="pics.length" class="pics">
           <figure
             v-for="(p, i) in pics"
-            v-show="
-              !removedDraftPictures.includes(i) &&
-              (job.type !== '视频'
-                ? !edit || ((p.noteImageIndex ?? i) >= 0 && !removedFrames.includes(p.noteImageIndex ?? i))
-                : p.noteImageIndex === -1
-                  ? videoFrames.some((frame) => frame.file === p.file)
-                  : !removedFrames.includes(p.noteImageIndex ?? i) && !!savedFrames[p.noteImageIndex ?? i])
-            "
+            v-show="pictureVisible(i)"
             :key="picUrls[i]"
             class="pic"
             :class="{ 'pic-menu-open': pictureMenu === i, 'pic-sized': naturals[i].w }"
@@ -2426,18 +2454,11 @@ onBeforeUnmount(() => {
           <OriginalImagePanel
             v-if="imageCompare"
             v-show="comparing && !videoPanel"
+            v-model:active="activeImage"
             :inert="!comparing || videoPanel"
             class="side-main"
-            :images="
-              pics.map((p, i) => ({
-                url: picUrls[i],
-                name: p.file.name,
-                region: p.region ?? null,
-                text: imageTexts[i] ?? '',
-              }))
-            "
-            :active="activeImage"
-            :show-text="!edit"
+            :images="comparisonImages"
+            :show-text="!edit && alignedImages"
             @preview="zoomFrame = $event"
           />
           <SourcePanel

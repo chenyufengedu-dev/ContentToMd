@@ -752,6 +752,19 @@ it('提取内容的图片显示原图对照：完整原图、选区、按序文�
   expect(panel.textContent).toContain('第 2 张 / 共 2 张')
   expect(panel.textContent).toContain('这张图没有识别到文字。')
   expect(panel.textContent).not.toContain('第一条消息')
+  const remove = async (index: number) => {
+    view.root.querySelectorAll<HTMLButtonElement>('.frame-remove')[index].click()
+    await nextTick()
+    document.querySelector<HTMLButtonElement>('.dialog button.danger')!.click()
+    await view.flush()
+  }
+  await remove(1)
+  expect(panel.querySelector('img')?.alt).toBe('聊天.png')
+  expect(panel.textContent).not.toContain('下一张')
+  expect(view.root.querySelector('.body-notice')).toBeNull()
+  await remove(0)
+  await vi.waitFor(() => expect(view.root.querySelector('[aria-label="原图对照"]')).toBeNull())
+  expect(view.root.querySelector('.tiptap')?.textContent).toContain('第一条消息')
 })
 
 it('提取内容多图正文可自由编辑，保存只写确认过的正文和两张原图', async () => {

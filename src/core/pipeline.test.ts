@@ -142,6 +142,30 @@ describe('runJob：图片', () => {
     new File(['2'], 'b.png', { type: 'image/png' }),
   ]
 
+  it('每张图都明确返回空文字时不把模型说明当成正文，也不重复请求', async () => {
+    const { fetch, calls } = fakeServices([chatOk({ body: '没有文字', image_texts: ['', ''] })])
+    await expect(runJob(newImageJob(images(), '提取内容'), ctx(fetch))).rejects.toMatchObject({ code: 'no_text' })
+    expect(calls.chat).toBe(1)
+  })
+
+  it('逐图文字已齐时，缺少重复正文和标题也能一次完成', async () => {
+    const { fetch, calls } = fakeServices([chatOk({ image_texts: ['', '正文只有第二张'] })])
+    const job = newImageJob(images(), '提取内容')
+    await runJob(job, ctx(fetch))
+    expect(calls.chat).toBe(1)
+    expect(job.draft?.title).toBe('正文只有第二张')
+    expect(job.draft?.body).toBe('### 第 2 张\n\n正文只有第二张')
+  })
+
+  it('多图只返回合并文字时保留正文，不把全部内容挂在第一张图下', async () => {
+    const { fetch, calls } = fakeServices([chatOk({ ...AI_RESULT, body: '甲和乙的文字', image_texts: ['甲'] })])
+    const job = newImageJob(images(), '提取内容')
+    await runJob(job, ctx(fetch))
+    expect(calls.chat).toBe(1)
+    expect(job.draft?.body).toBe('甲和乙的文字')
+    expect(job.draft?.image_texts).toEqual([])
+  })
+
   it('读取图片 → 看图整理；图片按顺序作为看图服务的输入', async () => {
     const result = { ...AI_RESULT, image_captions: ['首页', '详情'], image_regions: [[0, 0.1, 1, 0.8]] }
     const { fetch, calls } = fakeServices([chatOk(result)])
