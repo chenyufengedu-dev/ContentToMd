@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 import { createApp, nextTick, type App } from 'vue'
 import SettingsPage from './SettingsPage.vue'
 import { annotationBaseColor, defaultConfig, type Config } from '../core/config'
@@ -636,6 +636,9 @@ it('正文标注可预览、取消和撤销，保存样式时保留旧颜色', a
 })
 
 it.each([false, true])('标注颜色可以恢复默认（当前颜色与默认相同：%s）', async (sameColor) => {
+  // Vue 在弹窗捕获点击后，会忽略与按钮绑定时间同毫秒的事件。让每次点击都晚于上次渲染。
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now())
+  onTestFinished(() => clock.mockRestore())
   const defaultColor = annotationBaseColor(defaultConfig())
   const { root, vm } = await mount(undefined, (config) => {
     config.annotationColor = sameColor ? defaultColor : '#bb5577'
@@ -646,6 +649,7 @@ it.each([false, true])('标注颜色可以恢复默认（当前颜色与默认�
   const click = async (label: string) => {
     const button = [...root.querySelectorAll('button')].find((item) => item.textContent?.trim().startsWith(label))
     if (!button) throw new Error(`缺少按钮：${label}`)
+    clock.mockReturnValue(Date.now() + 1)
     button.click()
     await nextTick()
   }
