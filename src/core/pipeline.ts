@@ -9,6 +9,7 @@ import { retryOnRateLimit } from './retry'
 import { CONCURRENCY, isCondensed, lengthProblem, mapPool, REFINE_SINGLE_MAX, splitTextChunks } from './longText'
 import { estimateAsrCost, estimateCost, keyId, type Usage, type UsageRecord } from './cost'
 import { autoCrop, type Pixels, type Rect } from './image'
+import refineRetry from '../prompts/_精修重试.md?raw'
 import visualSpeech from '../prompts/_视频口播.md?raw'
 import { DEFAULT_PROMPTS } from './defaultPrompts'
 import type { RecoveryMedia } from './noteRecovery'
@@ -221,13 +222,20 @@ export async function runJob(job: Job, ctx: RunContext): Promise<void> {
     job.mode === '导入笔记'
       ? buildMetaPrompt(ctx.prompts, ctx.config.domains, ctx.existingTags, false)
       : buildSystemPrompt(prompts, job.mode, ctx.config.domains, ctx.existingTags)
-  if (job.organizePrompt !== system && (job.organizePrompt !== undefined || job.chunkResults !== undefined)) {
+  // 常用标签会随收藏库内容变化。分段续做只比较整理规则和领域，发给模型的仍是当前标签。
+  // 旧草稿保存的是完整指令，首次恢复时也接受完全匹配的旧值。
+  const promptKey = job.mode === '原文精修' ? buildSystemPrompt(prompts, job.mode, ctx.config.domains, []) : system
+  if (
+    job.organizePrompt !== promptKey &&
+    job.organizePrompt !== system &&
+    (job.organizePrompt !== undefined || job.chunkResults !== undefined)
+  ) {
     const old = job.steps.find((step) => step.id === 'organize')
     if (old) old.status = 'pending'
     job.chunkResults = job.chunkTotal = undefined
     job.draft = job.edits = job.preview = job.domainFallback = undefined
   }
-  job.organizePrompt = system
+  job.organizePrompt = promptKey
   for (const step of job.steps) {
     if (step.status === 'done') continue
     step.status = 'running'
@@ -236,7 +244,7 @@ export async function runJob(job: Job, ctx: RunContext): Promise<void> {
     step.note = undefined
     ctx.onUpdate()
     try {
-      await STEPS[step.id](job, ctx, step)
+      await STEPS[step.id](job, ctx, step, system)
       step.status = 'done'
     } catch (e) {
       step.status = 'failed'
@@ -248,7 +256,7 @@ export async function runJob(job: Job, ctx: RunContext): Promise<void> {
   }
 }
 
-const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState) => Promise<void>> = {
+const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system: string) => Promise<void>> = {
   async extract(job, ctx) {
     const bytes = await ctx.readFile()
     try {
@@ -312,7 +320,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState) => Prom
     for (const img of job.images!) img.aiUrl ??= await ctx.toAiUrl(img.file, img.region ?? null)
   },
 
-  async organize(job, ctx, step) {
+  async organize(job, ctx, step, system) {
     const images = job.images
     if (isVisualVideo(job)) {
       if (job.transcript === '') {
@@ -358,7 +366,6 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState) => Prom
       return
     }
     const mode: Mode = job.mode === '导入笔记' ? '提取内容' : job.mode
-    const system = job.organizePrompt!
     const kind = images ? 'vision' : 'text'
     const extra = { shareText: job.shareText, request: job.request }
     const onText = (soFar: string) => {
@@ -539,6 +546,7 @@ async function organizeInChunks(
     CONCURRENCY,
     async (chunk, i) => {
       if (results[i]) return
+      let instruction = chunkSystem
       const user = buildUserMessage(
         `${sourceDesc(job)}，长文的第 ${i + 1}/${chunks.length} 段，只整理这一段（标题、摘要按这一段写，小标题接着前文）`,
         chunk,
@@ -547,13 +555,18 @@ async function organizeInChunks(
       for (let attempt = 0; ; attempt++) {
         try {
           // 打字机预览只跟第一块
-          const raw = await askJson(job, chunkContext, step, 'text', chunkSystem, user, i === 0 ? onText : undefined)
+          const raw = await askJson(job, chunkContext, step, 'text', instruction, user, i === 0 ? onText : undefined)
           if (cancel.aborted) throw new AppError('cancelled', '已取消')
           if (request && raw && typeof raw === 'object' && 'skip' in raw && raw.skip === true) {
             results[i] = 'skip'
           } else {
             const parsed = requireDraft(raw, ctx)
-            if (attempt === 0 && !request && isCondensed(chunk.length, parsed.draft.body.length)) continue
+            if (attempt === 0 && !request && isCondensed(chunk.length, parsed.draft.body.length)) {
+              if (usesDefaultPrompt(ctx.prompts, '原文精修') && usesDefaultPrompt(ctx.prompts, '_通用')) {
+                instruction += '\n\n' + refineRetry.trim()
+              }
+              continue
+            }
             results[i] = { draft: parsed.draft, domainFallback: parsed.domainFallback }
           }
           step.note = `已完成 ${++done}/${chunks.length} 段`
