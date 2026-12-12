@@ -15,8 +15,16 @@ import { SAMPLE_JOB, SAMPLE_EXISTING_TAGS, SAMPLE_IMAGE_DRAFT } from './sample'
 const query = new URLSearchParams(location.search)
 
 async function imageJob(): Promise<Job> {
-  const blob = await (await fetch('/assets/reading-notes.svg')).blob()
-  const job = newImageJob([new File([blob], '读书笔记流程.svg', { type: 'image/svg+xml' })], '视觉收藏')
+  // 浏览器不一定支持直接从 SVG 文件创建位图，先转成与截图相同的 PNG。
+  const image = new Image()
+  image.src = '/assets/reading-notes.svg'
+  await image.decode()
+  const canvas = new OffscreenCanvas(image.naturalWidth, image.naturalHeight)
+  const context = canvas.getContext('2d')
+  if (!context) throw new Error('无法绘制预览图')
+  context.drawImage(image, 0, 0)
+  const blob = await canvas.convertToBlob()
+  const job = newImageJob([new File([blob], '读书笔记流程.png', { type: blob.type })], '视觉收藏')
   job.draft = SAMPLE_IMAGE_DRAFT
   job.source = 'https://example.com/reading-notes'
   const img = job.images![0]
@@ -60,7 +68,9 @@ createApp({
 }).mount('#app')
 
 if (query.has('crop'))
-  void nextTick(() => setTimeout(() => document.querySelector<HTMLButtonElement>('.pic-tools button')?.click(), 500))
+  void nextTick(() =>
+    setTimeout(() => document.querySelector<HTMLButtonElement>('.pic-tools [aria-label=调整裁剪]')?.click(), 500),
+  )
 if (query.has('source')) {
   void nextTick(() => {
     document.querySelector<HTMLButtonElement>('.tab')?.click()
