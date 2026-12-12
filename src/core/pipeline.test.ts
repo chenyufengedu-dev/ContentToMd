@@ -518,3 +518,18 @@ it('流式回复中途断开，不把半截 JSON 当作模型格式问题重新�
   })
   expect(fetch).toHaveBeenCalledOnce()
 })
+
+it('默认要点提炼去掉重复总标题，开场反问不单独占一节，指定问答时保留原样', async () => {
+  const title = '卡片阴影的做法'
+  const method = '### 叠加多层阴影\n\n根据卡片大小调整。'
+  const body = `# ${title}\n\n### 为什么单层阴影显得生硬？\n\n${method}`
+  const { fetch, calls } = fakeServices([chatOk({ ...AI_RESULT, title, body })])
+  const job = newTextJob('教程.txt', '单层阴影显得生硬，可以叠加多层阴影。', '要点提炼')
+  await runJob(job, ctx(fetch))
+  expect(job.draft?.body).toBe(`为什么单层阴影显得生硬？\n\n${method}`)
+  const custom = newTextJob('教程.txt', '单层阴影显得生硬，可以叠加多层阴影。', '要点提炼')
+  custom.request = '按问答整理'
+  await runJob(custom, ctx(fetch))
+  expect(custom.draft?.body).toBe(body)
+  expect(calls.chat).toBe(2)
+})

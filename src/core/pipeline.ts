@@ -206,12 +206,15 @@ function call<T>(fn: () => Promise<T>, ctx: RunContext, step: StepState): Promis
   )
 }
 
+function usesDefaultPrompt(prompts: Prompts, key: keyof Prompts): boolean {
+  return prompts[key].replaceAll('\r\n', '\n').trim() === DEFAULT_PROMPTS[key].replaceAll('\r\n', '\n').trim()
+}
+
 /** 从第一个没完成的步骤开始跑到底；出错时把该步标为失败并抛出 */
 export async function runJob(job: Job, ctx: RunContext): Promise<void> {
   // 视频只把转写送给文字服务。自定义指令仍由用户决定。
-  const visual = ctx.prompts.视觉收藏
   const prompts =
-    isVisualVideo(job) && visual.replaceAll('\r\n', '\n') === DEFAULT_PROMPTS.视觉收藏.replaceAll('\r\n', '\n')
+    isVisualVideo(job) && usesDefaultPrompt(ctx.prompts, '视觉收藏')
       ? { ...ctx.prompts, 视觉收藏: visualSpeech }
       : ctx.prompts
   const system =
@@ -398,6 +401,14 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState) => Prom
           job.domainFallback = parsed.domainFallback
           return
         }
+        if (
+          mode === '要点提炼' &&
+          !job.request?.trim() &&
+          usesDefaultPrompt(ctx.prompts, '要点提炼') &&
+          usesDefaultPrompt(ctx.prompts, '_通用')
+        ) {
+          parsed.draft.body = normalizeOutline(parsed.draft)
+        }
         job.draft = isVisualVideo(job)
           ? { ...parsed.draft, body: `> ${VIDEO_SPEECH_INTRO}\n\n${parsed.draft.body}` }
           : parsed.draft
@@ -454,6 +465,15 @@ async function askOnce(
     job.mode === '提取内容' && job.images ? extractionResult(raw, job.images.length, job.fileName) : raw,
     ctx,
   )
+}
+
+// 只处理正文开头。问题下面有内容、下一节也是问题或存在层级关系时，保留原结构。
+function normalizeOutline({ title, body }: NoteDraft): string {
+  const first = /^#{1,3}[ \t]+([^\r\n]+)\r?\n/.exec(body)
+  const rest = first?.[1].trim() === title ? body.slice(first[0].length).trimStart() : body
+  const opening = /^(#{2,3})[ \t]+([^\r\n]+[？?])[ \t]*\r?\n(?:[ \t]*\r?\n)*\1[ \t]+([^\r\n]+)/.exec(rest)
+  if (!opening || /[？?]$/.test(opening[3].trim())) return rest || body
+  return rest.replace(/^#{2,3}[ \t]+/, '')
 }
 
 function requireDraft(raw: unknown, ctx: RunContext) {
