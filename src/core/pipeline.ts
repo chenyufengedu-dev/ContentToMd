@@ -11,7 +11,7 @@ import { estimateAsrCost, estimateCost, keyId, type Usage, type UsageRecord } fr
 import { autoCrop, type Pixels, type Rect } from './image'
 import refineRetry from '../prompts/_精修重试.md?raw'
 import visualSpeech from '../prompts/_视频口播.md?raw'
-import { DEFAULT_PROMPTS } from './defaultPrompts'
+import { usesDefaultPrompt } from './defaultPrompts'
 import type { RecoveryMedia } from './noteRecovery'
 import { modelText, mergeLabels, type ImportedFacts } from './importNote'
 import {
@@ -205,10 +205,6 @@ function call<T>(fn: () => Promise<T>, ctx: RunContext, step: StepState): Promis
       },
     },
   )
-}
-
-function usesDefaultPrompt(prompts: Prompts, key: keyof Prompts): boolean {
-  return prompts[key].replaceAll('\r\n', '\n').trim() === DEFAULT_PROMPTS[key].replaceAll('\r\n', '\n').trim()
 }
 
 /** 从第一个没完成的步骤开始跑到底；出错时把该步标为失败并抛出 */

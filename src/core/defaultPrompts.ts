@@ -16,6 +16,10 @@ export const DEFAULT_PROMPTS: Prompts = {
   提取内容: extract,
 }
 
+export function usesDefaultPrompt(prompts: Prompts, key: keyof Prompts): boolean {
+  return prompts[key].replaceAll('\r\n', '\n').trim() === DEFAULT_PROMPTS[key].replaceAll('\r\n', '\n').trim()
+}
+
 const commonSections = DEFAULT_PROMPTS._通用.replace(/\r\n/g, '\n').trim().split('\n\n')
 const commonFormat = [commonSections[1], ...commonSections.slice(-2)].join('\n\n')
 const extractFormat = extract

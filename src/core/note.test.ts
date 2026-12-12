@@ -561,11 +561,20 @@ describe('只补信息：语音转写分段', () => {
     expect(r?.paragraphs).toEqual([1, 4])
     expect(parseMetaResult({ body: 'x' }, [])).toBeNull()
   })
+  it('图片提取只要求逐图返回文字，不同时要求写正文和摘要', () => {
+    const prompt = buildSystemPrompt(DEFAULT_PROMPTS, '提取内容', domains, [])
+    expect(prompt).toContain('image_texts')
+    expect(prompt).toContain('body 返回空字符串')
+    expect(prompt).not.toMatch(/Markdown 格式|body 只放|summary：一句话|口播转写/)
+    expect(prompt).not.toContain('image_regions')
+  })
   it('指令只含通用部分和只补信息的说明，不要求加小标题', () => {
     const p = buildMetaPrompt(DEFAULT_PROMPTS, [{ id: 1, name: '为人处世' }], [], true)
     expect(p).toContain('这次只补信息')
     expect(p).toContain('paragraphs')
-    expect(p).not.toContain('headings')
+    expect(p).not.toContain('小标题一律')
+    expect(p).not.toContain('Markdown 格式')
+    expect(p).toContain('summary')
     expect(p).not.toContain(DEFAULT_PROMPTS.提取内容)
   })
   it('导入笔记的整理方式可原样写入并重新读出', () => {

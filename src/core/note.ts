@@ -2,6 +2,7 @@ import { MAX_IMAGES, type Rect } from './image'
 // 整理指令的拼装、AI 结果的校验、笔记 Markdown 的生成（方案第 9.7、10.3、10.4 节）
 
 import { z } from 'zod'
+import { usesDefaultPrompt } from './defaultPrompts'
 import { AppError } from './errors'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import type { Nodes } from 'mdast'
@@ -42,7 +43,8 @@ export type Prompts = Record<'_通用' | Mode, string>
 const aiDomain = (domain: Domain) => !domain.missing && !domain.folderIssue
 
 export function buildSystemPrompt(prompts: Prompts, mode: Mode, domains: Domain[], existingTags: string[]): string {
-  return commonPrompt(prompts, domains, existingTags) + '\n\n' + prompts[mode]
+  const output = mode === '提取内容' && usesDefaultPrompt(prompts, mode) ? 'images' : 'note'
+  return commonPrompt(prompts, domains, existingTags, output) + '\n\n' + prompts[mode]
 }
 
 /**
@@ -59,19 +61,33 @@ export function buildMetaPrompt(prompts: Prompts, domains: Domain[], existingTag
     lines.push(
       '材料是语音转写，已按句编号（[1]、[2]……）。另返回 paragraphs：按意思分段后每段第一句的编号（升序的数字数组，第一项是 1）；话题转换处分段，一段一般 2～6 句。不要在正文里添加小标题。',
     )
-  return commonPrompt(prompts, domains, existingTags) + '\n\n' + lines.join('\n')
+  return commonPrompt(prompts, domains, existingTags, 'meta') + '\n\n' + lines.join('\n')
 }
 
-function commonPrompt(prompts: Prompts, domains: Domain[], existingTags: string[]): string {
+function commonPrompt(
+  prompts: Prompts,
+  domains: Domain[],
+  existingTags: string[],
+  output: 'note' | 'images' | 'meta',
+): string {
   const domainList = domains
     .filter(aiDomain)
     .map((d) => `${d.id} ${d.name}`)
     .join('，')
   // 已有标签只附最常用的一部分，避免指令过长
   const tags = existingTags.length ? existingTags.slice(0, 200).join('、') : '（还没有）'
-  const common = prompts._通用.includes('suggested_domain')
-    ? prompts._通用
-    : `${prompts._通用}\n${domainSuggestion.trim()}`
+  // 逐图文字和元数据由程序拼正文。仅从内置格式中移除不适用的字段，保留自定义通用指令。
+  let template = prompts._通用
+  if (output !== 'note' && usesDefaultPrompt(prompts, '_通用')) {
+    template = template
+      .split(/\r?\n/)
+      .filter((line) => {
+        if (line.startsWith('- body：') || line.startsWith('  - ') || line.startsWith('- image_')) return false
+        return output !== 'images' || !line.startsWith('- summary：')
+      })
+      .join('\n')
+  }
+  const common = template.includes('suggested_domain') ? template : `${template}\n${domainSuggestion.trim()}`
   return common.replace('{{领域列表}}', domainList).replace('{{已有标签}}', tags)
 }
 

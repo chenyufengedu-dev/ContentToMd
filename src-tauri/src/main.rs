@@ -270,7 +270,7 @@ fn ensure_prompts(defaults: HashMap<String, String>) -> Result<HashMap<String, S
 
 fn is_legacy_default_prompt(name: &str, current: &str) -> bool {
     let current = current.replace("\r\n", "\n");
-    // 只升级与 1.1.3 内置文件逐字一致的指令，保留用户改写的版本。
+    // 只升级与历史内置文件逐字一致的指令，保留用户改写的版本。
     use sha2::{Digest, Sha256};
     let old_hash = match name {
         "提取内容" => "30afa708ece6ef187a11da9fcd42ae47ae30ff9b2a7581ae7f6cdccbc0def965",
@@ -279,7 +279,15 @@ fn is_legacy_default_prompt(name: &str, current: &str) -> bool {
         "视觉收藏" => "2ccf72592fdff9e4aa6c4baa90ddec8c569633be8f580fd053de438481a4c750",
         _ => "",
     };
-    if !old_hash.is_empty() && format!("{:x}", Sha256::digest(current.as_bytes())) == old_hash {
+    let previous = match name {
+        "原文精修" => "8e4e1fda7e733a5cacd9352548e8e5c7e8e3ef0cbd261a776239bcc05e9a57b8",
+        "视觉收藏" => "9b2e7ad0cd7392cae8794ff19a8c7a94a6d243d131ee5c3d6aeea5bb45706a0c",
+        "要点提炼" => "35480ade5d0299491c74a7871cd6b64770f38427d299024deb7d5f89d52cdf69",
+        "提取内容" => "e41472b42ec26f89f6e9a93dd2db43d7b68bd78af9f71541179c8e6240f60b70",
+        _ => "",
+    };
+    let hash = format!("{:x}", Sha256::digest(current.as_bytes()));
+    if hash == old_hash || hash == previous {
         return true;
     }
     match name {
