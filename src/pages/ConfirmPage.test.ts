@@ -1171,6 +1171,23 @@ it.each([true, false])('表格与任务可直接编辑并保存，已有笔记=%
   expect(md).toContain('42')
   expect(md).toContain('- [x] 已完成')
 })
+it('连续输入没有停顿时也把最新正文写入草稿', async () => {
+  const view = await mount('正文 <div>保留 HTML</div>', false)
+  const source = view.root.querySelector<HTMLTextAreaElement>('textarea.body-raw')
+  if (!source) throw new Error('缺少源码编辑框')
+  vi.useFakeTimers()
+  try {
+    for (const value of ['正文一', '正文一二']) {
+      source.value = value
+      source.dispatchEvent(new Event('input', { bubbles: true }))
+      await vi.advanceTimersByTimeAsync(450)
+    }
+    expect(view.edited).toHaveBeenCalledWith(expect.objectContaining({ body: '正文一二' }))
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('导入结果的源码修改进入草稿并用于首次保存及成功页内容', async () => {
   const body = '正文 ![图](附件/a.png)\n\n<div>保留 HTML</div>'
   const view = await mount(body, false)

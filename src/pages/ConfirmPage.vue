@@ -1039,6 +1039,7 @@ watch(dirty, (v) => emit('dirty', v))
 
 const recoveryError = ref('')
 let recoveryPath = props.recovery?.path ?? props.edit?.path ?? ''
+const RECOVERY_INTERVAL_MS = 800
 let recoveryTimer: number | undefined
 let recoveryDiscarded = false
 let recoveryWrite: Promise<void> | undefined
@@ -1121,7 +1122,7 @@ watch(
     recoveryTimer = window.setTimeout(() => {
       recoveryTimer = undefined
       void persistRecovery()
-    }, 800)
+    }, RECOVERY_INTERVAL_MS)
   },
 )
 watch(
@@ -1145,12 +1146,11 @@ async function discardRecovery(): Promise<boolean> {
   }
 }
 
-// 改动停下来 0.8 秒后存进草稿，软件意外关掉也不丢（F10）
+// 与已有笔记一样，连续输入时也按首次改动计时。
 let draftTimer: number | undefined
 function rememberEdits() {
-  if (props.edit) return // 打开已有笔记不存草稿
-  clearTimeout(draftTimer)
-  draftTimer = window.setTimeout(flushDraft, 800)
+  if (props.edit || draftTimer !== undefined) return
+  draftTimer = window.setTimeout(flushDraft, RECOVERY_INTERVAL_MS)
 }
 function flushDraft() {
   if (draftTimer === undefined || !editor.value) return
