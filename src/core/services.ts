@@ -21,6 +21,7 @@ async function request(
   init: RequestInit,
   timeoutMs = TIMEOUT_MS[kind],
   cancel?: AbortSignal,
+  responseType: 'json' | 'stream' | 'discard' = 'json',
 ) {
   const name = SERVICE_LABELS[kind]
   const insecure = checkBaseUrl(url)
@@ -32,8 +33,8 @@ async function request(
   let stop: (e: AppError) => void = () => {}
   const stopped = new Promise<never>((_, reject) => {
     stop = (e) => {
-      ctrl.abort()
       reject(e)
+      ctrl.abort()
     }
   })
   stopped.catch(() => {}) // 没取消、没超时时这个 Promise 一直挂着，不算未处理的错误
@@ -50,14 +51,27 @@ async function request(
   )
   const onCancel = () => stop(new AppError('cancelled', '已取消'))
   cancel?.addEventListener('abort', onCancel)
-  let res: Response
   try {
     // 保留外部信号的连接，收到响应头后取消也能停止下载响应体。
     const signal = cancel ? AbortSignal.any([ctrl.signal, cancel]) : ctrl.signal
-    res = await Promise.race([fetch(url, { ...init, signal }), stopped])
+    const res = await Promise.race([fetch(url, { ...init, signal }), stopped])
+    if (!res.ok) {
+      const body = await Promise.race([res.text(), stopped])
+      throw responseError(name, res.status, body)
+    }
+    // 流式输出接管计时，普通响应和错误正文共用从发送开始的期限。
+    if (responseType === 'stream' && res.body && /event-stream/i.test(res.headers.get('Content-Type') ?? ''))
+      return { stream: res.body }
+    if (responseType === 'discard') {
+      await Promise.race([res.text(), stopped])
+      return { data: null }
+    }
+    const data = await Promise.race([res.json(), stopped])
+    return { data }
   } catch (e) {
     if (e instanceof AppError) throw e // 上面的取消、超时
     if (cancel?.aborted) throw new AppError('cancelled', '已取消')
+    if (e instanceof SyntaxError) throw new AppError('bad_response', '服务返回内容异常，请重试。', String(e))
     const timedOut = ctrl.signal.aborted
     throw timedOut
       ? new AppError('timeout', '服务响应超时，请稍后重试。', String(e))
@@ -66,16 +80,17 @@ async function request(
     clearTimeout(timer)
     cancel?.removeEventListener('abort', onCancel)
   }
-  if (res.ok) return res
-  const body = await res.text().catch(() => '')
-  const detail = `HTTP ${res.status} ${body.slice(0, 500)}`
-  if (res.status === 401 || res.status === 403) throw new AppError('auth', `${name}密钥无效，请到设置中检查。`, detail)
-  if (res.status === 402 || /balance|余额|insufficient|quota/i.test(body))
-    throw new AppError('balance', `${name}余额不足，请充值后重试。`, detail)
-  if (res.status === 404 || (res.status === 400 && /model/i.test(body)))
-    throw new AppError('not_found', `${name}接口或模型不存在，请检查地址和模型名。`, detail)
-  if (res.status === 429) throw new AppError('rate_limit', '请求太频繁，请稍后重试。', detail)
-  throw new AppError('unavailable', `${name}暂不可用，请稍后重试。`, detail)
+}
+
+function responseError(name: string, status: number, body: string) {
+  const detail = `HTTP ${status} ${body.slice(0, 500)}`
+  if (status === 401 || status === 403) return new AppError('auth', `${name}密钥无效，请到设置中检查。`, detail)
+  if (status === 402 || /balance|余额|insufficient|quota/i.test(body))
+    return new AppError('balance', `${name}余额不足，请充值后重试。`, detail)
+  if (status === 404 || (status === 400 && /model/i.test(body)))
+    return new AppError('not_found', `${name}接口或模型不存在，请检查地址和模型名。`, detail)
+  if (status === 429) return new AppError('rate_limit', '请求太频繁，请稍后重试。', detail)
+  return new AppError('unavailable', `${name}暂不可用，请稍后重试。`, detail)
 }
 
 /** 1×1 白色 PNG，用来测试看图接口 */
@@ -101,6 +116,7 @@ export async function testService(
       { method: 'POST', headers: auth, body: form },
       TEST_TIMEOUT_MS,
       cancel,
+      'discard',
     )
     return
   }
@@ -111,7 +127,7 @@ export async function testService(
           { type: 'image_url', image_url: { url: TINY_PNG } },
         ]
       : '回复 OK'
-  const res = await request(
+  const { data } = await request(
     kind,
     fetch,
     join(s.baseUrl, '/chat/completions'),
@@ -123,7 +139,6 @@ export async function testService(
     TEST_TIMEOUT_MS,
     cancel,
   )
-  const data = await res.json().catch(() => null)
   if (!data?.choices)
     throw new AppError('bad_response', '服务返回内容异常，请检查接口地址和模型名。', JSON.stringify(data).slice(0, 500))
 }
@@ -133,7 +148,7 @@ export async function transcribe(s: ServiceConfig, wav: Blob, fetch: Fetch, canc
   const form = new FormData()
   form.append('model', s.model.trim())
   form.append('file', wav, 'audio.wav')
-  const res = await request(
+  const { data } = await request(
     'asr',
     fetch,
     join(s.baseUrl, '/audio/transcriptions'),
@@ -145,7 +160,6 @@ export async function transcribe(s: ServiceConfig, wav: Blob, fetch: Fetch, canc
     undefined,
     cancel,
   )
-  const data = await res.json().catch(() => null)
   if (typeof data?.text !== 'string')
     throw new AppError('bad_response', '语音转写结果异常，请重试。', JSON.stringify(data).slice(0, 500))
   return data.text
@@ -186,22 +200,26 @@ export async function chatJson(
     },
     undefined,
     cancel,
+    onText ? 'stream' : 'json',
   )
   let content: unknown
   let finish: unknown
-  if (onText && res.body && /event-stream/i.test(res.headers.get('Content-Type') ?? '')) {
-    ;({ content, finish } = await readStream(res.body, onText, cancel, onUsage))
+  let complete = true
+  if (onText && res.stream) {
+    ;({ content, finish, complete } = await readStream(res.stream, onText, cancel, onUsage))
   } else {
-    const data = await res.json().catch(() => null)
+    const data = res.data
     if (cancel?.aborted) throw new AppError('cancelled', '已取消')
     content = data?.choices?.[0]?.message?.content
     finish = data?.choices?.[0]?.finish_reason
     if (data?.usage) onUsage?.(data.usage)
   }
   if (finish === 'length') throw new AppError('truncated', '整理结果被截断，请减少内容后重试。', 'finish_reason=length')
+  if (typeof content !== 'string' || !content.trim()) throw new AppError('bad_response', '服务返回内容异常，请重试。')
   try {
-    return JSON.parse(String(content))
+    return JSON.parse(content)
   } catch {
+    if (!complete) throw new AppError('network', '连接已中断，请检查网络后重试。')
     throw new AppError('format', '整理结果格式异常，请重试。', String(content).slice(0, 500))
   }
 }
@@ -212,13 +230,14 @@ async function readStream(
   onText: (soFar: string) => void,
   cancel?: AbortSignal,
   onUsage?: (usage: Usage) => void,
-): Promise<{ content: string; finish: unknown }> {
+): Promise<{ content: string; finish: unknown; complete: boolean }> {
   const reader = body.getReader()
   const decoder = new TextDecoder()
   let buf = ''
   let content = ''
   let finish: unknown
   let usage: Usage | undefined
+  let ended = false
   let timedOut = false
   let timer: ReturnType<typeof setTimeout> | undefined
   const stop = () => void reader.cancel().catch(() => {})
@@ -233,7 +252,11 @@ async function readStream(
     const before = content.length
     for (const line of lines) {
       const m = /^data:\s*(.*)$/.exec(line.trim())
-      if (!m || m[1] === '[DONE]') continue
+      if (!m) continue
+      if (m[1] === '[DONE]') {
+        ended = true
+        break
+      }
       const chunk = JSON.parse(m[1])
       if (chunk?.usage) usage = chunk.usage
       const choice = chunk?.choices?.[0]
@@ -258,6 +281,7 @@ async function readStream(
       const lines = buf.split('\n')
       buf = lines.pop() ?? ''
       consume(lines)
+      if (ended) break
     }
     if (cancel?.aborted) throw new AppError('cancelled', '已取消')
     if (timedOut) throw new AppError('timeout', '连续 60 秒未收到整理结果，请稍后重试。')
@@ -272,5 +296,5 @@ async function readStream(
     stop()
     if (usage) onUsage?.(usage)
   }
-  return { content, finish }
+  return { content, finish, complete: ended || finish != null }
 }

@@ -481,3 +481,16 @@ describe('视频视觉收藏', () => {
 })
 
 const chatStatusFetch: Fetch = async () => chatStatus(503)()
+
+it('流式回复中途断开，不把半截 JSON 当作模型格式问题重新发送', async () => {
+  const fetch = vi.fn(
+    async () =>
+      new Response('data: ' + JSON.stringify({ choices: [{ delta: { content: '{"title":' } }] }) + '\n', {
+        headers: { 'Content-Type': 'text/event-stream' },
+      }),
+  )
+  await expect(runJob(newTextJob('材料.txt', '测试材料', '要点提炼'), ctx(fetch))).rejects.toMatchObject({
+    code: 'network',
+  })
+  expect(fetch).toHaveBeenCalledOnce()
+})

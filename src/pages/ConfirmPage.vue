@@ -2311,9 +2311,9 @@ onBeforeUnmount(() => {
 
             <p v-if="needsDomain" class="field-error">保存位置已变更，请重新选择领域。</p>
             <NoteProps
-              :domain-id="needsDomain ? -2 : form.domainId"
               v-model:tags="form.tags"
               v-model:keywords="form.keywords"
+              :domain-id="needsDomain ? -2 : form.domainId"
               :domains="availableDomains"
               :existing-tags="existingTags"
               :domain-fallback="job.domainFallback"

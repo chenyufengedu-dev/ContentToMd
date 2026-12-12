@@ -716,3 +716,23 @@ it('删除导入字体可撤销', async () => {
     }),
   )
 })
+
+it('修改接口时立即取消旧连接测试，迟到的成功不影响新设置', async () => {
+  const { root } = await mount(undefined, (c) => {
+    c.services.text.apiKey = 'isolated-key'
+  })
+  let finish!: () => void
+  vi.mocked(testService).mockReturnValueOnce(new Promise<void>((resolve) => (finish = resolve)))
+  const button = [...root.querySelectorAll('button')].find((b) => b.textContent?.trim() === '测试连接')
+  if (!button) throw new Error('未找到连接测试')
+  button.click()
+  const signal = vi.mocked(testService).mock.calls.at(-1)?.[3]
+  const input = root.querySelector<HTMLInputElement>('input[placeholder="https://api.example.com/v1"]')!
+  input.value = 'https://example.com/v2'
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  finish()
+  await nextTick()
+  await nextTick()
+  expect(signal?.aborted).toBe(true)
+  expect(root.textContent).not.toContain('连接成功')
+})

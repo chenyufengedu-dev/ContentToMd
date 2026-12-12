@@ -1,7 +1,7 @@
 // 外壳接口：配置读写、选文件夹、网络请求。界面和核心只通过这里接触 Tauri
 
 import { getVersion } from '@tauri-apps/api/app'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import type { HistoryAction } from '../editor/menuHistory'
 import { getCurrentWindow } from '@tauri-apps/api/window'
@@ -172,18 +172,8 @@ export async function pickFolder(defaultPath?: string): Promise<string | null> {
   return typeof r === 'string' ? r : null
 }
 
-/**
- * 先用 WebView 自己的 fetch（快，音频不用经过进程间通信）；
- * 服务商不允许跨域时浏览器会抛 TypeError，这时改由 Tauri 发请求，绕开跨域限制（方案第 12.1 节）
- */
-export const httpFetch: Fetch = async (url, init) => {
-  try {
-    return await window.fetch(url, init)
-  } catch (e) {
-    if (init?.signal?.aborted || !(e instanceof TypeError)) throw e
-    return tauriFetch(url, init)
-  }
-}
+// POST 失败时无法判断服务是否已受理。桌面端直接走支持跨域的原生通道，浏览器预览用 WebView，均只发一次。
+export const httpFetch: Fetch = (url, init) => (isTauri() ? tauriFetch(url, init) : window.fetch(url, init))
 
 export { check as checkAppUpdate, type DownloadEvent } from '@tauri-apps/plugin-updater'
 

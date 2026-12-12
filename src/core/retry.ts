@@ -5,7 +5,18 @@ import { AppError, isAppError } from './errors'
 /** 两次重试前各等几秒 */
 export const RATE_LIMIT_WAITS = [5, 15]
 
-const realSleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+function realSleep(ms: number, signal?: AbortSignal) {
+  return new Promise<void>((resolve) => {
+    if (signal?.aborted) return resolve()
+    function finish() {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', finish)
+      resolve()
+    }
+    const timer = setTimeout(finish, ms)
+    signal?.addEventListener('abort', finish)
+  })
+}
 
 export async function retryOnRateLimit<T>(
   fn: () => Promise<T>,
@@ -13,14 +24,14 @@ export async function retryOnRateLimit<T>(
 ): Promise<T> {
   const sleep = opts.sleep ?? realSleep
   for (let attempt = 0; ; attempt++) {
+    if (opts.cancel?.aborted) throw new AppError('cancelled', '已取消')
     try {
       return await fn()
     } catch (e) {
       if (!isAppError(e, 'rate_limit') || attempt >= RATE_LIMIT_WAITS.length) throw e
       const seconds = RATE_LIMIT_WAITS[attempt]
       opts.onWait?.(seconds)
-      await sleep(seconds * 1000)
-      if (opts.cancel?.aborted) throw new AppError('cancelled', '已取消')
+      await sleep(seconds * 1000, opts.cancel)
     }
   }
 }

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { AppError } from './errors'
 import { RATE_LIMIT_WAITS, retryOnRateLimit } from './retry'
 
@@ -60,4 +60,21 @@ describe('retryOnRateLimit（方案第 8 节：429 自动重试最多 2 次，�
     await expect(p).rejects.toMatchObject({ code: 'cancelled' })
     expect(n).toBe(1)
   })
+})
+
+it('限流倒计时可立即取消，清理定时器且不重发', async () => {
+  vi.useFakeTimers()
+  try {
+    const cancel = new AbortController()
+    const send = vi.fn().mockRejectedValue(limited())
+    const result = retryOnRateLimit(send, { cancel: cancel.signal }).catch((e) => e.code)
+    await vi.advanceTimersByTimeAsync(1)
+    cancel.abort()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(await Promise.race([result, Promise.resolve('仍在等待')])).toBe('cancelled')
+    expect(send).toHaveBeenCalledOnce()
+    expect(vi.getTimerCount()).toBe(0)
+  } finally {
+    vi.useRealTimers()
+  }
 })

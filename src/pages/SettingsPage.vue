@@ -779,7 +779,13 @@ function applyKey(k: ServiceKind) {
   }
 }
 
+const connectionTests: Partial<Record<ServiceKind, AbortController>> = {}
+function cancelTest(k: ServiceKind) {
+  connectionTests[k]?.abort()
+  delete connectionTests[k]
+}
 async function runTest(k: ServiceKind) {
+  if (connectionTests[k]) return
   applyKey(k)
   const s = { ...draft.services[k] }
   if (!isServiceConfigured(s)) {
@@ -787,18 +793,24 @@ async function runTest(k: ServiceKind) {
     return
   }
   test[k] = { status: 'testing' }
-  const request = test[k]
+  const controller = new AbortController()
+  connectionTests[k] = controller
   try {
-    await testService(k, s, httpFetch)
-    if (test[k] === request) test[k] = { status: 'ok', message: '连接成功' }
+    await testService(k, s, httpFetch, controller.signal)
+    if (!controller.signal.aborted) test[k] = { status: 'ok', message: '连接成功' }
   } catch (e) {
-    if (test[k] === request) test[k] = { status: 'fail', ...describeError(e) }
+    if (!controller.signal.aborted) test[k] = { status: 'fail', ...describeError(e) }
+  } finally {
+    if (connectionTests[k] === controller) delete connectionTests[k]
   }
 }
 for (const k of KINDS) {
   watch(
     () => [draft.services[k].baseUrl, draft.services[k].model, draft.services[k].apiKey, newKey[k]],
-    () => (test[k] = { status: 'idle' }),
+    () => {
+      cancelTest(k)
+      test[k] = { status: 'idle' }
+    },
     { flush: 'sync' },
   )
 }
@@ -1144,6 +1156,7 @@ async function saveAndClose() {
 let unguard: (() => void) | undefined
 let disposed = false
 onBeforeUnmount(() => {
+  KINDS.forEach(cancelTest)
   invalidatePromptUndo()
   if (domainUndoToast !== undefined) dismiss(domainUndoToast)
   disposed = true

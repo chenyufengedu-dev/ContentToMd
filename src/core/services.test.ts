@@ -338,3 +338,25 @@ it('流式收到新数据后重新计时，连续空闲 60 秒退出', async () 
     vi.useRealTimers()
   }
 })
+
+it.each([200, 503])('连接测试收到 HTTP %i 后正文卡住，仍按原定时间退出', async (status) => {
+  vi.useFakeTimers()
+  try {
+    const pending = codeOf(testService('text', text, async () => new Response(new ReadableStream(), { status })))
+    await vi.advanceTimersByTimeAsync(20000)
+    expect(await Promise.race([pending, Promise.resolve('仍在等待')])).toBe('timeout')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('非流式正文传输中断时报告网络错误，避免作为格式错误重发', async () => {
+  const response = new Response(
+    new ReadableStream({
+      start(c) {
+        c.error(new TypeError('interrupted'))
+      },
+    }),
+  )
+  expect(await codeOf(chatJson('text', text, 's', 'u', async () => response))).toBe('network')
+})

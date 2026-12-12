@@ -70,3 +70,22 @@ describe('noteDestination', () => {
     await expect(noteDestination('/库', '做饭')).resolves.toBe('做饭')
   })
 })
+
+it('桌面端请求结果未知时不改用另一通道重发', async () => {
+  vi.resetModules()
+  const native = vi.fn().mockRejectedValue(new TypeError('connection lost'))
+  const web = vi.fn().mockRejectedValue(new TypeError('connection lost'))
+  vi.doMock('@tauri-apps/api/core', () => ({ isTauri: () => true, invoke: vi.fn() }))
+  vi.doMock('@tauri-apps/plugin-http', () => ({ fetch: native }))
+  vi.stubGlobal('window', { fetch: web })
+  try {
+    const { httpFetch } = await import('./tauri')
+    await expect(httpFetch('https://example.com', { method: 'POST' })).rejects.toThrow('connection lost')
+    expect(native.mock.calls.length + web.mock.calls.length).toBe(1)
+  } finally {
+    vi.unstubAllGlobals()
+    vi.doUnmock('@tauri-apps/api/core')
+    vi.doUnmock('@tauri-apps/plugin-http')
+    vi.resetModules()
+  }
+})
