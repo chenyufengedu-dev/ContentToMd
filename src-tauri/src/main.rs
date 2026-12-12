@@ -301,7 +301,10 @@ fn is_legacy_default_prompt(name: &str, current: &str) -> bool {
                 current == *previous || current == previous.replace("{{领域建议}}", domain.trim())
             })
         }
-        "要点提炼" => current == include_str!("legacy-要点提炼.md").replace("\r\n", "\n"),
+        "要点提炼" => {
+            hash == "3884cd8193714d21df9fa1014a6e8fe28397636670288bbb87a87f1417730467"
+                || current == include_str!("legacy-要点提炼.md").replace("\r\n", "\n")
+        }
         _ => false,
     }
 }
