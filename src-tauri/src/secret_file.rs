@@ -24,8 +24,9 @@ fn cipher(machine: &str, salt: &[u8]) -> Aes256Gcm {
 pub enum Stored {
     /// 还没有这个文件
     Missing,
-    /// 文件在，但没有密钥；换了电脑解不开时也算没有，重新填写即可
+    /// 文件合法且用户清空了密钥
     Empty,
+    Unreadable,
     Value(String),
 }
 
@@ -35,7 +36,7 @@ pub fn read(path: &Path, machine: &str) -> Result<Stored, String> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Stored::Missing),
         Err(e) => return Err(format!("无法读取密钥文件：{e}")),
     };
-    let plain = bytes
+    let Some(plain) = bytes
         .strip_prefix(MAGIC)
         .filter(|rest| rest.len() > SALT_LEN + NONCE_LEN)
         .and_then(|rest| {
@@ -46,7 +47,9 @@ pub fn read(path: &Path, machine: &str) -> Result<Stored, String> {
                 .ok()
         })
         .and_then(|plain| String::from_utf8(plain).ok())
-        .unwrap_or_default();
+    else {
+        return Ok(Stored::Unreadable);
+    };
     Ok(if plain.is_empty() {
         Stored::Empty
     } else {
@@ -59,6 +62,24 @@ pub fn write(path: &Path, machine: &str, value: &str) -> Result<(), String> {
     let failed = || "无法保存密钥文件，请检查磁盘空间或权限。".to_string();
     let dir = path.parent().ok_or_else(failed)?;
     fs::create_dir_all(dir).map_err(|_| failed())?;
+    // 换电脑或文件损坏时，普通设置保存不能把原文件覆盖成空密钥。
+    if read(path, machine)? == Stored::Unreadable {
+        if value.is_empty() {
+            return Ok(());
+        }
+        let mut backup = tempfile::Builder::new()
+            .prefix("secrets-recovery-")
+            .suffix(".bin")
+            .tempfile_in(dir)
+            .map_err(|_| failed())?;
+        std::io::copy(
+            &mut fs::File::open(path).map_err(|_| failed())?,
+            &mut backup,
+        )
+        .map_err(|_| failed())?;
+        backup.as_file().sync_all().map_err(|_| failed())?;
+        backup.keep().map_err(|_| failed())?;
+    }
     let salt = Aes256Gcm::generate_key(OsRng);
     let salt = &salt[..SALT_LEN];
     let nonce = Aes256Gcm::generate_nonce(&mut OsRng);
@@ -90,13 +111,20 @@ mod tests {
             read(&path, "甲").unwrap(),
             Stored::Value("sk-test-secret".into())
         );
-        assert_eq!(read(&path, "乙").unwrap(), Stored::Empty);
+        assert_eq!(read(&path, "乙").unwrap(), Stored::Unreadable);
+        write(&path, "乙", "").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), first);
         write(&path, "甲", "sk-test-secret").unwrap();
         assert_ne!(fs::read(&path).unwrap(), first);
         write(&path, "甲", "").unwrap();
         assert_eq!(read(&path, "甲").unwrap(), Stored::Empty);
         fs::write(&path, "坏文件").unwrap();
-        assert_eq!(read(&path, "甲").unwrap(), Stored::Empty);
+        assert_eq!(read(&path, "甲").unwrap(), Stored::Unreadable);
+        write(&path, "甲", "新内容").unwrap();
+        assert!(fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .any(|f| fs::read(f.path()).unwrap() == "坏文件".as_bytes()));
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;

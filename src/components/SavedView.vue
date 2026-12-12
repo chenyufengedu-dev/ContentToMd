@@ -10,12 +10,13 @@ import { collectShortcut } from '../shell/platform'
 
 const props = defineProps<{
   note: SavedNote
+  retrying?: boolean
   /** 存放位置（storeLabel）：仓库名 / 子文件夹，或普通文件夹名 */
   location: string
   /** 这一条的估算花费（元，F14）；没填价格、算不出来时不显示 */
   cost?: number
 }>()
-const emit = defineEmits<{ open: []; next: [] }>()
+const emit = defineEmits<{ retry: []; open: []; next: [] }>()
 
 const parts = computed(() => props.note.path.split(/[\\/]/))
 const fileName = computed(() => parts.value.at(-1) ?? '')
@@ -59,13 +60,16 @@ const lines = computed(() =>
           <CircleAlert :size="14" aria-hidden="true" />笔记已保存，{{ note.failedImages.length }} 张图片保存失败。
         </p>
         <p class="img-fail-names">{{ note.failedImages.join('、') }}</p>
+        <button v-press class="link" :disabled="retrying" @click="emit('retry')">
+          {{ retrying ? '补存中…' : '补存失败的图片' }}
+        </button>
       </div>
 
       <div class="buttons">
-        <button v-press class="soft" @click="emit('open')">
+        <button v-press class="soft" :disabled="retrying" @click="emit('open')">
           <ExternalLink :size="14" aria-hidden="true" />打开笔记
         </button>
-        <button v-press="'tactile'" class="primary" @click="emit('next')">
+        <button v-press="'tactile'" class="primary" :disabled="retrying" @click="emit('next')">
           继续收藏<span class="kbd">{{ collectShortcut }}</span>
         </button>
       </div>

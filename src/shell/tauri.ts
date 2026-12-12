@@ -256,9 +256,15 @@ export async function readMacMovieAudio(file: File, signal: AbortSignal): Promis
       await invoke('stage_movie_chunk', bytes, { headers: { upload, offset: String(offset) } })
     }
     signal.throwIfAborted()
-    const audio = await invoke<ArrayBuffer>('finish_movie_audio', { upload })
-    signal.throwIfAborted()
-    return audio
+    const cancel = () => void invoke('discard_movie_audio', { upload }).catch(() => {})
+    signal.addEventListener('abort', cancel, { once: true })
+    try {
+      const audio = await invoke<ArrayBuffer>('finish_movie_audio', { upload })
+      signal.throwIfAborted()
+      return audio
+    } finally {
+      signal.removeEventListener('abort', cancel)
+    }
   } finally {
     await invoke('discard_movie_audio', { upload }).catch(() => {})
   }

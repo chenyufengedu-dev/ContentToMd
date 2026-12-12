@@ -3,7 +3,10 @@ use std::{
     fs::{self, File},
     io::Write,
     process::{Command, Stdio},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
 };
 use tauri::{ipc, State};
 use tempfile::TempDir;
@@ -12,7 +15,10 @@ const MAX_VIDEO_BYTES: u64 = 500 * 1024 * 1024;
 const MAX_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Default)]
-pub struct MediaImports(Mutex<HashMap<String, Import>>);
+pub struct MediaImports {
+    uploads: Mutex<HashMap<String, Import>>,
+    conversions: Mutex<HashMap<String, Arc<AtomicBool>>>,
+}
 
 struct Import {
     directory: TempDir,
@@ -40,7 +46,10 @@ pub fn stage_movie_chunk(
     let ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err("无法读取视频数据。".into());
     };
-    let mut imports = state.0.lock().map_err(|_| "视频导入暂时不可用，请重试。")?;
+    let mut imports = state
+        .uploads
+        .lock()
+        .map_err(|_| "视频导入暂时不可用，请重试。")?;
     if offset == 0 && !imports.contains_key(id) {
         let directory = tempfile::tempdir().map_err(|_| "无法创建视频临时文件。")?;
         let file = File::create(directory.path().join("source.mov"))
@@ -78,23 +87,40 @@ impl Import {
         Ok(())
     }
 
-    fn extract(self) -> Result<ipc::Response, String> {
+    fn extract(self, cancel: &AtomicBool) -> Result<ipc::Response, String> {
         let Self {
             directory, file, ..
         } = self;
         drop(file);
         let output = directory.path().join("audio.wav");
         // 只运行系统自带的转换器，输入、输出均是本次导入的临时文件。
-        let status = Command::new("/usr/bin/afconvert")
+        let mut child = Command::new("/usr/bin/afconvert")
             .args(["-f", "WAVE", "-d", "LEI16@16000", "-c", "1"])
             .arg(directory.path().join("source.mov"))
             .arg(&output)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status()
+            .spawn()
             .map_err(|_| "无法读取 MOV 视频的声音。")?;
-        if !status.success() {
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err("已取消".into());
+            }
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => break,
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
+                Ok(Some(_)) => return Err("无法读取 MOV 视频的声音。".into()),
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("无法读取 MOV 视频的声音。".into());
+                }
+            }
+        }
+        if cancel.load(Ordering::Relaxed) {
             return Err("无法读取 MOV 视频的声音。".into());
         }
         fs::read(output)
@@ -108,21 +134,36 @@ pub async fn finish_movie_audio(
     state: State<'_, MediaImports>,
     upload: String,
 ) -> Result<ipc::Response, String> {
-    let item = state
-        .0
-        .lock()
-        .map_err(|_| "视频导入暂时不可用，请重试。")?
-        .remove(&upload)
-        .ok_or("找不到这次导入的视频。")?;
-    tauri::async_runtime::spawn_blocking(move || item.extract())
-        .await
-        .map_err(|_| "无法读取 MOV 视频的声音。")?
+    let cancel = Arc::new(AtomicBool::new(false));
+    let item = {
+        let mut imports = state
+            .uploads
+            .lock()
+            .map_err(|_| "视频导入暂时不可用，请重试。")?;
+        let item = imports.remove(&upload).ok_or("找不到这次导入的视频。")?;
+        state
+            .conversions
+            .lock()
+            .map_err(|_| "视频导入暂时不可用，请重试。")?
+            .insert(upload.clone(), cancel.clone());
+        item
+    };
+    let result = tauri::async_runtime::spawn_blocking(move || item.extract(&cancel)).await;
+    if let Ok(mut active) = state.conversions.lock() {
+        active.remove(&upload);
+    }
+    result.map_err(|_| "无法读取 MOV 视频的声音。")?
 }
 
 #[tauri::command]
 pub fn discard_movie_audio(state: State<'_, MediaImports>, upload: String) {
-    if let Ok(mut imports) = state.0.lock() {
+    if let Ok(mut imports) = state.uploads.lock() {
         imports.remove(&upload);
+    }
+    if let Ok(active) = state.conversions.lock() {
+        if let Some(cancel) = active.get(&upload) {
+            cancel.store(true, Ordering::Relaxed);
+        }
     }
 }
 

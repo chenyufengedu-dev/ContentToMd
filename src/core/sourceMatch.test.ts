@@ -72,3 +72,9 @@ describe('matchToSource：原文里没被用到的句子', () => {
     for (let i = matched.from; i <= matched.to; i++) expect(r.unused[i]).toBe(false)
   })
 })
+
+it('相邻句重复的字对只算一次，同分时仍选最早的窗口', () => {
+  const r = matchToSource(['甲乙丙丁戊己庚辛'], '甲乙丙丁。丙丁戊己庚辛。甲乙丙丁。丙丁戊己庚辛。')
+  expect(r.matches).toEqual([{ from: 0, to: 1, score: 1 }])
+  expect(r.unused[3]).toBe(true)
+})

@@ -56,20 +56,41 @@ export function matchToSource(
   transcript: string,
 ): { sentences: Sentence[]; matches: (Match | null)[]; unused: boolean[] } {
   const sentences = splitSentences(transcript)
-  const sentenceGrams = sentences.map((s) => bigrams(normalize(s.text)))
+  const normalized = sentences.map((s) => normalize(s.text))
+  // 每个字对只记录出现过的句子编号，不为每段正文反复构造窗口集合。
+  const positions = new Map<string, number[]>()
+  if (blocks.length)
+    normalized.forEach((sentence, i) => {
+      for (const gram of bigrams(sentence)) {
+        const list = positions.get(gram)
+        if (list) list.push(i)
+        else positions.set(gram, [i])
+      }
+    })
+  const hits = new Uint32Array(sentences.length * MAX_WINDOW)
   const used = new Array<boolean>(sentences.length).fill(false)
 
   const matches = blocks.map((block): Match | null => {
     const norm = normalize(block)
     if (norm.length < MIN_BLOCK_CHARS) return null
     const target = bigrams(norm)
+    hits.fill(0)
+    for (const gram of target) {
+      const indices = positions.get(gram)
+      if (!indices) continue
+      // 每个起点只记该字对第一次命中的距离，重复出现不累计。
+      let previous = -1
+      for (const end of indices) {
+        const first = Math.max(previous + 1, end - MAX_WINDOW + 1)
+        for (let from = first; from <= end; from++) hits[from * MAX_WINDOW + end - from]++
+        previous = end
+      }
+    }
     let best: (Match & { rank: number }) | null = null
     for (let from = 0; from < sentences.length; from++) {
-      const window = new Set<string>()
+      let hit = 0
       for (let len = 1; len <= MAX_WINDOW && from + len <= sentences.length; len++) {
-        for (const g of sentenceGrams[from + len - 1]) window.add(g)
-        let hit = 0
-        for (const g of target) if (window.has(g)) hit++
+        hit += hits[from * MAX_WINDOW + len - 1]
         const score = hit / target.size
         const rank = score - WINDOW_PENALTY * (len - 1)
         if (!best || rank > best.rank) best = { from, to: from + len - 1, score, rank }
@@ -80,6 +101,6 @@ export function matchToSource(
     return { from: best.from, to: best.to, score: best.score }
   })
 
-  const unused = sentences.map((s, i) => !used[i] && normalize(s.text).length >= MIN_UNUSED_CHARS)
+  const unused = normalized.map((s, i) => !used[i] && s.length >= MIN_UNUSED_CHARS)
   return { sentences, matches, unused }
 }

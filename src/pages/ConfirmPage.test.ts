@@ -1800,3 +1800,34 @@ it('换库后相同编号不能代替原领域，重新选择后保留编辑并�
     expect(writeNote).toHaveBeenCalledWith('/乙库', '工作共享', '保留标题', expect.stringContaining('保留正文')),
   )
 })
+
+it('第二张图失败，恢复草稿后只补第二张，并核对原笔记版本', async () => {
+  const { retryImages } = await import('../shell/noteImages')
+  const files = ['甲', '乙'].map((name) => ({ file: new File([name], name + '.png', { type: 'image/png' }) }))
+  const view = await mount('保留正文', false, { files, saved: [] }, undefined, undefined, '', '视觉收藏', '图片')
+  vi.mocked(writeAttachment).mockResolvedValueOnce('附件/a.png').mockRejectedValueOnce(new Error('空间不足'))
+  vi.mocked(writeNote).mockResolvedValueOnce('为人处世/旧标题.md')
+  view.save.click()
+  await view.flush()
+  const partial = view.saved.mock.calls[0][0].partial
+  expect(partial).toBeDefined()
+  const { data, files: blobs } = toDraft({ ...view.job, partial })
+  const restored = fromDraft(
+    JSON.parse(JSON.stringify(data)),
+    Object.fromEntries(blobs.map((f) => [f.name, f.blob])),
+  ).job
+  vi.mocked(writeAttachment).mockResolvedValueOnce('附件/冲突.png')
+  vi.mocked(saveNote).mockRejectedValueOnce(new Error('已被其他程序修改'))
+  await expect(retryImages(restored.partial!, restored.images!)).rejects.toThrow('已被其他程序修改')
+  expect(removeAttachment).toHaveBeenCalledExactlyOnceWith('', '附件/冲突.png')
+  vi.mocked(writeAttachment).mockClear().mockResolvedValueOnce('附件/b.png')
+  vi.mocked(saveNote).mockClear()
+  vi.mocked(saveNote).mockResolvedValueOnce('为人处世/旧标题.md')
+  await retryImages(restored.partial!, restored.images!)
+  expect(writeAttachment).toHaveBeenCalledOnce()
+  expect(writeNote).toHaveBeenCalledOnce()
+  const [, path, , , content, expected] = vi.mocked(saveNote).mock.calls[0]
+  expect(path).toBe('为人处世/旧标题.md')
+  expect(expected).toBe(vi.mocked(writeNote).mock.calls[0][3])
+  expect(content).toMatch(/a\.png[\s\S]*b\.png[\s\S]*保留正文/)
+})

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // 投放页：放入内容 → 处理中 / 失败 → 确认页 → 保存成功（方案第 6、11 节）。
 // 一次只放一种内容：一个音视频文件、一个 MD / TXT 文件，或者 1～9 张图片（设计稿 设计稿/投放页/*.webp）
+import { retryImages } from '../shell/noteImages'
 import { vPageFade } from '../components/pageFade'
 import { vImportSize } from '../components/importSize'
 import { vPress } from '../components/pressFeedback'
@@ -26,6 +27,7 @@ import {
 import { resolvePrompts } from '../core/defaultPrompts'
 import { type Job, newImageJob, newJob, newTextJob, runJob } from '../core/pipeline'
 import { parseShareText, type ShareInfo } from '../core/shareText'
+import { readAudioInput } from '../core/audio'
 import { decodeText } from '../core/textFile'
 import FileTypeIcon from '../components/FileTypeIcon.vue'
 import { kindOfName, type FileKind } from '../components/fileKind'
@@ -489,12 +491,12 @@ async function finishClose() {
   if (closing.value) return
   closing.value = true
   try {
-    if (confirmPage.value?.saving) {
+    if (confirmPage.value?.saving || retrying.value) {
       toast('笔记正在保存，请稍后再关闭。')
       cancelClose()
       return
     }
-    if (job.value && phase.value !== 'saved') {
+    if (job.value && (phase.value !== 'saved' || job.value.partial)) {
       if (phase.value === 'processing') keepDraft()
       confirmPage.value?.flushDraft()
       if (!(await lastWrite)) {
@@ -737,7 +739,7 @@ async function run(useDefault = false) {
       prompts,
       existingTags: existingTags.value,
       fetch: httpFetch,
-      readFile: () => f!.arrayBuffer(),
+      readFile: () => readAudioInput(f!, cancel),
       readFallbackAudio:
         isMac && job.value.type === '视频' && f?.name.toLowerCase().endsWith('.mov')
           ? () => readMacMovieAudio(f, cancel)
@@ -796,6 +798,7 @@ const confirmingDrop = ref(false)
 const draftLabel = computed(() => {
   if (!pendingDraft.value) return ''
   const r = fromDraft(pendingDraft.value.data, pendingDraft.value.files)
+  if (r.job.partial) return `${r.job.partial.draft.title}（笔记已保存，图片待补存）`
   const state = r.atConfirm ? '整理完成，尚未保存' : r.needsFile ? '需要重新导入原文件' : '处理尚未完成'
   return `${r.job.fileName}（${state}）`
 })
@@ -806,6 +809,26 @@ async function resumeDraft(media?: File) {
   if (!d) return
   const { job: j, needsFile, atConfirm } = fromDraft(d.data, d.files)
   confirmingDrop.value = false
+  if (j.partial) {
+    if (j.partial.root !== notesRoot(props.config)) {
+      errors.value = ['请先在设置中切回原收藏库，再补存图片。']
+      return
+    }
+    pendingDraft.value = null
+    clearContent(true)
+    job.value = reactive(j) as Job
+    const { path, draft, slots } = j.partial
+    saved.value = {
+      path,
+      title: draft.title,
+      text: draft.body,
+      summary: draft.summary,
+      partial: j.partial,
+      failedImages: slots.flatMap((slot, i) => ('index' in slot ? [`第 ${i + 1} 张`] : [])),
+    }
+    phase.value = 'saved'
+    return
+  }
   if (needsFile && !media) {
     waitingForMedia.value = true
     errors.value = [`请重新导入「${j.fileName}」。`]
@@ -865,6 +888,7 @@ function cancelClose() {
   emit('closeCancelled')
 }
 const hasUnsaved = () =>
+  !!job.value?.partial ||
   (phase.value === 'drop' && hasContent.value) ||
   (!!job.value && ['processing', 'failed', 'confirm'].includes(phase.value))
 defineExpose({ hasUnsaved })
@@ -883,11 +907,61 @@ function onEdited(edits: NoteDraft) {
 function onSaved(note: SavedNote) {
   saved.value = note
   phase.value = 'saved'
-  dropDraft()
+  if (note.partial && job.value) {
+    job.value.partial = note.partial
+    keepDraft()
+  } else dropDraft()
+}
+const retrying = ref(false)
+async function retryMissingImages() {
+  const current = job.value
+  if (retrying.value || !current?.partial || !current.images || !saved.value) return
+  if (current.partial.root !== notesRoot(props.config)) {
+    toast('请切回原收藏库后再补存图片。', { kind: 'error' })
+    return
+  }
+  retrying.value = true
+  try {
+    await retryImages(current.partial, current.images)
+    current.partial = undefined
+    saved.value.partial = undefined
+    saved.value.failedImages = []
+    dropDraft()
+    toast('图片已补存到原笔记。')
+  } catch (e) {
+    toast(
+      String(e).includes('已被其他程序修改')
+        ? '原笔记已修改，未覆盖。待补存的图片仍在草稿中。'
+        : '补存失败，请检查原笔记、磁盘空间和写入权限。',
+      { kind: 'error' },
+    )
+  } finally {
+    retrying.value = false
+  }
 }
 /** 保存成功页的「打开文档」：进软件里的笔记页（F22），不再用 Obsidian 或别的程序 */
-const open = () => emit('openNote', saved.value!.path)
-function next() {
+function open() {
+  if (saved.value?.partial && saved.value.partial.root !== notesRoot(props.config)) {
+    toast('请先切回原收藏库。', { kind: 'error' })
+    return
+  }
+  emit('openNote', saved.value!.path)
+}
+async function next() {
+  if (retrying.value) return
+  if (job.value?.partial) {
+    const current = job.value
+    if (!(await lastWrite)) {
+      keepDraft()
+      if (!(await lastWrite)) return
+    }
+    if (job.value !== current || !current.partial || retrying.value) return
+    const { data, files } = toDraft(job.value)
+    pendingDraft.value = {
+      data: JSON.parse(JSON.stringify(data)),
+      files: Object.fromEntries(files.map((f) => [f.name, f.blob])),
+    }
+  }
   clearContent()
   phase.value = 'drop'
 }
@@ -960,7 +1034,9 @@ onBeforeUnmount(() => {
       <SavedView
         :cost="job?.costUnknown ? undefined : job?.cost"
         :note="saved"
-        :location="storeLabel(config)"
+        :retrying="retrying"
+        :location="saved.partial?.root ?? storeLabel(config)"
+        @retry="retryMissingImages"
         @open="open"
         @next="next"
       />
@@ -1219,7 +1295,8 @@ onBeforeUnmount(() => {
     @cancel="cancelClose"
     @ok="finishClose"
   >
-    <p>
+    <p v-if="job?.partial">笔记已保存。下次打开软件后，可从草稿补存图片。</p>
+    <p v-else>
       {{
         phase === 'drop' ? '内容尚未处理，关闭后需要重新放入。' : '关闭前会保存草稿，未完成转写的音视频需要重新导入。'
       }}

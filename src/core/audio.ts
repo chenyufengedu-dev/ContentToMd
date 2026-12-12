@@ -6,9 +6,34 @@ const CHUNK_SECONDS = 600
 
 import { AppError } from './errors'
 
+export function readAudioInput(file: Blob, signal: AbortSignal): Promise<ArrayBuffer> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    function cancel() {
+      reader.abort()
+      reject(new AppError('cancelled', '已取消'))
+    }
+    if (signal.aborted) return cancel()
+    signal.addEventListener('abort', cancel, { once: true })
+    reader.onloadend = () => signal.removeEventListener('abort', cancel)
+    reader.onload = () => resolve(reader.result as ArrayBuffer)
+    reader.onerror = () => reject(reader.error)
+    reader.readAsArrayBuffer(file)
+  })
+}
+
 /** 解码并重采样；解不开时抛 code 为 decode 的 AppError */
-export async function decodeTo16kMono(data: ArrayBuffer): Promise<{ samples: Float32Array; duration: number }> {
-  const ctx = new AudioContext()
+export async function decodeTo16kMono(
+  data: ArrayBuffer,
+  signal?: AbortSignal,
+): Promise<{ samples: Float32Array; duration: number }> {
+  // 优先按转写所需的采样率解码，减少长音频的中间缓冲区。
+  let ctx: AudioContext
+  try {
+    ctx = new AudioContext({ sampleRate: SAMPLE_RATE })
+  } catch {
+    ctx = new AudioContext()
+  }
   let decoded: AudioBuffer
   try {
     decoded = await ctx.decodeAudioData(data)
@@ -17,6 +42,9 @@ export async function decodeTo16kMono(data: ArrayBuffer): Promise<{ samples: Flo
   } finally {
     void ctx.close()
   }
+  if (signal?.aborted) throw new AppError('cancelled', '已取消')
+  if (decoded.sampleRate === SAMPLE_RATE && decoded.numberOfChannels === 1)
+    return { samples: decoded.getChannelData(0), duration: decoded.duration }
   const off = new OfflineAudioContext(1, Math.max(1, Math.ceil(decoded.duration * SAMPLE_RATE)), SAMPLE_RATE)
   const src = off.createBufferSource()
   src.buffer = decoded

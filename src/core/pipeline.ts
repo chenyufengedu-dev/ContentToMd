@@ -26,6 +26,8 @@ import {
   titleFromText,
   type Mode,
   type NoteDraft,
+  type NoteMeta,
+  type NoteImage,
   type NoteMode,
   type Prompts,
   type SourceType,
@@ -65,7 +67,18 @@ export interface JobImage {
   region?: Rect | null
 }
 
+/** 已写入的笔记和图片位置。失败项只记原图下标，文件沿用草稿。 */
+export interface PartialNote {
+  root: string
+  path: string
+  expected: string
+  meta: NoteMeta
+  draft: NoteDraft
+  slots: (NoteImage | { index: number; crop: Rect | null; width?: number; caption: string; retainOriginal?: boolean })[]
+}
+
 export interface Job {
+  partial?: PartialNote
   fileName: string
   collection?: ReturnType<typeof collectionSnapshot>
   mediaIdentity?: { size: number; lastModified: number }
@@ -235,20 +248,27 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState) => Prom
   async extract(job, ctx) {
     const bytes = await ctx.readFile()
     try {
-      const { samples, duration } = await decodeTo16kMono(bytes).catch(async (error: unknown) => {
+      const { samples, duration } = await decodeTo16kMono(bytes, ctx.cancel).catch(async (error: unknown) => {
+        if (ctx.cancel.aborted) throw new AppError('cancelled', '已取消')
         if (!ctx.readFallbackAudio || !isAppError(error, 'decode')) throw error
         try {
-          return await decodeTo16kMono(await ctx.readFallbackAudio())
+          return await decodeTo16kMono(await ctx.readFallbackAudio(), ctx.cancel)
         } catch {
           if (ctx.cancel.aborted) throw new AppError('cancelled', '已取消')
           throw error
         }
       })
       if (ctx.cancel.aborted) throw new AppError('cancelled', '已取消')
-      job.wavChunks =
-        isVisualVideo(job) && !samples.some((sample) => Math.abs(sample) >= 1 / 32768)
-          ? []
-          : splitChunks(samples).map(toWav)
+      const chunks: Blob[] = []
+      let audible = !isVisualVideo(job)
+      for (const part of splitChunks(samples)) {
+        if (chunks.length) await new Promise((resolve) => setTimeout(resolve, 0))
+        if (ctx.cancel.aborted) throw new AppError('cancelled', '已取消')
+        audible ||= part.some((sample) => Math.abs(sample) >= 1 / 32768)
+        // 已存入草稿的段不再生成 WAV，占位保留原始段号。
+        chunks.push(chunks.length < (job.transcribedChunks?.length ?? 0) ? new Blob() : toWav(part))
+      }
+      job.wavChunks = audible ? chunks : []
       job.duration = duration
     } catch (error) {
       if (!isVisualVideo(job) || !isAppError(error, 'decode') || !(await ctx.videoHasPicture)) throw error
@@ -269,7 +289,9 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState) => Prom
       }
       const raw = await call(() => transcribe(ctx.config.services.asr, chunks[i], ctx.fetch, ctx.cancel), ctx, step)
       texts.push(cleanTranscript(raw))
-      await recordUsage(job, ctx, 'asr', undefined, wavSeconds(chunks[i]))
+      const seconds = wavSeconds(chunks[i])
+      chunks[i] = new Blob()
+      await recordUsage(job, ctx, 'asr', undefined, seconds)
     }
     const text = texts.join('\n')
     if (!isVisualVideo(job) && effectiveLength(text) < 20)

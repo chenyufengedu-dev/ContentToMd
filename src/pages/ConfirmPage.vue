@@ -31,7 +31,8 @@ import {
   notesRoot,
   storeLabel,
 } from '../core/config'
-import type { Job } from '../core/pipeline'
+import { writeImage as storeImage, writeImages } from '../shell/noteImages'
+import type { Job, PartialNote } from '../core/pipeline'
 import { resolveAttachment } from '../core/library'
 import { isLocalPath } from '../core/importNote'
 import {
@@ -127,6 +128,7 @@ const props = withDefaults(
 export interface SavedNote {
   path: string
   failedImages: string[]
+  partial?: PartialNote
   title: string
   summary: string
   text: string
@@ -1161,7 +1163,10 @@ function bodyBlocks(): HTMLElement[] {
 }
 
 const coverage = ref(matchToSource([], transcript))
+let matchedTick = -1
 function refreshCoverage() {
+  if (matchedTick === bodyTick.value) return
+  matchedTick = bodyTick.value
   coverage.value = matchToSource(
     bodyBlocks().map((el) => el.textContent ?? ''),
     transcript,
@@ -1347,58 +1352,8 @@ function chooseDomain(id: number, config = props.config) {
 }
 const domainName = computed(() => (needsDomain.value ? '请重新选择领域' : (selectedDomain.value?.name ?? '其他')))
 
-const EXT: Record<string, string> = {
-  'image/png': 'png',
-  'image/jpeg': 'jpg',
-  'image/webp': 'webp',
-  'image/gif': 'gif',
-}
-
-async function writeImage(title: string, root: string, picture: { file: File; crop: Rect | null }, index: number) {
-  const blob = await cropForSave(picture.file, picture.crop)
-  const ext = EXT[blob.type] ?? picture.file.name.split('.').pop() ?? 'png'
-  const name = `${created}-${cutText(safeFileTitle(title), 20)}-${index + 1}.${ext}`
-  return writeAttachment(root, created.slice(0, 7), name, blob)
-}
-
-/** 图片按裁剪框写进 附件/年-月/（方案第 10.4 节）。写不进去的跳过并记下，笔记照样保存 */
-async function writeImages(
-  title: string,
-  root: string,
-  pictures: {
-    file: File
-    crop: Rect | null
-    width?: number
-    caption: string
-    retainOriginal?: boolean
-  }[],
-): Promise<{ images: NoteImage[]; written: string[]; failed: string[] }> {
-  const images: NoteImage[] = []
-  const written: string[] = []
-  const failed: string[] = []
-  for (const [i, p] of pictures.entries()) {
-    const start = written.length
-    try {
-      const rel = await writeImage(title, root, p, i)
-      written.push(rel)
-      let original: string | undefined
-      if (p.retainOriginal && p.crop) {
-        const source = await writeImage(title, root, { file: p.file, crop: null }, i)
-        written.push(source)
-        original = `../${source}`
-      }
-      images.push({
-        ...(original && p.crop ? { original, crop: p.crop } : {}),
-        path: `../${rel}`,
-        caption: p.caption,
-        width: p.width,
-      })
-    } catch {
-      await Promise.allSettled(written.splice(start).map((path) => removeAttachment(root, path)))
-      failed.push(`第 ${i + 1} 张`)
-    }
-  }
-  return { images, written, failed }
+function writeImage(title: string, root: string, picture: { file: File; crop: Rect | null }, index: number) {
+  return storeImage(created, title, root, picture, index)
 }
 
 const duplicateNotice = (title: string) => `已有同名笔记，已存为「${title}」。`
@@ -1685,6 +1640,7 @@ async function save(videoChoice?: boolean, copy = false, overwrite?: { expected:
       ? []
       : [
           {
+            index: i,
             file: p.file,
             crop: p.crop ? { ...p.crop } : null,
             width: p.width ?? defaultPicWidth(p.crop ?? naturals.value[i]),
@@ -1693,7 +1649,7 @@ async function save(videoChoice?: boolean, copy = false, overwrite?: { expected:
           },
         ],
   )
-  const { images, written, failed } = await writeImages(title, root, pictures)
+  const { images, written, failed, slots } = await writeImages(created, title, root, pictures)
   try {
     if (videoFrames.value.length) await appendVideoFrames(root, title, images, written)
     let transcriptPath = ''
@@ -1743,23 +1699,20 @@ async function save(videoChoice?: boolean, copy = false, overwrite?: { expected:
         if (img.original) img.original = atRoot(img.original)
       }
     }
-    const md = buildMarkdown(
-      submitted,
-      {
-        domain,
-        type: props.job.type,
-        mode: props.job.mode,
-        source: props.job.source ?? '',
-        platform: props.job.platform ?? '',
-        author: props.job.author ?? '',
-        created,
-        collectedAt: new Date().toISOString(),
-        cover: images[0]?.path ?? '',
-        video,
-        transcript: transcriptPath,
-      },
-      images,
-    )
+    const meta: NoteMeta = {
+      domain,
+      type: props.job.type,
+      mode: props.job.mode,
+      source: props.job.source ?? '',
+      platform: props.job.platform ?? '',
+      author: props.job.author ?? '',
+      created,
+      collectedAt: new Date().toISOString(),
+      cover: images[0]?.path ?? '',
+      video,
+      transcript: transcriptPath,
+    }
+    const md = buildMarkdown(submitted, meta, images)
     const stem = safeFileTitle(title)
     const rel = await writeNote(root, destination, stem, md)
     const numbered = numberedNote(md, title, stem, rel)
@@ -1767,6 +1720,18 @@ async function save(videoChoice?: boolean, copy = false, overwrite?: { expected:
     emit('saved', {
       path: rel,
       failedImages: failed,
+      ...(failed.length
+        ? {
+            partial: {
+              root,
+              path: rel,
+              expected: numbered?.md ?? md,
+              meta,
+              draft: { ...submitted, title: numbered?.title ?? title },
+              slots,
+            },
+          }
+        : {}),
       title: numbered?.title ?? title,
       summary: submitted.summary,
       text,

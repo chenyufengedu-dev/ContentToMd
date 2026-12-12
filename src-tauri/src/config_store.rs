@@ -74,7 +74,7 @@ impl Secrets for FileSecrets {
         use crate::secret_file::{read, write, Stored};
         match read(&self.path, &self.machine)? {
             Stored::Value(value) => Ok(Some(value)),
-            Stored::Empty => Ok(None),
+            Stored::Empty | Stored::Unreadable => Ok(None),
             Stored::Missing => {
                 // 旧版存在钥匙串里：先写好文件，再删掉旧的一份。
                 let old = self.keychain.read()?;

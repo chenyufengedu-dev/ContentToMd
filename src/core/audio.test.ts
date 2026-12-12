@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { cleanTranscript, effectiveLength, SAMPLE_RATE, splitChunks, toWav, wavSeconds } from './audio'
 
 describe('toWav', () => {
@@ -43,4 +43,25 @@ describe('wavSeconds', () => {
     expect(wavSeconds(toWav(new Float32Array(SAMPLE_RATE * 3)))).toBe(3)
     expect(wavSeconds(new Blob(['a']))).toBe(0)
   })
+})
+
+it('读取文件途中取消会终止读取，且不继续解码', async () => {
+  const { readAudioInput } = await import('./audio')
+  const controller = new AbortController()
+  const abort = vi.fn()
+  vi.stubGlobal(
+    'FileReader',
+    class {
+      readAsArrayBuffer() {}
+      abort = abort
+    },
+  )
+  try {
+    const pending = readAudioInput(new Blob(['test']), controller.signal)
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ code: 'cancelled' })
+    expect(abort).toHaveBeenCalledOnce()
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })
