@@ -618,3 +618,9 @@ describe('只补信息：语音转写分段', () => {
     expect(parsed.mode).toBe('导入笔记')
   })
 })
+
+it('笔记标题在截短后也能作为 Windows 文件名', () => {
+  expect(safeFileTitle('Con.项目')).toBe('_Con.项目')
+  expect(safeFileTitle('LPT2')).toBe('_LPT2')
+  expect(safeFileTitle('字'.repeat(59) + '.后缀')).toBe('字'.repeat(59))
+})

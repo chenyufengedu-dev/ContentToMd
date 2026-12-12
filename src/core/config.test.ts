@@ -200,3 +200,11 @@ describe('新增领域', () => {
     expect(addDomain(defaultConfig(), '其他')).toBe('该领域名已存在，请换一个名称。')
   })
 })
+
+it('领域避开隐藏目录、附件和 Windows 保留名', () => {
+  for (const name of ['附件', '.学习', 'AUX', 'con.txt', 'Lpt9', 'COM¹.log', '资料.'])
+    expect(checkDomainName(name, [])).not.toBeNull()
+  expect(checkNewFolderName('NUL.md', [])).not.toBeNull()
+  expect(checkSubfolder('设计/com1/项目')).not.toBeNull()
+  expect(checkDomainName('COM10', [])).toBeNull()
+})

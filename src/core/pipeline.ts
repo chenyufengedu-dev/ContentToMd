@@ -1,7 +1,7 @@
 // 一条内容的处理流程。音视频：提取声音 → 转写 → 整理；图片：读取图片 → 看图整理（整理完顺便算出自动裁剪框）。
 // 每一步的结果都留在 job 里，重试时从失败的那一步继续，已经付过费的步骤不再重复（方案第 6.2 节）
 
-import { isServiceConfigured, OTHER_DOMAIN_ID, type Config, type ServiceKind } from './config'
+import { isServiceConfigured, OTHER_DOMAIN_ID, type Config, type collectionSnapshot, type ServiceKind } from './config'
 import { decodeTo16kMono, splitChunks, toWav, cleanTranscript, effectiveLength, wavSeconds } from './audio'
 import { transcribe, chatJson, type Fetch } from './services'
 import { AppError, isAppError } from './errors'
@@ -67,6 +67,7 @@ export interface JobImage {
 
 export interface Job {
   fileName: string
+  collection?: ReturnType<typeof collectionSnapshot>
   mediaIdentity?: { size: number; lastModified: number }
   type: SourceType
   mode: NoteMode

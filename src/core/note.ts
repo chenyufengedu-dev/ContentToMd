@@ -13,7 +13,7 @@ import {
   sizedImageHtml,
 } from './imageMarkup'
 import type { Domain } from './config'
-import { OTHER_DOMAIN_ID, checkDomainName } from './config'
+import { OTHER_DOMAIN_ID, checkDomainName, reservedDevice } from './config'
 import domainSuggestion from '../prompts/_领域建议.md?raw'
 
 export type Mode = '原文精修' | '要点提炼' | '视觉收藏' | '提取内容'
@@ -613,8 +613,13 @@ export const cutText = (text: string, max: number) => text.slice(0, max).replace
 
 /** 文件名：非法字符换成“-”，截短到 60 字以内（方案第 8 节） */
 export function safeFileTitle(title: string): string {
-  const t = title.replace(/[\\/:*?"<>|\r\n\t]/g, '-').replace(/^[.\s]+|[.\s]+$/g, '')
-  return cutText(t, 60) || '未命名'
+  const t = [...title]
+    .map((c) => (c.charCodeAt(0) < 32 ? '-' : c))
+    .join('')
+    .replace(/[\\/:*?"<>|\r\n\t]/g, '-')
+    .replace(/^[.\s]+|[.\s]+$/g, '')
+  const stem = cutText(t, 60).replace(/[.\s]+$/g, '') || '未命名'
+  return reservedDevice(stem) ? cutText('_' + stem, 60).replace(/[.\s]+$/g, '') : stem
 }
 
 export function today(): string {

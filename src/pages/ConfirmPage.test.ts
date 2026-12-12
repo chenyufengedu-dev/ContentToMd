@@ -1770,3 +1770,33 @@ it('已保存笔记重开时，Windows 和 Mac 绝对路径本地图片也显示
   ])
   expect(readCover).not.toHaveBeenCalled()
 })
+
+it('换库后相同编号不能代替原领域，重新选择后保留编辑并写进新库', async () => {
+  const view = await mount('保留正文', false)
+  await view.setTitle('保留标题')
+  view.config.vaultPath = '/乙库'
+  view.config.domains[0].name = '工作共享'
+  await nextTick()
+  expect(view.save.disabled).toBe(true)
+  expect(view.root.textContent).toContain('请重新选择领域')
+  const previous = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+  Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  try {
+    view.root.querySelector<HTMLButtonElement>('[aria-label="领域"]')!.click()
+    await nextTick()
+    const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+      (o) => o.textContent?.trim() === '工作共享',
+    )
+    if (!option) throw new Error('缺少新库领域')
+    option.click()
+    await nextTick()
+  } finally {
+    if (previous) Object.defineProperty(Element.prototype, 'scrollIntoView', previous)
+    else Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+  }
+  vi.mocked(writeNote).mockResolvedValueOnce('工作共享/保留标题.md')
+  view.save.click()
+  await vi.waitFor(() =>
+    expect(writeNote).toHaveBeenCalledWith('/乙库', '工作共享', '保留标题', expect.stringContaining('保留正文')),
+  )
+})

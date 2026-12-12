@@ -7,6 +7,7 @@ import { vPress } from '../components/pressFeedback'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 'vue'
 import {
   type Config,
+  collectionSnapshot,
   SERVICE_LABELS,
   isServiceConfigured,
   notesRoot,
@@ -579,7 +580,13 @@ const missingService = computed<ServiceKind | null>(() => {
 // ---------------- 处理 ----------------
 const job = ref<Job | null>(null)
 const error = ref<{ code?: ErrorCode; message: string; detail?: string } | null>(null)
-const existingTags = ref<string[]>([])
+const tagSource = ref({ root: '', tags: [] as string[] })
+const existingTags = computed(() => (tagSource.value.root === notesRoot(props.config) ? tagSource.value.tags : []))
+async function refreshTags() {
+  const root = notesRoot(props.config)
+  const tags = await listVaultTags(root).catch(() => [])
+  if (root === notesRoot(props.config)) tagSource.value = { root, tags }
+}
 let abort: AbortController | null = null
 const now = ref(Date.now())
 let ticker: number | undefined
@@ -686,12 +693,13 @@ async function start() {
     current.preview = undefined
   }
   Object.assign(current, input)
+  current.collection ??= collectionSnapshot(props.config)
   pendingDraft.value = null
   keepDraft(true)
   starting.value = true
   const startedJob = job.value
   try {
-    existingTags.value = await listVaultTags(notesRoot(props.config)).catch(() => [])
+    await refreshTags()
     if (job.value === startedJob && phase.value === 'drop') await run()
   } finally {
     starting.value = false
@@ -828,10 +836,12 @@ async function resumeDraft(media?: File) {
   else if (j.type === '文字' || j.type === '文档')
     textFile.value = { name: j.fileName, text: j.transcript ?? '', type: j.type }
   job.value = reactive(j) as Job
+  // 老版本的完成稿没有原库记录，首次保存前需手动选择。
+  j.collection ??= j.draft ? { root: '', domains: [] } : collectionSnapshot(props.config)
   const restored = job.value
   phase.value = atConfirm || (media && j.draft && j.steps.every((step) => step.status === 'done')) ? 'confirm' : 'drop'
   starting.value = true
-  existingTags.value = await listVaultTags(notesRoot(props.config)).catch(() => [])
+  await refreshTags()
   starting.value = false
   if (job.value !== restored || disposed) return
   if (phase.value === 'drop') await run()
@@ -866,6 +876,7 @@ const saved = ref<SavedNote | null>(null)
 function onEdited(edits: NoteDraft) {
   if (!job.value) return
   job.value.edits = edits
+  job.value.collection = confirmPage.value?.selectedCollection() ?? job.value.collection
   job.value.draftMedia = confirmPage.value?.draftMedia()
   keepDraft()
 }

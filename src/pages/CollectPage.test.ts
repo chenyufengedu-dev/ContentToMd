@@ -4,7 +4,7 @@ import { createApp, h, nextTick, reactive, type App } from 'vue'
 import type * as DocText from '../core/docText'
 import type * as Pipeline from '../core/pipeline'
 import CollectPage from './CollectPage.vue'
-import { defaultConfig } from '../core/config'
+import { defaultConfig, OTHER_DOMAIN_ID } from '../core/config'
 import { DEFAULT_PROMPTS } from '../core/defaultPrompts'
 import { readDocx, readPdf } from '../core/docText'
 import { toDraft } from '../core/draft'
@@ -229,7 +229,7 @@ it('隐藏的确认页也不响应保存快捷键，返回后正常保存', asyn
   vi.mocked(runJob).mockImplementationOnce(async (job) => {
     job.draft = {
       title: '测试笔记',
-      domainId: 1,
+      domainId: OTHER_DOMAIN_ID,
       tags: [],
       keywords: [],
       summary: '',

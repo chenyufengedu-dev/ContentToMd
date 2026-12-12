@@ -743,6 +743,44 @@ fn check_segment(s: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn check_output_name(name: &str) -> Result<(), String> {
+    check_segment(name)?;
+    let base = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    let device = matches!(
+        base.as_str(),
+        "CON" | "PRN" | "NUL" | "AUX" | "CONIN$" | "CONOUT$"
+    ) || base
+        .strip_prefix("COM")
+        .or_else(|| base.strip_prefix("LPT"))
+        .is_some_and(|n| {
+            matches!(
+                n,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        });
+    if device
+        || name.starts_with('.')
+        || name.ends_with(['.', ' '])
+        || name.contains(['*', '?', '"', '<', '>', '|'])
+        || name.chars().any(|c| c < ' ')
+    {
+        return Err(format!("名称“{name}”无法在两端使用，请换一个名称。"));
+    }
+    Ok(())
+}
+
+fn check_domain_target(name: &str) -> Result<(), String> {
+    if name == "附件" {
+        return Err("“附件”不能用作领域，请选择其他领域。".into());
+    }
+    check_output_name(name)
+}
+
 /// 新文件尚不存在时检查最近的已存在上级；目录链接和文件链接都按真实位置判断。
 fn ensure_inside(root: &std::path::Path, path: &std::path::Path) -> Result<(), String> {
     let canonical_root = root.canonicalize().map_err(|e| io_msg(root, e))?;
@@ -994,9 +1032,9 @@ fn write_note(
     content: String,
 ) -> Result<String, String> {
     if !domain.is_empty() {
-        check_segment(&domain)?;
+        check_domain_target(&domain)?;
     }
-    check_segment(&title)?;
+    check_output_name(&title)?;
     validate_note_output(&content)?;
     let vault = PathBuf::from(&vault);
     if !vault.is_dir() {
@@ -2101,6 +2139,13 @@ fn save_note_at(
     ensure_inside(root, &target)?;
     let same = target.exists()
         && matches!((target.canonicalize(), old.canonicalize()), (Ok(a), Ok(b)) if a == b);
+    // 允许旧笔记原位修改，只有新建或移动时才要求跨平台名称。
+    if !same {
+        if !at_root {
+            check_domain_target(domain)?;
+        }
+        check_output_name(stem)?;
+    }
     prepare_note_dir(root, &dir, domain)?;
     let (filename, notice) = if same {
         let tmp = pending_file(&dir, content.as_bytes())?;
@@ -2765,7 +2810,10 @@ fn rename_domain_at(
     persist: impl FnOnce() -> Result<(), String>,
 ) -> Result<Vec<String>, String> {
     check_segment(old)?;
-    check_segment(new)?;
+    if old == "附件" || old.starts_with('.') {
+        return Err("不能将附件目录或隐藏目录改名为领域。".into());
+    }
+    check_domain_target(new)?;
     let from = root.join(old);
     let to = root.join(new);
     ensure_inside(root, &to)?;
@@ -3452,7 +3500,7 @@ fn ensure_subfolder(vault: String, sub: String) -> Result<(), String> {
         return Err(format!("仓库文件夹“{vault}”找不到了，请重新选择"));
     }
     for part in sub.split(['/', '\\']).map(str::trim) {
-        check_segment(part)?;
+        check_output_name(part)?;
         dir.push(part);
     }
     ensure_inside(std::path::Path::new(&vault), &dir)?;
@@ -5055,4 +5103,12 @@ cover: \"../附件/2026-10/a.png\"
         assert!(ensure_subfolder(v.path(), "C:/Windows".into()).is_err());
         assert!(!v.0.parent().unwrap().join("外面").exists());
     }
+}
+
+#[test]
+fn reject_hidden_and_reserved_note_targets() {
+    for name in ["附件", ".学习", "AUX", "CoN.txt", "LPT².log", "资料."] {
+        assert!(check_domain_target(name).is_err(), "{name}");
+    }
+    assert!(check_domain_target("COM10").is_ok());
 }

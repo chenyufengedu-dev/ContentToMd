@@ -24,6 +24,7 @@ import {
 import {
   type Config,
   addDomain,
+  collectionSnapshot,
   annotationCss,
   checkDomainName,
   OTHER_DOMAIN_ID,
@@ -1258,6 +1259,7 @@ function updateLink() {
 // ---------------- 保存 ----------------
 const saving = ref(false)
 defineExpose({
+  selectedCollection: () => collection.value,
   draftMedia,
   flushDraft,
   discardRecovery,
@@ -1317,12 +1319,33 @@ async function confirmNewDomain() {
     return (newDomain.error = `领域保存失败：${String(e)}`)
   }
   emit('configChanged', r.config)
-  form.domainId = r.domain.id
+  chooseDomain(r.domain.id, r.config)
   newDomain.open = false
   toast(`已新增领域「${r.domain.name}」。`)
 }
 
-const domainName = computed(() => props.config.domains.find((x) => x.id === form.domainId)?.name ?? '其他')
+const collection = ref(props.job.collection ?? collectionSnapshot(props.config))
+const availableDomains = computed(() =>
+  props.edit
+    ? props.config.domains
+    : props.config.domains.filter((d) => !d.folderIssue && !d.missing && !checkDomainName(d.name, [])),
+)
+const selectedDomain = computed(() => availableDomains.value.find((x) => x.id === form.domainId))
+const needsDomain = computed(() => {
+  if (props.edit) return false
+  const domain = selectedDomain.value
+  return (
+    !domain ||
+    collection.value.root !== notesRoot(props.config) ||
+    !collection.value.domains.some((d) => d.id === domain.id && d.name === domain.name)
+  )
+})
+function chooseDomain(id: number, config = props.config) {
+  form.domainId = id
+  collection.value = collectionSnapshot(config)
+  rememberEdits()
+}
+const domainName = computed(() => (needsDomain.value ? '请重新选择领域' : (selectedDomain.value?.name ?? '其他')))
 
 const EXT: Record<string, string> = {
   'image/png': 'png',
@@ -1612,6 +1635,10 @@ async function appendVideoFrames(root: string, title: string, images: NoteImage[
 
 async function save(videoChoice?: boolean, copy = false, overwrite?: { expected: string; fileId?: string | null }) {
   if (saving.value || capturing.value || titleMissing.value || !editor.value) return
+  if (needsDomain.value) {
+    toast('保存位置已变更，请重新选择领域。', { kind: 'error' })
+    return
+  }
   if (props.edit && !dirty.value && !copy) return
   if (props.recoveryPaused) emit('acceptVersion')
   if (props.fileBlocked && !copy && !overwrite) {
@@ -2282,15 +2309,17 @@ onBeforeUnmount(() => {
               </span>
             </label>
 
+            <p v-if="needsDomain" class="field-error">保存位置已变更，请重新选择领域。</p>
             <NoteProps
-              v-model:domain-id="form.domainId"
+              :domain-id="needsDomain ? -2 : form.domainId"
               v-model:tags="form.tags"
               v-model:keywords="form.keywords"
-              :domains="config.domains"
+              :domains="availableDomains"
               :existing-tags="existingTags"
               :domain-fallback="job.domainFallback"
               :preserved-labels="edit?.meta.preservedLabels"
               :suggested-domain="suggestedDomain"
+              @update:domain-id="chooseDomain($event)"
               @new-domain="startNewDomain"
             />
 
@@ -2508,7 +2537,12 @@ onBeforeUnmount(() => {
         </template>
         <div v-else class="action-row">
           <button v-press class="btn btn-secondary" :disabled="saving" @click="confirmingDiscard = true">放弃</button>
-          <button v-press="'tactile'" class="btn btn-primary" :disabled="saving || titleMissing" @click="save()">
+          <button
+            v-press="'tactile'"
+            class="btn btn-primary"
+            :disabled="saving || titleMissing || needsDomain"
+            @click="save()"
+          >
             {{ saving ? '保存中…' : saveError ? '重新保存' : '保存' }}<span class="kbd">{{ saveShortcut }}</span>
           </button>
         </div>

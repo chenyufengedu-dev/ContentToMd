@@ -177,11 +177,26 @@ export function maskKey(key: string): string {
 /** 文件夹名里不能有的字符（方案第 8 节） */
 const ILLEGAL = /[\\/:*?"<>|]/
 
+/** Windows 设备名即使带扩展名也不可用。同步到 Windows 前就在两端统一处理。 */
+export function reservedDevice(name: string) {
+  return /^(con|prn|aux|nul|conin\$|conout\$|(?:com|lpt)[1-9¹²³])$/i.test(name.split('.')[0].trimEnd())
+}
+function folderProblem(name: string) {
+  if (name.startsWith('.')) return '文件夹名不能以点开头。'
+  if (name.endsWith('.')) return '文件夹名不能以点结尾。'
+  if (reservedDevice(name)) return '这是 Windows 保留名称，请换一个名称。'
+  if ([...name].some((c) => c.charCodeAt(0) < 32)) return '文件夹名不能包含控制字符。'
+  return null
+}
+
 /** 检查领域名；没问题时返回 null */
 export function checkDomainName(name: string, domains: Domain[], selfId?: number): string | null {
   const n = name.trim()
   if (!n) return '请填写领域名。'
   if (ILLEGAL.test(n)) return '领域名不能包含：\\ / : * ? " < > |'
+  if (n === '附件') return '“附件”用于存放图片和文件，请换一个领域名。'
+  const problem = folderProblem(n)
+  if (problem) return problem
   if (n.length > 20) return '领域名最多 20 个字。'
   // Windows 文件夹名不分大小写，只差大小写的两个领域会落进同一个文件夹
   if (domains.some((d) => d.name.toLowerCase() === n.toLowerCase() && d.id !== selfId))
@@ -215,6 +230,14 @@ export function notesRoot(c: Config): string {
   return joinCollectionPath(c.vaultPath, ...sub.map((p) => p.trim()))
 }
 
+// 任务开始时固定领域编号的含义，换库后不能用同一个编号猜测存放位置。
+export function collectionSnapshot(c: Config) {
+  return {
+    root: notesRoot(c),
+    domains: c.domains.filter((d) => !d.missing && !d.folderIssue).map(({ id, name }) => ({ id, name })),
+  }
+}
+
 /** 检查 Obsidian 仓库里的子文件夹（可以多层，用 / 或 \ 分开）；没问题时返回 null */
 export function checkSubfolder(sub: string): string | null {
   const t = sub.trim()
@@ -223,6 +246,10 @@ export function checkSubfolder(sub: string): string | null {
   if (parts.some((p) => p.trim() === '.' || p.trim() === '..')) return '子文件夹路径不能包含“.”或“..”层级。'
   if (/[:*?"<>|]/.test(t)) return '子文件夹名不能包含：: * ? " < > |'
   if (parts.some((p) => !p.trim())) return '子文件夹路径不能包含空层级。'
+  for (const part of parts) {
+    const issue = folderProblem(part.trim())
+    if (issue) return issue
+  }
   return null
 }
 
@@ -232,7 +259,9 @@ export function checkNewFolderName(name: string, existing: string[]): string | n
   if (!n) return '文件夹名不能为空。'
   if (ILLEGAL.test(n)) return '文件夹名不能包含：\\ / : * ? " < > |'
   if (n === '.' || n === '..') return '文件夹名不能是“.”或“..”。'
-  if (existing.includes(n)) return `“${n}”已存在，请直接选择。`
+  const problem = folderProblem(n)
+  if (problem) return problem
+  if (existing.some((item) => item.toLowerCase() === n.toLowerCase())) return `“${n}”已存在，请直接选择。`
   return null
 }
 
