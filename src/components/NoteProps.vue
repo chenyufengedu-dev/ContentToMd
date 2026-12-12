@@ -127,7 +127,7 @@ const TIPS = {
         <span class="label">领域</span>
         <InfoTip :text="TIPS.domain" />
       </div>
-      <SelectBox v-model="domainChoice" class="domain" :options="domainOptions" aria-label="领域" size="md" />
+      <SelectBox v-model="domainChoice" class="domain" :options="domainOptions" accessible-label="领域" size="md" />
       <p v-if="domainFallback" class="warn">已归入“其他”，可重新选择领域。</p>
       <p v-if="suggestedDomain" class="domain-suggestion">
         建议新建：{{ suggestedDomain }}

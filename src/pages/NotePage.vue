@@ -1252,7 +1252,7 @@ async function moveAttachmentsBack(folder: string) {
     <SelectBox
       :model-value="copyDomain ?? OTHER_DOMAIN_ID"
       :options="cfg.domains.map((item) => ({ value: item.id, label: item.name }))"
-      aria-label="领域"
+      accessible-label="领域"
       @update:model-value="copyDomain = Number($event)"
     />
   </NoticeDialog>

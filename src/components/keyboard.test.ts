@@ -100,7 +100,7 @@ it('下拉框保持触发器焦点并关联活动选项，Tab 关闭且不拦截
   const value = ref(1)
   mount(() =>
     h(SelectBox, {
-      ariaLabel: '测试领域',
+      accessibleLabel: '测试领域',
       options: [
         { value: 1, label: '一' },
         { value: 2, label: '二' },
@@ -127,7 +127,7 @@ it('下拉框保持触发器焦点并关联活动选项，Tab 关闭且不拦截
 })
 it('空下拉框不产生非法选择', async () => {
   const changed = vi.fn()
-  mount(() => h(SelectBox, { ariaLabel: '空列表', options: [], modelValue: '', 'onUpdate:modelValue': changed }))
+  mount(() => h(SelectBox, { accessibleLabel: '空列表', options: [], modelValue: '', 'onUpdate:modelValue': changed }))
   const trigger = required<HTMLButtonElement>('.trigger')
   key(trigger, 'Enter')
   await nextTick()
@@ -140,7 +140,7 @@ it('下拉框鼠标选择后焦点回到触发器，失焦自动关闭', async (
   mount(() =>
     h('div', [
       h(SelectBox, {
-        ariaLabel: '领域',
+        accessibleLabel: '领域',
         options: [
           { value: 1, label: '一' },
           { value: 2, label: '二' },

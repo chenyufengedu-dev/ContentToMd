@@ -7,7 +7,7 @@ import { Check, ChevronDown } from './icons'
 
 const props = defineProps<{
   options: { value: T; label: string }[]
-  ariaLabel: string
+  accessibleLabel: string
   size?: 'md' | 'sm'
 }>()
 const model = defineModel<T>({ required: true })
@@ -118,7 +118,7 @@ onBeforeUnmount(close)
       v-press
       type="button"
       class="trigger"
-      :aria-label="ariaLabel"
+      :aria-label="accessibleLabel"
       role="combobox"
       aria-haspopup="listbox"
       :aria-expanded="open"
@@ -131,7 +131,15 @@ onBeforeUnmount(close)
       <ChevronDown class="arrow" :size="size === 'sm' ? 14 : 18" aria-hidden="true" />
     </button>
     <Teleport to="body">
-      <ul v-if="open" :id="listId" ref="list" class="menu" :style="menuStyle" role="listbox" :aria-label="ariaLabel">
+      <ul
+        v-if="open"
+        :id="listId"
+        ref="list"
+        class="menu"
+        :style="menuStyle"
+        role="listbox"
+        :aria-label="accessibleLabel"
+      >
         <li
           v-for="(o, i) in options"
           :id="optionId(i)"

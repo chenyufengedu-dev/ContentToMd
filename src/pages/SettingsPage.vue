@@ -1272,7 +1272,7 @@ onMounted(() => {
             </button>
           </div>
           <div v-else class="folder-choice">
-            <SelectBox v-model="subfolderChoice" :options="subfolderOptions" aria-label="存放文件夹" size="md" />
+            <SelectBox v-model="subfolderChoice" :options="subfolderOptions" accessible-label="存放文件夹" size="md" />
             <button v-press class="soft" @click="startNewFolder"><Plus :size="16" />新建文件夹</button>
           </div>
           <span v-if="newFolder && (createError || newFolderProblem)" class="err">{{
@@ -1495,7 +1495,7 @@ onMounted(() => {
           <SelectBox
             :model-value="promptSource(promptKey)"
             :options="promptOptions"
-            aria-label="指令来源"
+            accessible-label="指令来源"
             @update:model-value="selectPrompt(promptKey, String($event))"
           >
             <template #option-action="{ value, close }">
@@ -1635,7 +1635,7 @@ onMounted(() => {
         <div class="settings-picker">
           <div class="picker-toolbar annotation-control">
             <span>标注样式</span>
-            <SelectBox v-model="annotationChoice" :options="annotationStyles" aria-label="标注样式" size="md" />
+            <SelectBox v-model="annotationChoice" :options="annotationStyles" accessible-label="标注样式" size="md" />
           </div>
           <div class="annotation-control">
             <span>标注颜色</span>

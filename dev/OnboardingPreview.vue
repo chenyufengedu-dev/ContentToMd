@@ -426,7 +426,7 @@ function chooseVault(path: string) {
                   </div>
                   <label v-if="selectedVault && !vaultOpen" class="subfolder"
                     ><span>存放文件夹</span
-                    ><SelectBox v-model="subfolder" :options="subfolders" aria-label="存放文件夹"
+                    ><SelectBox v-model="subfolder" :options="subfolders" accessible-label="存放文件夹"
                   /></label>
                 </div>
               </div>
