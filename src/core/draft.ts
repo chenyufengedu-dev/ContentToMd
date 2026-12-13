@@ -92,10 +92,13 @@ export function fromDraft(
   const organized = !!job.draft && job.steps.every((s) => s.status === 'done')
   // 图片：压缩版没存，没整理完时“读取图片”要重做
   if (job.images && !organized) job.steps.forEach((s) => (s.status = 'pending'))
-  // 音视频：转写完了原文件就用不上了；没转写完时提取声音的结果也没存，要从头来
+  // 音视频：未完成的画面整理需要重选视频；没转写完时提取声音的结果也没存，要从头来
   const media = job.type === '音频' || job.type === '视频'
   const transcribed = job.steps.find((s) => s.id === 'transcribe')?.status === 'done'
   if (media && !transcribed) job.steps.forEach((s) => (s.status = 'pending'))
-  const needsFile = media && (!transcribed || (job.type === '视频' && job.mode === '视觉收藏' && job.transcript === ''))
+  const needsVideo =
+    job.type === '视频' &&
+    ((!organized && job.frameTimes !== undefined) || (job.mode === '视觉收藏' && job.transcript === ''))
+  const needsFile = media && (!transcribed || needsVideo)
   return { job, needsFile, atConfirm: organized && !needsFile }
 }

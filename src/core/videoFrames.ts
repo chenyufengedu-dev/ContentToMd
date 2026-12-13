@@ -1,0 +1,161 @@
+import { AI_LONG_EDGE, encodeAiImage, MAX_IMAGES } from './image'
+import { AppError } from './errors'
+
+export interface VideoFrame {
+  time: number
+  url: string
+}
+const W = 96,
+  H = 64
+const MAX_URL_BYTES = 4 * 1024 * 1024
+
+function feature(time: number, rgba: Uint8ClampedArray) {
+  const y = new Uint8Array(W * H)
+  let edge = 0
+  // 排除底部字幕对清晰度的影响
+  const area = W * 55
+  for (let j = 0; j < y.length; j++) {
+    y[j] = (rgba[4 * j] * 3 + rgba[4 * j + 1] * 6 + rgba[4 * j + 2]) / 10
+    if (j % W && j < area) edge += Math.abs(y[j] - y[j - 1])
+  }
+  return { time, y, edge: edge / area, dist: Infinity }
+}
+type Sample = ReturnType<typeof feature>
+
+// 8×8 分块，兼顾局部界面变化和整屏切换，底部字幕降权。
+function difference(a: Sample, b: Sample) {
+  let sum = 0,
+    local = 0,
+    changed = 0
+  for (let r = 0; r < H; r += 8)
+    for (let x = 0; x < W; x += 8) {
+      let m = 0
+      for (let z = 0; z < 8; z++)
+        for (let u = 0; u < 8; u++) {
+          const j = (r + z) * W + x + u
+          m += Math.abs(a.y[j] - b.y[j])
+        }
+      m = (m / 64) * (r >= H * 0.75 ? 0.25 : 1)
+      if (m > 16) changed++
+      sum += m
+      local = Math.max(local, m)
+    }
+  return sum / ((W * H) / 64) + Math.min(50, local) * 0.06 + changed * 0.12
+}
+
+function choose(samples: Sample[], duration: number) {
+  const middle = samples[Math.floor(samples.length / 2)]
+  const still = samples.filter((a) => difference(a, middle) < 23).length / samples.length
+  const short = duration < 40
+  const limit = short ? Math.min(6, MAX_IMAGES) : still > 0.85 ? 1 : MAX_IMAGES
+  let choices = samples
+    .map((a, i) => {
+      const neighbor = samples[i - 1] ?? samples[1] ?? a
+      return { ...a, stable: Math.min(1, a.edge / 12) * 6 - Math.min(8, difference(a, neighbor) / 6) }
+    })
+    .filter((a) => a.edge > 1 && a.time < duration * 0.975)
+  const times: number[] = []
+  const gap = (a: Sample) => Math.min(...times.map((t) => Math.abs(a.time - t)))
+  // 先取清晰稳定的一帧，再同时考虑与已选画面的区别及时间覆盖。
+  while (choices.length && times.length < limit) {
+    const score = (a: (typeof choices)[number]) =>
+      a.stable + (times.length ? Math.min(30, a.dist) + Math.min(34, (gap(a) / duration) * 300) : 0)
+    const best = choices.reduce((a, b) => (score(a) >= score(b) ? a : b))
+    if (best.dist < (short ? 3 : 14) && (short || gap(best) < duration * 0.09)) {
+      choices = choices.filter((a) => a !== best)
+      continue
+    }
+    times.push(best.time)
+    choices = choices.filter((a) => Math.abs(a.time - best.time) > Math.max(0.75, duration / 16))
+    for (const a of choices) a.dist = Math.min(a.dist, difference(a, best))
+  }
+  return times.sort((a, b) => a - b)
+}
+
+function check(cancel: AbortSignal) {
+  if (cancel.aborted) throw new AppError('cancelled', '已取消')
+}
+function waitVideo(video: HTMLVideoElement, event: 'loadeddata' | 'seeked', cancel: AbortSignal, start: () => void) {
+  check(cancel)
+  return new Promise<void>((resolve, reject) => {
+    const cleanup = () => {
+      clearTimeout(timer)
+      video.removeEventListener(event, done)
+      video.removeEventListener('error', fail)
+      cancel.removeEventListener('abort', fail)
+    }
+    function done() {
+      cleanup()
+      resolve()
+    }
+    function fail() {
+      cleanup()
+      reject(new DOMException('Video frame unavailable', 'NotReadableError'))
+    }
+    const timer = setTimeout(fail, 5000)
+    video.addEventListener(event, done)
+    video.addEventListener('error', fail)
+    cancel.addEventListener('abort', fail)
+    try {
+      start()
+    } catch {
+      fail()
+    }
+  })
+}
+
+/** 只保留最多 160 张灰度小图（960 KiB），选定时间后逐帧压缩。无法解码时返回空数组。 */
+export async function readVideoFrames(file: File, cancel: AbortSignal): Promise<VideoFrame[]> {
+  check(cancel)
+  const video = document.createElement('video')
+  video.muted = video.playsInline = true
+  video.preload = 'auto'
+  const url = URL.createObjectURL(file)
+  const seek = (t: number) =>
+    waitVideo(video, 'seeked', cancel, () => {
+      video.currentTime = t
+    })
+  try {
+    await waitVideo(video, 'loadeddata', cancel, () => {
+      video.src = url
+    })
+    const d = video.duration
+    if (!Number.isFinite(d) || d <= 0 || !video.videoWidth || !video.videoHeight) return []
+    const n = Math.min(160, Math.ceil(d / (d < 40 ? 0.45 : d < 180 ? 1.3 : 2)))
+    const canvas = new OffscreenCanvas(W, H)
+    const g = canvas.getContext('2d', { willReadFrequently: true })
+    if (!g) return []
+    const samples: Sample[] = []
+    for (let i = 0; i < n; i++) {
+      const t = ((i + 0.5) * d) / n
+      await seek(t)
+      g.drawImage(video, 0, 0, W, H)
+      samples.push(feature(t, g.getImageData(0, 0, W, H).data))
+    }
+    const times = choose(samples, d)
+    const result: VideoFrame[] = []
+    let remaining = MAX_URL_BYTES
+    for (const time of times) {
+      if (video.currentTime !== time) await seek(time)
+      for (const edge of [AI_LONG_EDGE, Math.floor(AI_LONG_EDGE / 2)]) {
+        check(cancel)
+        const data = await encodeAiImage(video, video.videoWidth, video.videoHeight, edge)
+        check(cancel)
+        if (data.length > remaining) continue
+        result.push({ time: Number(time.toFixed(2)), url: data })
+        remaining -= data.length
+        break
+      }
+    }
+    return result
+  } catch (error) {
+    check(cancel)
+    if (error instanceof DOMException) return []
+    throw error
+  } finally {
+    video.pause()
+    video.removeAttribute('src')
+    video.load()
+    URL.revokeObjectURL(url)
+  }
+}

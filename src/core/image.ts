@@ -111,14 +111,32 @@ export async function readPixels(blob: Blob, crop?: Rect | null): Promise<Pixels
 /** 发给看图服务的版本：长边不超过 1568，JPEG，返回 data URL；crop 只用于识别范围，不影响原图 */
 export async function toAiDataUrl(blob: Blob, crop?: Rect | null): Promise<string> {
   const bmp = crop ? await createImageBitmap(blob, crop.x, crop.y, crop.w, crop.h) : await createImageBitmap(blob)
-  const scale = Math.min(1, AI_LONG_EDGE / Math.max(bmp.width, bmp.height))
-  const canvas = new OffscreenCanvas(Math.round(bmp.width * scale), Math.round(bmp.height * scale))
-  const g = canvas.getContext('2d')!
-  g.fillStyle = '#fff' // 透明的地方填白，JPEG 没有透明
-  g.fillRect(0, 0, canvas.width, canvas.height)
-  g.drawImage(bmp, 0, 0, canvas.width, canvas.height)
-  bmp.close()
-  const out = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.85 })
+  try {
+    return encodeAiImage(bmp, bmp.width, bmp.height)
+  } finally {
+    bmp.close()
+  }
+}
+
+// 在首次 await 前完成绘制，调用者可以立即释放原图。
+export async function encodeAiImage(
+  source: ImageBitmap | HTMLVideoElement,
+  width: number,
+  height: number,
+  edge = AI_LONG_EDGE,
+): Promise<string> {
+  const scale = Math.min(1, edge / Math.max(width, height))
+  const canvas = new OffscreenCanvas(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)))
+  let out: Blob
+  try {
+    const g = canvas.getContext('2d')!
+    g.fillStyle = '#fff'
+    g.fillRect(0, 0, canvas.width, canvas.height)
+    g.drawImage(source, 0, 0, canvas.width, canvas.height)
+    out = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.85 })
+  } finally {
+    canvas.width = canvas.height = 0
+  }
   return new Promise((resolve, reject) => {
     const r = new FileReader()
     r.onload = () => resolve(String(r.result))

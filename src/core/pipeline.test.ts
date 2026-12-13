@@ -533,3 +533,42 @@ it('默认要点提炼去掉重复总标题，开场反问不单独占一节，�
   expect(custom.draft?.body).toBe(body)
   expect(calls.chat).toBe(2)
 })
+
+describe('视频画面', () => {
+  it('一次发送时间、画面和口播，任务只保留时间', async () => {
+    const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
+    const context = ctx(fetch)
+    context.config.services.vision.apiKey = 'test'
+    context.readVideoFrames = async () => [{ time: 1.11, url: 'data:image/jpeg;base64,TEST' }]
+    const job = jobAfterExtract()
+    await runJob(job, context)
+    expect(calls.chat).toBe(1)
+    const body = JSON.stringify(calls.bodies[0])
+    expect(body).toContain(CLEANED)
+    expect(body).toContain('1.11 秒')
+    expect(body).toContain('data:image/jpeg;base64,TEST')
+    expect(job.frameTimes).toEqual([1.11])
+    expect(JSON.stringify(job)).not.toContain('base64')
+  })
+
+  it('选帧中取消不发请求，重试选帧失败仍可复用转写', async () => {
+    const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
+    const context = ctx(fetch)
+    context.config.services.vision.apiKey = 'test'
+    const controller = new AbortController()
+    context.cancel = controller.signal
+    context.readVideoFrames = async () => {
+      controller.abort()
+      return []
+    }
+    const job = jobAfterExtract()
+    await expect(runJob(job, context)).rejects.toMatchObject({ code: 'cancelled' })
+    expect(calls.chat).toBe(0)
+    context.cancel = new AbortController().signal
+    context.readVideoFrames = async () => []
+    await runJob(job, context)
+    expect([calls.asr, calls.chat]).toEqual([2, 1])
+    expect(job.frameTimes).toEqual([])
+    expect(JSON.stringify(calls.bodies)).toContain(CLEANED)
+  })
+})

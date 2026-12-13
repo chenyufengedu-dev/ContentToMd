@@ -105,3 +105,17 @@ it('草稿恢复粘贴图、截帧裁剪和移除记录，图片本身不写进 
   expect(restored?.frames[0].crop?.w).toBe(50)
   expect(restored?.removed).toEqual([1])
 })
+
+it('画面整理中断后重新选择视频，保留已完成的转写，完成后无需重选', () => {
+  const job = newJob('a.mp4', '视频', '要点提炼')
+  job.steps[0].status = job.steps[1].status = 'done'
+  job.transcript = '已转写'
+  job.frameTimes = []
+  const back = fromDraft(toDraft(job).data, {})
+  expect(back.needsFile).toBe(true)
+  expect(back.job.steps[1].status).toBe('done')
+  job.steps[2].status = 'done'
+  job.frameTimes = [1.11]
+  job.draft = note
+  expect(fromDraft(toDraft(job).data, {})).toMatchObject({ atConfirm: true, job: { frameTimes: [1.11] } })
+})

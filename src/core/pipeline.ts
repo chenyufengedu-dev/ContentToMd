@@ -10,6 +10,8 @@ import { CONCURRENCY, isCondensed, lengthProblem, mapPool, REFINE_SINGLE_MAX, sp
 import { estimateAsrCost, estimateCost, keyId, type Usage, type UsageRecord } from './cost'
 import { autoCrop, type Pixels, type Rect } from './image'
 import refineRetry from '../prompts/_精修重试.md?raw'
+import frameRules from '../prompts/_视频画面.md?raw'
+import type { VideoFrame } from './videoFrames'
 import visualSpeech from '../prompts/_视频口播.md?raw'
 import { usesDefaultPrompt } from './defaultPrompts'
 import type { RecoveryMedia } from './noteRecovery'
@@ -89,6 +91,8 @@ export interface Job {
   steps: StepState[]
   // 每一步的结果
   wavChunks?: Blob[]
+  /** 未启用时缺省，空数组表示尚未取得可用画面。 */
+  frameTimes?: number[]
   duration?: number
   transcript?: string
   transcribedChunks?: string[]
@@ -152,6 +156,8 @@ export interface RunContext {
   fetch: Fetch
   readFile: () => Promise<ArrayBuffer>
   readFallbackAudio?: () => Promise<ArrayBuffer>
+  /** 仅本次主动启用时传入，恢复草稿不能凭时间标记授权上传。 */
+  readVideoFrames?: (cancel: AbortSignal) => Promise<VideoFrame[]>
   videoHasPicture?: Promise<boolean>
   /** 图片压缩成发给看图服务的 data URL（可只取一个识别范围）、读出像素：要用 WebView 的画布，由界面注入（见 image.ts） */
   toAiUrl: (b: Blob, crop?: Rect | null) => Promise<string>
@@ -162,6 +168,14 @@ export interface RunContext {
   onUsage?: (r: UsageRecord) => void
   /** 429 重试前的等待；测试里换成不等 */
   sleep?: (ms: number) => Promise<void>
+}
+
+function frameReader(job: Job, ctx: RunContext) {
+  return job.type === '视频' &&
+    (job.mode === '要点提炼' || job.mode === '视觉收藏') &&
+    isServiceConfigured(ctx.config.services.vision)
+    ? ctx.readVideoFrames
+    : undefined
 }
 
 /** 记一笔费用：加到这一条的花费上，再交给界面存起来 */
@@ -209,7 +223,7 @@ function call<T>(fn: () => Promise<T>, ctx: RunContext, step: StepState): Promis
 
 /** 从第一个没完成的步骤开始跑到底；出错时把该步标为失败并抛出 */
 export async function runJob(job: Job, ctx: RunContext): Promise<void> {
-  // 视频只把转写送给文字服务。自定义指令仍由用户决定。
+  // 未取得可用画面时使用口播规则。自定义指令仍由用户决定。
   const prompts =
     isVisualVideo(job) && usesDefaultPrompt(ctx.prompts, '视觉收藏')
       ? { ...ctx.prompts, 视觉收藏: visualSpeech }
@@ -232,6 +246,8 @@ export async function runJob(job: Job, ctx: RunContext): Promise<void> {
     job.draft = job.edits = job.preview = job.domainFallback = undefined
   }
   job.organizePrompt = promptKey
+  if (job.steps.some((s) => s.id === 'organize' && s.status !== 'done'))
+    job.frameTimes = frameReader(job, ctx) ? [] : undefined
   for (const step of job.steps) {
     if (step.status === 'done') continue
     step.status = 'running'
@@ -268,7 +284,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
       })
       if (ctx.cancel.aborted) throw new AppError('cancelled', '已取消')
       const chunks: Blob[] = []
-      let audible = !isVisualVideo(job)
+      let audible = !isVisualVideo(job) && !frameReader(job, ctx)
       for (const part of splitChunks(samples)) {
         if (chunks.length) await new Promise((resolve) => setTimeout(resolve, 0))
         if (ctx.cancel.aborted) throw new AppError('cancelled', '已取消')
@@ -279,7 +295,12 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
       job.wavChunks = audible ? chunks : []
       job.duration = duration
     } catch (error) {
-      if (!isVisualVideo(job) || !isAppError(error, 'decode') || !(await ctx.videoHasPicture)) throw error
+      if (
+        (!isVisualVideo(job) && !frameReader(job, ctx)) ||
+        !isAppError(error, 'decode') ||
+        !(await ctx.videoHasPicture)
+      )
+        throw error
       // A playable video can have no readable audio track.
       job.wavChunks = []
     }
@@ -302,7 +323,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
       await recordUsage(job, ctx, 'asr', undefined, seconds)
     }
     const text = texts.join('\n')
-    if (!isVisualVideo(job) && effectiveLength(text) < 20)
+    if (!isVisualVideo(job) && !frameReader(job, ctx) && effectiveLength(text) < 20)
       throw new AppError(
         'no_speech',
         job.type === '视频' ? '未识别到语音。如需收藏视频画面，请返回选择「视觉收藏」。' : '未识别到语音。',
@@ -318,7 +339,21 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
 
   async organize(job, ctx, step, system) {
     const images = job.images
-    if (isVisualVideo(job)) {
+    const reader = frameReader(job, ctx)
+    let frames: VideoFrame[] = []
+    if (reader && (job.mode === '要点提炼' || job.mode === '视觉收藏')) {
+      const problem = lengthProblem(job.mode, job.transcript?.length ?? 0)
+      if (problem) throw new AppError('too_long', problem)
+      frames = await reader(ctx.cancel)
+      if (ctx.cancel.aborted) throw new AppError('cancelled', '已取消')
+      job.frameTimes = frames.map((f) => f.time)
+      if (frames.length) {
+        system = buildSystemPrompt(ctx.prompts, job.mode, ctx.config.domains, ctx.existingTags) + frameRules
+      }
+    }
+    if (!frames.length && job.type === '视频' && job.mode === '要点提炼' && effectiveLength(job.transcript ?? '') < 20)
+      throw new AppError('no_speech', '未识别到语音。如需收藏视频画面，请返回选择「视觉收藏」。')
+    if (isVisualVideo(job) && !frames.length) {
       if (job.transcript === '') {
         job.draft = {
           title: titleFromText('', job.fileName),
@@ -362,7 +397,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
       return
     }
     const mode: Mode = job.mode === '导入笔记' ? '提取内容' : job.mode
-    const kind = images ? 'vision' : 'text'
+    const kind = images || frames.length ? 'vision' : 'text'
     const extra = { shareText: job.shareText, request: job.request }
     const onText = (soFar: string) => {
       job.preview = previewText(soFar)
@@ -375,19 +410,27 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
       if (mode === '原文精修' && job.transcript!.length > REFINE_SINGLE_MAX)
         return organizeInChunks(job, ctx, step, system, extra, onText)
     }
-    const user = images
+    const user = frames.length
       ? [
-          {
-            type: 'text',
-            text: buildUserMessage(
-              `${images.length} 张图片`,
-              `材料是下面的 ${images.length} 张图片，按顺序是第 1～${images.length} 张。`,
-              extra,
-            ),
-          },
-          ...images.map((i) => ({ type: 'image_url', image_url: { url: i.aiUrl! } })),
+          { type: 'text', text: buildUserMessage('视频', modelText(job.transcript ?? '') || '无口播', extra) },
+          ...frames.flatMap((f) => [
+            { type: 'text', text: `视频截图，时间 ${f.time} 秒` },
+            { type: 'image_url', image_url: { url: f.url } },
+          ]),
         ]
-      : buildUserMessage(sourceDesc(job), modelText(job.transcript!), extra)
+      : images
+        ? [
+            {
+              type: 'text',
+              text: buildUserMessage(
+                `${images.length} 张图片`,
+                `材料是下面的 ${images.length} 张图片，按顺序是第 1～${images.length} 张。`,
+                extra,
+              ),
+            },
+            ...images.map((i) => ({ type: 'image_url', image_url: { url: i.aiUrl! } })),
+          ]
+        : buildUserMessage(sourceDesc(job), modelText(job.transcript!), extra)
     // 返回格式不对时自动重试 1 次（方案第 8 节）
     for (let attempt = 0; ; attempt++) {
       try {
@@ -412,14 +455,15 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
         ) {
           parsed.draft.body = normalizeOutline(parsed.draft)
         }
-        job.draft = isVisualVideo(job)
-          ? { ...parsed.draft, body: `> ${VIDEO_SPEECH_INTRO}\n\n${parsed.draft.body}` }
-          : parsed.draft
+        job.draft =
+          isVisualVideo(job) && !frames.length
+            ? { ...parsed.draft, body: `> ${VIDEO_SPEECH_INTRO}\n\n${parsed.draft.body}` }
+            : parsed.draft
         job.domainFallback = parsed.domainFallback
         if (images) await cropAll(images, parsed.imageRegions, ctx)
         return
       } catch (e) {
-        if (!isAppError(e, 'format') || attempt >= 1) throw e
+        if (frames.length || !isAppError(e, 'format') || attempt >= 1) throw e
       }
     }
   },
