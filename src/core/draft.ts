@@ -2,6 +2,7 @@
 // 软件关掉再打开时可以恢复。一次只处理一条，所以只有一份草稿。
 // 这里只管“任务 ↔ 可以存盘的数据”的转换；读写文件在外壳（shell/tauri.ts）
 
+import { hasSpeech } from './audio'
 import type { NoteRecovery, RecoveryAsset } from './noteRecovery'
 import type { Job, JobImage, StepState } from './pipeline'
 
@@ -96,9 +97,12 @@ export function fromDraft(
   const media = job.type === '音频' || job.type === '视频'
   const transcribed = job.steps.find((s) => s.id === 'transcribe')?.status === 'done'
   if (media && !transcribed) job.steps.forEach((s) => (s.status = 'pending'))
+  // 短口播单靠文字无法整理。恢复时保留转写并让用户重新选择画面处理方式。
+  const needsPicture = job.mode !== '视觉收藏' && !hasSpeech(job.transcript ?? '')
   const needsVideo =
     job.type === '视频' &&
-    ((!organized && job.frameTimes !== undefined) || (job.mode === '视觉收藏' && job.transcript === ''))
+    ((!organized && (job.frameTimes !== undefined || needsPicture)) ||
+      (job.mode === '视觉收藏' && job.transcript === ''))
   const needsFile = media && (!transcribed || needsVideo)
   return { job, needsFile, atConfirm: organized && !needsFile }
 }

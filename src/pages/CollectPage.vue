@@ -36,7 +36,7 @@ import { estimateWait, lengthProblem, MAX_CHARS } from '../core/longText'
 import { importFailed } from '../core/importMessages'
 import { localImagePaths } from '../core/importNote'
 import pdfWorker from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'
-import { describeError, isAppError, type ErrorCode } from '../core/errors'
+import { AppError, describeError, isAppError, type ErrorCode } from '../core/errors'
 import { readVideoFrames } from '../core/videoFrames'
 import { checkImages, MAX_IMAGES, readPixels, toAiDataUrl, type Rect } from '../core/image'
 import {
@@ -291,7 +291,14 @@ function probeMedia(f: File, type: SourceType, signal: AbortSignal) {
         resolve(readable)
       }
       const timer = window.setTimeout(() => finish(false), 3000)
-      el.addEventListener('loadedmetadata', () => finish((el as HTMLVideoElement).videoWidth > 0), { once: true })
+      el.addEventListener(
+        'loadedmetadata',
+        () => {
+          if (file.value === f && Number.isFinite(el.duration) && el.duration > 0) duration.value = el.duration
+          finish((el as HTMLVideoElement).videoWidth > 0)
+        },
+        { once: true },
+      )
       el.addEventListener('error', () => finish(false), { once: true })
     })
   }
@@ -761,6 +768,20 @@ async function run(useDefault = false) {
   let lastProgress = completedParts()
   try {
     const cancel = abort.signal
+    // 缩略图可能还没加载就开始了。复用导入时的检测和三秒超时，不重复读文件。
+    if (
+      isTauri() &&
+      job.value.type === '视频' &&
+      !duration.value &&
+      videoHasPicture &&
+      job.value.steps.some((s) => s.id === 'extract' && s.status !== 'done')
+    ) {
+      await Promise.race([
+        videoHasPicture,
+        new Promise<void>((resolve) => cancel.addEventListener('abort', () => resolve(), { once: true })),
+      ])
+      if (cancel.aborted) throw new AppError('cancelled', '已取消')
+    }
     // 长视频先按块送入系统转换器，避免同时持有整个视频和解码缓冲区。
     // 两端按各自的桌面实测选择分界（见进度中的取声对照）。
     const longVideo = (isMac || isWindows) && (duration.value ?? 0) >= (isMac ? 5 : 2) * 60
@@ -908,7 +929,8 @@ async function resumeDraft(media?: File) {
   await refreshTags()
   starting.value = false
   if (job.value !== restored || disposed) return
-  if (phase.value === 'drop' && j.frameTimes === undefined) await run()
+  // 已有转写却仍需原视频时，先让用户选择画面或其他模式。
+  if (phase.value === 'drop' && j.frameTimes === undefined && !(needsFile && transcribed.value)) await run()
 }
 function discardDraft() {
   if (!confirmingDrop.value) {

@@ -48,7 +48,7 @@ describe('草稿（F10）', () => {
     const job = newJob('a.mp4', '视频', '要点提炼')
     job.steps[0].status = 'done'
     job.steps[1].status = 'done'
-    job.transcript = '转写'
+    job.transcript = '这是一段可以直接用于继续整理的完整转写内容。'
     job.duration = 181
     const back = fromDraft(JSON.parse(JSON.stringify(toDraft(job).data)), {})
     expect(back.job.steps.map((s) => s.status)).toEqual(['done', 'done', 'pending'])
@@ -109,7 +109,7 @@ it('草稿恢复粘贴图、截帧裁剪和移除记录，图片本身不写进 
 it('画面整理中断后重新选择视频，保留已完成的转写，完成后无需重选', () => {
   const job = newJob('a.mp4', '视频', '要点提炼')
   job.steps[0].status = job.steps[1].status = 'done'
-  job.transcript = '已转写'
+  job.transcript = '这是一段足以直接整理但仍需要画面辅助理解的转写。'
   job.frameTimes = []
   const back = fromDraft(toDraft(job).data, {})
   expect(back.needsFile).toBe(true)

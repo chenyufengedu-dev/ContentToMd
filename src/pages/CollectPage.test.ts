@@ -776,3 +776,48 @@ it.each([
     mac.mockRestore()
   }
 })
+
+it('立即开始时等待同一视频的元数据，再选系统解码', async () => {
+  const platform = await import('../shell/platform')
+  const mac = vi.spyOn(platform, 'isMac', 'get').mockReturnValue(true)
+  vi.stubGlobal('isTauri', true)
+  const create = vi.spyOn(document, 'createElement')
+  try {
+    const { root, pick, config } = await mount()
+    config.services.asr.apiKey = 'test'
+    pick('立即开始.mp4')
+    const probe = create.mock.results.find((r) => r.value instanceof HTMLVideoElement)!.value as HTMLVideoElement
+    await flush()
+    root.querySelector<HTMLButtonElement>('.actions .primary')!.click()
+    await flush()
+    expect(runJob).not.toHaveBeenCalled()
+    Object.defineProperties(probe, { duration: { value: 356 }, videoWidth: { value: 640 } })
+    probe.dispatchEvent(new Event('loadedmetadata'))
+    await flush()
+    expect(vi.mocked(runJob).mock.calls[0][1].systemAudio?.preferred).toBe(true)
+  } finally {
+    create.mockRestore()
+    mac.mockRestore()
+  }
+})
+
+it('短口播整理失败后重开，补回视频可换模式且保留已有转写', async () => {
+  const old = newJob('短片.mp4', '视频', '要点提炼')
+  old.steps[0].status = old.steps[1].status = 'done'
+  old.steps[2].status = 'failed'
+  old.transcript = '看这里'
+  vi.mocked(loadDraft).mockResolvedValueOnce({ data: toDraft(old).data, files: {} })
+  const { root, pick } = await mount()
+  clickButton(root, '继续')
+  await flush()
+  expect(root.textContent).toContain('请重新导入')
+  pick('短片.mp4')
+  await flush()
+  expect(runJob).not.toHaveBeenCalled()
+  clickButton(root, '视觉收藏')
+  await flush()
+  root.querySelector<HTMLButtonElement>('.actions .primary')!.click()
+  await flush()
+  expect(vi.mocked(runJob).mock.calls[0][0].transcript).toBe('看这里')
+  expect(vi.mocked(runJob).mock.calls[0][0].steps[1].status).toBe('done')
+})
