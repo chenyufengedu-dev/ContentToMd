@@ -667,7 +667,14 @@ it('视频画面默认关闭，只在支持的方式下出现，换文件后重�
   pick('演示.mp4')
   await flush()
   const toggle = () => root.querySelector<HTMLInputElement>('.frame-option input')
-  expect(toggle()).toBeNull()
+  expect(toggle()?.checked).toBe(false)
+  toggle()!.click()
+  await flush()
+  expect(root.querySelector('.actions .primary')?.textContent).toContain('开始处理')
+  config.services.asr.apiKey = ''
+  await flush()
+  expect(root.textContent).toContain('尚未配置语音转写服务')
+  config.services.asr.apiKey = 'test'
   expect([...root.querySelectorAll('.mode')].every((button) => button.hasAttribute('title'))).toBe(true)
   clickButton(root, '视觉收藏')
   await flush()
@@ -687,7 +694,7 @@ it('视频画面默认关闭，只在支持的方式下出现，换文件后重�
   await flush()
   pick('新视频.mp4')
   await flush()
-  expect(toggle()).toBeNull()
+  expect(toggle()?.checked).toBe(false)
   clickButton(root, '视觉收藏')
   await flush()
   expect(toggle()?.checked).toBe(false)
@@ -706,9 +713,7 @@ it('恢复视频后不自动发送画面，重新勾选可复用转写', async (
   pick('演示.mp4')
   await flush()
   expect(runJob).not.toHaveBeenCalled()
-  expect(root.querySelector('.frame-option')).toBeNull()
-  clickButton(root, '视觉收藏')
-  await flush()
+
   const input = root.querySelector<HTMLInputElement>('.frame-option input')!
   expect(input.checked).toBe(false)
   input.click()

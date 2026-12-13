@@ -2285,7 +2285,8 @@ onBeforeUnmount(() => {
                         :disabled="capturing || saving"
                         :aria-disabled="addedTimes.has(time)"
                         :aria-label="addedTimes.has(time) ? `${time} 秒的画面已添加到笔记` : `添加 ${time} 秒的画面`"
-                        :title="addedTimes.has(time) ? '已添加到笔记。' : '将这张画面添加到笔记中。'"
+                        :title="addedTimes.has(time) ? '已添加到笔记。' : '将软件自动截取的画面保存到笔记。'"
+                        @mousedown.prevent
                         @click="addReference(time)"
                       >
                         <component :is="addedTimes.has(time) ? Check : Plus" :size="16" />
@@ -3311,6 +3312,14 @@ onBeforeUnmount(() => {
   flex-direction: column;
   overflow: hidden;
 }
+.props-area.video-panel {
+  overflow-y: scroll;
+  overflow-anchor: none;
+  scrollbar-gutter: stable;
+}
+.video-panel > *:not(dialog) {
+  flex-shrink: 0;
+}
 .video-panel {
   container: video-sidebar / inline-size;
   display: flex;
@@ -3478,12 +3487,6 @@ html.mac .expanded-video {
     display: inline-grid;
     place-items: center;
   }
-  .video-controls {
-    row-gap: var(--sp-1);
-  }
-  .video-heading-row {
-    margin-top: var(--sp-2);
-  }
 }
 .frame-count {
   margin-inline-start: var(--sp-1);
@@ -3492,7 +3495,6 @@ html.mac .expanded-video {
   font-weight: normal;
 }
 .video-heading {
-  margin: var(--sp-2) 0 0;
   font-size: inherit;
 }
 .keep-video-option {
@@ -3615,7 +3617,7 @@ button.video-thumb {
   margin-left: -8px;
 }
 .reference-toggle {
-  padding: 0 var(--sp-1) 0 0;
+  padding: 0 var(--sp-4);
   border: 0;
   display: flex;
   align-items: center;
@@ -3628,10 +3630,26 @@ button.video-thumb {
   font-size: inherit;
 }
 .reference-toggle svg {
-  width: var(--h-md);
-  padding-inline: 10px;
-  box-sizing: border-box;
+  margin-right: var(--sp-1);
 }
+.video-heading-row {
+  padding-left: 28px;
+}
+.video-panel .video-controls,
+.video-panel .frame-navigation {
+  min-height: var(--h-xs);
+}
+.video-panel :is(.video-icon, .reference-toggle) {
+  height: var(--h-xs);
+}
+.video-panel .video-controls {
+  margin-top: var(--sp-1);
+  row-gap: 0;
+}
+.video-panel .video-progress[type='range'] {
+  height: 16px;
+}
+
 .reference-toggle[aria-expanded='true'] svg {
   transform: rotate(90deg);
 }
@@ -3673,20 +3691,31 @@ button.video-thumb {
 }
 .reference-add {
   position: absolute;
-  top: 2px;
-  right: 2px;
+  top: 0;
+  right: 0;
   display: grid;
   place-items: center;
   width: 24px;
   height: 24px;
   padding: 0;
   border: 0;
-  background: var(--card);
+  background: transparent;
   color: var(--fg);
   border-radius: 50%;
 }
+button.reference-add:hover:not(:disabled) {
+  background: transparent;
+}
+.reference-add svg {
+  background: var(--card);
+  border-radius: 50%;
+  padding: 1px;
+  box-sizing: border-box;
+}
 .reference-add[aria-disabled='true'] {
   color: var(--ok);
+  left: 0;
+  right: auto;
   cursor: default;
 }
 @media (hover: hover) {
@@ -3703,7 +3732,8 @@ button.video-thumb {
   display: flex;
   overflow-x: auto;
   overflow-y: hidden;
-  max-height: 90px;
+  box-sizing: border-box;
+  height: 82px;
   align-items: flex-start;
 }
 .expanded-video .reference-item {
@@ -3721,15 +3751,17 @@ button.video-thumb {
   .expanded-video .reference-enter-active,
   .expanded-video .reference-leave-active {
     transition:
-      max-height 240ms ease,
-      opacity 180ms ease;
+      height 300ms cubic-bezier(0.22, 0.61, 0.36, 1),
+      opacity 200ms ease,
+      transform 260ms ease;
   }
   .expanded-video .reference-leave-active {
-    transition-duration: 180ms;
+    transition-duration: 240ms, 150ms, 200ms;
   }
   .expanded-video .reference-enter-from,
   .expanded-video .reference-leave-to {
-    max-height: 0;
+    height: 0;
+    transform: translateY(-4px);
     opacity: 0;
   }
 }

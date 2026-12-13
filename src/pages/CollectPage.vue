@@ -25,7 +25,7 @@ import {
   preselectMode,
 } from '../core/note'
 import { resolvePrompts } from '../core/defaultPrompts'
-import { type Job, newImageJob, newJob, newTextJob, runJob } from '../core/pipeline'
+import { type Job, newImageJob, newJob, newTextJob, runJob, supportsVideoFrames } from '../core/pipeline'
 import { parseShareText, type ShareInfo } from '../core/shareText'
 import { readAudioInput } from '../core/audio'
 import { decodeText } from '../core/textFile'
@@ -133,7 +133,7 @@ const REQUEST_MAX = 500
 const errors = ref<string[]>([])
 const mode = ref<Mode>('要点提炼')
 const includeFrames = ref(false)
-const supportsFrames = computed(() => fileType.value === '视频' && mode.value === '视觉收藏')
+const supportsFrames = computed(() => supportsVideoFrames(fileType.value, mode.value))
 const useFrames = computed(() => supportsFrames.value && includeFrames.value)
 const manualMode = ref<Mode>()
 function chooseMode(m: Mode) {
@@ -548,7 +548,7 @@ function modeHelp(m: Mode) {
     case '原文精修':
       return (video ? '只处理语音。' : '') + '按原有顺序去掉重复、补标点，保留原话和例子。'
     default:
-      return (video ? '只处理语音。' : '') + '提炼结论和具体做法，保留关键条件和例外。'
+      return '提炼结论和具体做法，保留关键条件和例外。' + (video ? '可结合视频画面补充细节。' : '')
   }
 }
 const autoPicked = computed(
@@ -594,7 +594,11 @@ const transcribed = computed(
 
 // 开始前检查需要的服务（方案第 8 节“没有配置所需服务”）
 const missingService = computed<ServiceKind | null>(() => {
-  if (useFrames.value) return isServiceConfigured(props.config.services.vision) ? null : 'vision'
+  if (useFrames.value) {
+    if (!isServiceConfigured(props.config.services.vision)) return 'vision'
+    if (mode.value === '要点提炼' && !transcribed.value && !isServiceConfigured(props.config.services.asr)) return 'asr'
+    return null
+  }
   if (kind.value === '视频' && mode.value === '视觉收藏') return null
   if (transcribed.value)
     return mode.value === '提取内容' || isServiceConfigured(props.config.services.text) ? null : 'text'
