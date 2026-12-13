@@ -83,7 +83,7 @@ import NoteProps from '../components/NoteProps.vue'
 import SourcePanel from '../components/SourcePanel.vue'
 import OriginalImagePanel from '../components/OriginalImagePanel.vue'
 import EditorToolbar from '../components/EditorToolbar.vue'
-import { Camera, Expand, Pause, Play, Plus, Volume, VolumeMute, X } from '../components/icons'
+import { Camera, Check, Expand, Pause, Play, Plus, Volume, VolumeMute, X } from '../components/icons'
 import CropDialog from '../components/CropDialog.vue'
 import BodyImageView from '../editor/BodyImageView.vue'
 import ImagePreviewDialog from '../components/ImagePreviewDialog.vue'
@@ -273,7 +273,8 @@ const videoPanel = ref((videoWithoutText || props.job.frameTimes !== undefined) 
 const videoPlayer = ref<HTMLVideoElement>()
 const videoUrl = ref(props.videoFile ? URL.createObjectURL(props.videoFile) : '')
 const videoLoadError = ref(false)
-const videoFrames = ref<{ file: File; caption: string; width: number; height: number; crop?: Rect | null }[]>([])
+const videoFrames = ref<RecoveryMedia['frames']>([])
+const addedTimes = computed(() => new Set(videoFrames.value.map((frame) => frame.sourceTime)))
 const removedFrames = ref<number[]>([])
 const askKeepVideo = ref(false)
 const keepVideo = ref(false)
@@ -336,13 +337,16 @@ const marks = computed(() =>
 )
 const referencesOpen = ref(false)
 const previews = ref<Record<number, string>>({})
-watch([referencesOpen, videoPanel, videoUrl, marks], async ([open, panel, url, times], _, onCleanup) => {
-  previews.value = {}
+watch([referencesOpen, videoPanel, videoUrl, marks], async ([open, panel, url, times], previous, onCleanup) => {
+  if (url !== previous[2]) previews.value = {}
+
   if (!open || !panel || !url || !times.length || typeof OffscreenCanvas === 'undefined') return
   const controller = new AbortController()
   onCleanup(() => controller.abort())
   try {
-    await previewVideoFrames(url, times, controller.signal, (time, data) => {
+    const missing = times.filter((time) => !previews.value[time])
+    if (!missing.length) return
+    await previewVideoFrames(url, missing, controller.signal, (time, data) => {
       previews.value[time] = data
     })
   } catch {
@@ -357,6 +361,13 @@ function jumpToMark(time?: number) {
   player.pause()
   player.currentTime = time
   playTime.value = time
+  if (videoExpanded.value && referencesOpen.value) {
+    nextTick(() =>
+      expandedVideo.value
+        ?.querySelector('.reference-frame[aria-current=true]')
+        ?.scrollIntoView({ block: 'nearest', inline: 'nearest' }),
+    )
+  }
 }
 const videoAspect = ref(16 / 9)
 
@@ -424,12 +435,12 @@ async function showVideo() {
 }
 
 function addReference(time: number) {
-  if (capturing.value || saving.value) return
+  if (capturing.value || saving.value || addedTimes.value.has(time)) return
   jumpToMark(time)
-  void captureVideoFrame()
+  void captureVideoFrame(time)
 }
 
-async function captureVideoFrame() {
+async function captureVideoFrame(referenceTime?: number) {
   const video = videoPlayer.value
   if (!video || capturing.value || saving.value) return
   capturing.value = true
@@ -448,7 +459,12 @@ async function captureVideoFrame() {
     canvas.height = video.videoHeight
     const context = canvas.getContext('2d')
     if (!context) throw new Error('未找到画布')
-    const seconds = Math.floor(video.currentTime)
+    const sourceTime = video.currentTime
+    if (referenceTime !== undefined && Math.abs(sourceTime - referenceTime) > 0.05) {
+      videoToast('视频位置已改变，请重新添加。', true)
+      return
+    }
+    const seconds = Math.floor(sourceTime)
     const caption = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`
     context.drawImage(video, 0, 0)
     const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
@@ -458,6 +474,7 @@ async function captureVideoFrame() {
       addVideoFrame({
         file,
         caption,
+        sourceTime: referenceTime ?? marks.value.find((time) => Math.abs(time - sourceTime) < 0.01) ?? sourceTime,
         width: canvas.width,
         height: canvas.height,
       })
@@ -2208,7 +2225,7 @@ onBeforeUnmount(() => {
                     aria-label="截取当前画面"
                     title="截取当前画面"
                     :disabled="capturing || saving"
-                    @click="captureVideoFrame"
+                    @click="captureVideoFrame()"
                   >
                     <Camera :size="16" aria-hidden="true" />
                   </button>
@@ -2218,17 +2235,18 @@ onBeforeUnmount(() => {
                     type="button"
                     class="reference-toggle"
                     :aria-expanded="referencesOpen"
-                    title="点击画面定位到原视频，手动截取后才会保存到笔记。"
+                    title="从视频中自动选取，供 AI 整理内容时参考。"
                     @click="referencesOpen = !referencesOpen"
                   >
-                    <ChevronRight :size="16" aria-hidden="true" />AI 参考画面 {{ marks.length }} 张
+                    <ChevronRight :size="16" aria-hidden="true" />AI 参考画面
+                    <span class="reference-count">{{ marks.length }} 张</span>
                   </button>
                   <button
                     v-press="'icon'"
                     type="button"
                     class="video-icon"
                     aria-label="上一个关键画面"
-                    title="上一个关键画面"
+                    title="上一张参考画面"
                     :disabled="previousMark === undefined"
                     @click="jumpToMark(previousMark)"
                   >
@@ -2240,44 +2258,48 @@ onBeforeUnmount(() => {
                     type="button"
                     class="video-icon"
                     aria-label="下一个关键画面"
-                    title="下一个关键画面"
+                    title="下一张参考画面"
                     :disabled="nextMark === undefined"
                     @click="jumpToMark(nextMark)"
                   >
                     <ChevronRight :size="16" />
                   </button>
                 </div>
-                <div v-if="referencesOpen && marks.length" class="reference-grid">
-                  <div v-for="time in marks" :key="time" class="reference-item">
-                    <button
-                      type="button"
-                      class="reference-frame"
-                      :aria-current="Math.abs(time - playTime) < 0.05"
-                      :aria-label="`定位到 ${time} 秒`"
-                      @click="jumpToMark(time)"
-                    >
-                      <img v-if="previews[time]" :src="previews[time]" alt="" />
-                      <span>{{ playbackTime(time) }}</span>
-                    </button>
-                    <button
-                      class="reference-add"
-                      type="button"
-                      :disabled="capturing || saving"
-                      :aria-label="`添加 ${time} 秒的画面`"
-                      title="添加到已截取画面"
-                      @click="addReference(time)"
-                    >
-                      <Plus :size="14" />
-                    </button>
+                <Transition name="reference"
+                  ><div v-if="referencesOpen && marks.length" class="reference-grid">
+                    <div v-for="time in marks" :key="time" class="reference-item">
+                      <button
+                        type="button"
+                        class="reference-frame"
+                        title="点击跳转到视频中的对应位置。"
+                        :aria-current="Math.abs(time - playTime) < 0.05"
+                        :aria-label="`定位到 ${time} 秒`"
+                        @click="jumpToMark(time)"
+                      >
+                        <img v-if="previews[time]" :src="previews[time]" alt="" />
+                        <span class="frame-time">{{ playbackTime(time) }}</span>
+                      </button>
+                      <button
+                        class="reference-add"
+                        type="button"
+                        :disabled="capturing || saving"
+                        :aria-disabled="addedTimes.has(time)"
+                        :aria-label="addedTimes.has(time) ? `${time} 秒的画面已添加到笔记` : `添加 ${time} 秒的画面`"
+                        :title="addedTimes.has(time) ? '已添加到笔记。' : '将这张画面添加到笔记中。'"
+                        @click="addReference(time)"
+                      >
+                        <component :is="addedTimes.has(time) ? Check : Plus" :size="16" />
+                      </button>
+                    </div>
                   </div>
-                </div>
+                </Transition>
                 <div v-if="videoExpanded" class="video-capture">
                   <span class="frame-count">已截取 {{ frameCount }} 张</span>
                   <button
                     v-press
                     class="btn btn-secondary video-capture-button"
                     :disabled="capturing || saving"
-                    @click="captureVideoFrame"
+                    @click="captureVideoFrame()"
                   >
                     <Camera :size="16" aria-hidden="true" />
                     截取当前画面
@@ -2310,7 +2332,7 @@ onBeforeUnmount(() => {
                 v-press
                 class="btn btn-secondary video-capture-button"
                 :disabled="capturing || saving"
-                @click="captureVideoFrame"
+                @click="captureVideoFrame()"
               >
                 <Camera :size="16" aria-hidden="true" />
                 截取当前画面
@@ -3319,8 +3341,10 @@ onBeforeUnmount(() => {
   border-radius: var(--radius-md);
 }
 .expanded-video {
+  box-sizing: border-box;
   width: min(85vw, 960px);
-  max-height: 90vh;
+  height: min(90vh, 800px);
+  max-height: calc(100vh - 32px);
   padding: var(--sp-4);
   border: 1px solid var(--line);
   border-radius: var(--panel-radius);
@@ -3336,13 +3360,29 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   margin-bottom: var(--sp-2);
 }
+html.mac .expanded-video {
+  max-height: calc(100vh - 80px);
+}
+.expanded-video[open] {
+  display: flex;
+  flex-direction: column;
+}
 .expanded-video .video-unit {
-  width: min(100%, calc(65vh * var(--video-aspect)));
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
   margin-inline: auto;
 }
 .expanded-video .video-player {
-  aspect-ratio: var(--video-aspect);
+  flex: 1 1 0;
+  min-height: 80px;
+  object-position: center top;
   background: transparent;
+}
+.expanded-video .video-unit > :not(.video-player) {
+  flex-shrink: 0;
 }
 .video-sound {
   position: relative;
@@ -3407,6 +3447,7 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: var(--sp-2);
 }
+.reference-count,
 .frame-count {
   color: var(--muted);
   font-size: var(--fs-sm);
@@ -3506,6 +3547,7 @@ button.video-thumb {
   height: 100%;
   object-fit: contain;
 }
+.reference-frame .frame-time,
 .video-frame .frame-time {
   position: absolute;
   right: var(--sp-1);
@@ -3567,83 +3609,129 @@ button.video-thumb {
   display: flex;
   flex-direction: column;
 }
+
+.video-controls > button.video-icon:first-child,
 .reference-toggle {
-  padding-inline: var(--sp-1);
-  border-color: transparent;
+  margin-left: -8px;
+}
+.reference-toggle {
+  padding: 0 var(--sp-1) 0 0;
+  border: 0;
   display: flex;
   align-items: center;
   gap: var(--sp-1);
   margin-right: auto;
-  color: var(--muted);
+  color: var(--fg);
+  font-weight: 600;
   white-space: nowrap;
+  background: transparent;
+  font-size: inherit;
+}
+.reference-toggle svg {
+  width: var(--h-md);
+  padding-inline: 10px;
+  box-sizing: border-box;
 }
 .reference-toggle[aria-expanded='true'] svg {
   transform: rotate(90deg);
 }
 .reference-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: var(--sp-2);
-  margin-block: var(--sp-2);
-
   padding: 2px;
 }
 .reference-item {
   position: relative;
   min-width: 0;
+  aspect-ratio: var(--video-aspect);
+  width: 100%;
+  min-height: 44px;
+  max-height: 118px;
 }
 .reference-frame {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
-  min-height: 24px;
-  overflow: hidden;
-  font-size: var(--fs-xs);
-  font-variant-numeric: tabular-nums;
   padding: 0;
-  color: var(--muted);
+  border: 0;
+  overflow: hidden;
   border-radius: var(--radius-md);
   background: var(--card-muted);
 }
 .reference-frame img {
   width: 100%;
-  height: auto;
-  max-height: 96px;
+  height: 100%;
   object-fit: contain;
-  margin: auto;
+  display: block;
 }
-.reference-frame span {
-  line-height: 24px;
-  padding-right: 20px;
-  text-align: center;
+.reference-frame .frame-time {
+  font-size: var(--fs-xs);
+  padding: 2px 4px;
+  pointer-events: none;
 }
 .reference-add {
   position: absolute;
-  bottom: 1px;
-  right: 1px;
+  top: 2px;
+  right: 2px;
   display: grid;
   place-items: center;
   width: 24px;
   height: 24px;
   padding: 0;
   border: 0;
-  background: transparent;
-  color: var(--accent);
-  border-radius: var(--radius-md);
+  background: var(--card);
+  color: var(--fg);
+  border-radius: 50%;
+}
+.reference-add[aria-disabled='true'] {
+  color: var(--ok);
+  cursor: default;
+}
+@media (hover: hover) {
+  .reference-item:not(:hover):not(:focus-within) .reference-add[aria-disabled='false'] {
+    opacity: 0;
+    pointer-events: none;
+  }
 }
 .reference-frame[aria-current='true'],
 .reference-frame:hover {
   outline: 1px solid var(--accent);
-  color: var(--accent);
 }
-.expanded-video .video-unit:has(.reference-grid) {
-  width: min(100%, max(704px, calc(65vh * var(--video-aspect))));
+.expanded-video .reference-grid {
+  display: flex;
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-height: 90px;
+  align-items: flex-start;
 }
-.expanded-video .video-unit:has(.reference-grid) .video-player {
-  max-height: max(160px, calc(90vh - 330px));
-  object-fit: contain;
+.expanded-video .reference-item {
+  flex: none;
+  width: clamp(64px, calc(68px * var(--video-aspect)), 148px);
+  height: 68px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .reference-add {
+    transition: opacity 150ms ease;
+  }
+  .reference-toggle svg {
+    transition: transform 200ms ease;
+  }
+  .expanded-video .reference-enter-active,
+  .expanded-video .reference-leave-active {
+    transition:
+      max-height 240ms ease,
+      opacity 180ms ease;
+  }
+  .expanded-video .reference-leave-active {
+    transition-duration: 180ms;
+  }
+  .expanded-video .reference-enter-from,
+  .expanded-video .reference-leave-to {
+    max-height: 0;
+    opacity: 0;
+  }
 }
 .previous-mark {
   transform: rotate(180deg);
@@ -3653,7 +3741,6 @@ button.video-thumb {
   align-items: center;
   justify-content: center;
   gap: var(--sp-2);
-  font-size: var(--fs-sm);
   color: var(--muted);
 }
 .video-progress::-webkit-slider-runnable-track {

@@ -288,17 +288,28 @@ function parts(step: Job['steps'][number]) {
   .roll-leave-to {
     transform: translateY(-100%);
   }
+  .skeleton {
+    container-type: inline-size;
+  }
   .shimmer :is(.sk-h, .sk-l) {
-    animation: breathe 2.6s ease-in-out infinite;
+    position: relative;
+    overflow: hidden;
+  }
+  .shimmer :is(.sk-h, .sk-l)::after {
+    content: '';
+    position: absolute;
+    inset: 0 auto 0 0;
+    width: 44cqw;
+    background: linear-gradient(100deg, transparent, color-mix(in srgb, var(--fg) 10%, transparent), transparent);
+    animation: sweep 2.4s ease-in-out infinite;
   }
 }
-@keyframes breathe {
-  0%,
-  100% {
-    opacity: 0.6;
+@keyframes sweep {
+  from {
+    transform: translateX(-100%);
   }
-  50% {
-    opacity: 1;
+  to {
+    transform: translateX(100cqw);
   }
 }
 /* “正在生成”：还没出字时在框的正中 */

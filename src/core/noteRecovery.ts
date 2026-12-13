@@ -10,6 +10,7 @@ const rect = z.object({
 const recoveryAsset = z.object({ path: z.string(), name: z.string(), type: z.string() })
 const recoveryFrame = z.object({
   caption: z.string(),
+  sourceTime: z.number().nonnegative().optional(),
   width: z.number().positive(),
   height: z.number().positive(),
   crop: rect.nullish(),

@@ -1911,6 +1911,11 @@ it('点击关键画面和前后切换精确定位并暂停，不自动截取附�
   view.root.querySelectorAll<HTMLButtonElement>('.reference-add')[1].click()
   await view.flush()
   expect(video.currentTime).toBe(6.01)
+  const added = view.root.querySelectorAll<HTMLButtonElement>('.reference-add')[1]
+  expect(added.getAttribute('aria-disabled')).toBe('true')
+  added.click()
+  await view.flush()
+  expect(drawImage).toHaveBeenCalledTimes(1)
   expect(drawImage).toHaveBeenCalledWith(video, 0, 0)
   expect(view.root.querySelector('.video-heading-row .frame-count')?.textContent?.trim()).toBe('1 张')
 })
