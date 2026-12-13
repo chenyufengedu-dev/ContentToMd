@@ -750,15 +750,17 @@ async function run(useDefault = false) {
   let lastProgress = completedParts()
   try {
     const cancel = abort.signal
+    // 长视频先按块送入系统转换器，避免同时持有整个视频和解码缓冲区。
+    const longVideo = (duration.value ?? 0) >= 120
     await runJob(job.value, {
       config: props.config,
       prompts,
       existingTags: existingTags.value,
       fetch: httpFetch,
       readFile: () => readAudioInput(f!, cancel),
-      readFallbackAudio:
-        isMac && job.value.type === '视频' && f?.name.toLowerCase().endsWith('.mov')
-          ? () => readMacMovieAudio(f, cancel)
+      systemAudio:
+        isMac && isTauri() && job.value.type === '视频' && f && (longVideo || f.name.toLowerCase().endsWith('.mov'))
+          ? { preferred: longVideo, read: () => readMacMovieAudio(f, cancel) }
           : undefined,
       readVideoFrames: useFrames.value && f ? (signal) => readVideoFrames(f, signal) : undefined,
       videoHasPicture: job.value.type === '视频' ? videoHasPicture : undefined,

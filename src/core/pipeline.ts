@@ -155,7 +155,7 @@ export interface RunContext {
   existingTags: string[]
   fetch: Fetch
   readFile: () => Promise<ArrayBuffer>
-  readFallbackAudio?: () => Promise<ArrayBuffer>
+  systemAudio?: { read: () => Promise<ArrayBuffer>; preferred: boolean }
   /** 仅本次主动启用时传入，恢复草稿不能凭时间标记授权上传。 */
   readVideoFrames?: (cancel: AbortSignal) => Promise<VideoFrame[]>
   videoHasPicture?: Promise<boolean>
@@ -268,20 +268,37 @@ export async function runJob(job: Job, ctx: RunContext): Promise<void> {
   }
 }
 
+async function decodeAudio(ctx: RunContext) {
+  const decodeFile = async () => decodeTo16kMono(await ctx.readFile(), ctx.cancel)
+  const system = ctx.systemAudio
+  if (!system) return decodeFile()
+  const decodeSystem = async () => decodeTo16kMono(await system.read(), ctx.cancel)
+  if (system.preferred) {
+    try {
+      return await decodeSystem()
+    } catch {
+      if (ctx.cancel.aborted) throw new AppError('cancelled', '已取消')
+      return decodeFile()
+    }
+  }
+  try {
+    return await decodeFile()
+  } catch (error) {
+    if (ctx.cancel.aborted) throw new AppError('cancelled', '已取消')
+    if (!isAppError(error, 'decode')) throw error
+    try {
+      return await decodeSystem()
+    } catch {
+      if (ctx.cancel.aborted) throw new AppError('cancelled', '已取消')
+      throw error
+    }
+  }
+}
+
 const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system: string) => Promise<void>> = {
   async extract(job, ctx) {
-    const bytes = await ctx.readFile()
     try {
-      const { samples, duration } = await decodeTo16kMono(bytes, ctx.cancel).catch(async (error: unknown) => {
-        if (ctx.cancel.aborted) throw new AppError('cancelled', '已取消')
-        if (!ctx.readFallbackAudio || !isAppError(error, 'decode')) throw error
-        try {
-          return await decodeTo16kMono(await ctx.readFallbackAudio(), ctx.cancel)
-        } catch {
-          if (ctx.cancel.aborted) throw new AppError('cancelled', '已取消')
-          throw error
-        }
-      })
+      const { samples, duration } = await decodeAudio(ctx)
       if (ctx.cancel.aborted) throw new AppError('cancelled', '已取消')
       const chunks: Blob[] = []
       let audible = !isVisualVideo(job) && !frameReader(job, ctx)

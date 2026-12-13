@@ -65,3 +65,17 @@ it('读取文件途中取消会终止读取，且不继续解码', async () => {
     vi.unstubAllGlobals()
   }
 })
+
+it('系统转换后的单声道 WAV 跳过重复解码，跳过填充块并保留原始采样', async () => {
+  const { decodeTo16kMono } = await import('./audio')
+  const wav = await toWav(new Float32Array([1, -1, 0])).arrayBuffer()
+  const padded = new Uint8Array(wav.byteLength + 12)
+  padded.set(new Uint8Array(wav, 0, 36))
+  padded.set([70, 76, 76, 82, 4, 0, 0, 0], 36)
+  padded.set(new Uint8Array(wav, 36), 48)
+  new DataView(padded.buffer).setUint32(4, padded.length - 8, true)
+  const decoded = await decodeTo16kMono(padded.buffer)
+  expect(decoded.duration).toBe(3 / SAMPLE_RATE)
+  expect([...decoded.samples]).toEqual([32767, -32767, 0])
+  expect(new Uint8Array(await toWav(decoded.samples).arrayBuffer())).toEqual(new Uint8Array(wav))
+})

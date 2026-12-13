@@ -22,11 +22,48 @@ export function readAudioInput(file: Blob, signal: AbortSignal): Promise<ArrayBu
   })
 }
 
+type Samples = Float32Array | Int16Array
+
+// 只接受原生的 16 kHz 单声道 PCM16，其他 WAV 仍交给系统解码。
+// Mac 转换器会在 fmt 和 data 之间放一个 FLLR 填充块。
+function pcmSamples(data: ArrayBuffer) {
+  if (data.byteLength < 46) return
+  const view = new DataView(data)
+  const tag = (offset: number) => String.fromCharCode(...new Uint8Array(data, offset, 4))
+  const size = (offset: number) => view.getUint32(offset, true)
+  if (
+    tag(0) !== 'RIFF' ||
+    size(4) !== data.byteLength - 8 ||
+    tag(8) !== 'WAVE' ||
+    tag(12) !== 'fmt ' ||
+    size(16) !== 16
+  )
+    return
+  if (
+    view.getUint16(20, true) !== 1 ||
+    view.getUint16(22, true) !== 1 ||
+    size(24) !== SAMPLE_RATE ||
+    size(28) !== SAMPLE_RATE * 2 ||
+    view.getUint16(32, true) !== 2 ||
+    view.getUint16(34, true) !== 16
+  )
+    return
+  let offset = 36
+  if (tag(offset) === 'FLLR') offset += 8 + size(offset + 4)
+  if (offset % 2 || offset + 8 >= data.byteLength || tag(offset) !== 'data') return
+  const bytes = size(offset + 4)
+  if (bytes % 2 || offset + 8 + bytes !== data.byteLength) return
+  return new Int16Array(data, offset + 8)
+}
+
 /** 解码并重采样；解不开时抛 code 为 decode 的 AppError */
 export async function decodeTo16kMono(
   data: ArrayBuffer,
   signal?: AbortSignal,
-): Promise<{ samples: Float32Array; duration: number }> {
+): Promise<{ samples: Samples; duration: number }> {
+  if (signal?.aborted) throw new AppError('cancelled', '已取消')
+  const pcm = pcmSamples(data)
+  if (pcm) return { samples: pcm, duration: pcm.length / SAMPLE_RATE }
   // 优先按转写所需的采样率解码，减少长音频的中间缓冲区。
   let ctx: AudioContext
   try {
@@ -58,7 +95,7 @@ export async function decodeTo16kMono(
 /** toWav 生成的 WAV（16kHz 单声道 16 位，文件头 44 字节）有多少秒；转写按音频时长计费时用 */
 export const wavSeconds = (wav: Blob): number => Math.max(0, (wav.size - 44) / (SAMPLE_RATE * 2))
 
-export function toWav(samples: Float32Array): Blob {
+export function toWav(samples: Samples): Blob {
   const v = new DataView(new ArrayBuffer(44 + samples.length * 2))
   const str = (o: number, s: string) => [...s].forEach((c, i) => v.setUint8(o + i, c.charCodeAt(0)))
   str(0, 'RIFF')
@@ -74,14 +111,17 @@ export function toWav(samples: Float32Array): Blob {
   v.setUint16(34, 16, true)
   str(36, 'data')
   v.setUint32(40, samples.length * 2, true)
-  for (let i = 0; i < samples.length; i++) v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, samples[i])) * 0x7fff, true)
+  if (samples instanceof Int16Array) new Int16Array(v.buffer, 44).set(samples)
+  else
+    for (let i = 0; i < samples.length; i++)
+      v.setInt16(44 + i * 2, Math.max(-1, Math.min(1, samples[i])) * 0x7fff, true)
   return new Blob([v], { type: 'audio/wav' })
 }
 
 /** 切成不超过 10 分钟的段 */
-export function splitChunks(samples: Float32Array): Float32Array[] {
+export function splitChunks(samples: Samples): Samples[] {
   const size = CHUNK_SECONDS * SAMPLE_RATE
-  const out: Float32Array[] = []
+  const out: Samples[] = []
   for (let i = 0; i < samples.length; i += size) out.push(samples.subarray(i, i + size))
   return out
 }

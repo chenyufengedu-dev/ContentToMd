@@ -445,7 +445,7 @@ it('视频解码失败后，用系统提取的音频继续转写和整理', asyn
   )
   const job = newJob('测试.mov', '视频', '要点提炼')
   try {
-    await runJob(job, { ...ctx(fetch), readFallbackAudio })
+    await runJob(job, { ...ctx(fetch), systemAudio: { read: readFallbackAudio, preferred: false } })
   } finally {
     vi.unstubAllGlobals()
   }
@@ -573,4 +573,31 @@ describe('视频画面', () => {
     expect(calls.urls[0]).toContain('https://vision.example.com/')
     expect(JSON.stringify(calls.bodies)).toContain(CLEANED)
   })
+})
+
+it('长视频优先提取音轨，成功不读整段视频，取消不再回退', async () => {
+  const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
+  const context = ctx(fetch)
+  const { toWav } = await import('./audio')
+  const wav = await toWav(new Float32Array([0.5, -0.5])).arrayBuffer()
+  const readFile = vi.fn().mockResolvedValue(wav)
+  const controller = new AbortController()
+  const run = () => runJob(newJob('长视频.mp4', '视频', '要点提炼'), context)
+  context.readFile = readFile
+  context.cancel = controller.signal
+  context.systemAudio = { read: async () => wav, preferred: true }
+  await run()
+  expect(readFile).not.toHaveBeenCalled()
+  context.systemAudio.read = async () => {
+    throw new Error('不支持')
+  }
+  await run()
+  expect(readFile).toHaveBeenCalledTimes(1)
+  context.systemAudio.read = async () => {
+    controller.abort()
+    throw new Error('取消')
+  }
+  await expect(run()).rejects.toMatchObject({ code: 'cancelled' })
+  expect(readFile).toHaveBeenCalledTimes(1)
+  expect(calls.asr).toBe(2)
 })

@@ -245,7 +245,7 @@ export const writeNote = (vault: string, domain: string, title: string, content:
 /** 图片写进 收藏库/附件/年-月/；图片内容直接放在请求体里，参数放请求头（见 main.rs 的 write_attachment） */
 const ATTACHMENT_CHUNK = 4 * 1024 ** 2
 
-/** WebKit 读不到 MOV 音轨时，将视频逐块送到 Mac 的系统转换器。 */
+/** 长视频或 WebKit 无法解码的 MOV，逐块送到 Mac 的系统转换器。 */
 export async function readMacMovieAudio(file: File, signal: AbortSignal): Promise<ArrayBuffer> {
   const upload = crypto.randomUUID().replaceAll('-', '')
   try {
