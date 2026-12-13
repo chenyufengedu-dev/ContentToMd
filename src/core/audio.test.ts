@@ -79,3 +79,17 @@ it('系统转换后的单声道 WAV 跳过重复解码，跳过填充块并保�
   expect([...decoded.samples]).toEqual([32767, -32767, 0])
   expect(new Uint8Array(await toWav(decoded.samples).arrayBuffer())).toEqual(new Uint8Array(wav))
 })
+
+it('系统混音超出满幅时整段等比衰减，保留峰值之间的差异', async () => {
+  const { decodeTo16kMono } = await import('./audio')
+  const bytes = await toWav(new Float32Array(8)).arrayBuffer()
+  const v = new DataView(bytes)
+  v.setUint16(20, 3, true)
+  v.setUint32(28, 4 * SAMPLE_RATE, true)
+  v.setUint16(32, 4, true)
+  v.setUint16(34, 32, true)
+  new Float32Array(bytes, 44).set([1.5, 1.2, -1.5, 0.75])
+  const decoded = await decodeTo16kMono(bytes)
+  expect(decoded.duration).toBe(4 / SAMPLE_RATE)
+  expect([...decoded.samples]).toEqual([32766, 26212, -32766, 16383])
+})

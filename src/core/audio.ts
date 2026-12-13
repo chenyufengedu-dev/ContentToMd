@@ -24,7 +24,7 @@ export function readAudioInput(file: Blob, signal: AbortSignal): Promise<ArrayBu
 
 type Samples = Float32Array | Int16Array
 
-// 只接受原生的 16 kHz 单声道 PCM16，其他 WAV 仍交给系统解码。
+// 只接受原生的 16 kHz 单声道 PCM16 或浮点 WAV，其他 WAV 仍交给系统解码。
 // Mac 转换器会在 fmt 和 data 之间放一个 FLLR 填充块。
 function pcmSamples(data: ArrayBuffer) {
   if (data.byteLength < 46) return
@@ -39,21 +39,33 @@ function pcmSamples(data: ArrayBuffer) {
     size(16) !== 16
   )
     return
+  const format = view.getUint16(20, true)
+  const width = format === 1 ? 2 : format === 3 ? 4 : 0
   if (
-    view.getUint16(20, true) !== 1 ||
+    !width ||
     view.getUint16(22, true) !== 1 ||
     size(24) !== SAMPLE_RATE ||
-    size(28) !== SAMPLE_RATE * 2 ||
-    view.getUint16(32, true) !== 2 ||
-    view.getUint16(34, true) !== 16
+    size(28) !== SAMPLE_RATE * width ||
+    view.getUint16(32, true) !== width ||
+    view.getUint16(34, true) !== width * 8
   )
     return
   let offset = 36
   if (tag(offset) === 'FLLR') offset += 8 + size(offset + 4)
-  if (offset % 2 || offset + 8 >= data.byteLength || tag(offset) !== 'data') return
+  if (offset % width || offset + 8 >= data.byteLength || tag(offset) !== 'data') return
   const bytes = size(offset + 4)
-  if (bytes % 2 || offset + 8 + bytes !== data.byteLength) return
-  return new Int16Array(data, offset + 8)
+  if (bytes % width || offset + 8 + bytes !== data.byteLength) return
+  if (width === 2) return new Int16Array(data, offset + 8)
+  // 系统合并声道时可能超过满幅。量化前统一衰减，避免逐点截平或分段音量跳变。
+  const input = new Float32Array(data, offset + 8)
+  let peak = 0
+  for (let i = 0; i < input.length; i++) peak = Math.max(peak, Math.abs(input[i]))
+  if (!Number.isFinite(peak)) return
+  const gain = peak > 1 ? 32766 / peak : 32767
+  // 从前往后复用已读的空间，每次读 4 字节、写 2 字节。
+  const output = new Int16Array(data, offset + 8, input.length)
+  for (let i = 0; i < input.length; i++) output[i] = input[i] * gain
+  return output
 }
 
 /** 解码并重采样；解不开时抛 code 为 decode 的 AppError */

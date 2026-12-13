@@ -708,3 +708,27 @@ it('恢复视频后不自动发送画面，重新勾选可复用转写', async (
   expect(job.transcript).toBe(old.transcript)
   expect(context.readVideoFrames).toBeTypeOf('function')
 })
+
+it.each([
+  [258, undefined],
+  [356, true],
+] as const)('Mac 视频按时长选择解码路径（%i 秒）', async (seconds, preferred) => {
+  const platform = await import('../shell/platform')
+  const mac = vi.spyOn(platform, 'isMac', 'get').mockReturnValue(true)
+  vi.stubGlobal('isTauri', true)
+  try {
+    const { root, pick, config } = await mount()
+    config.services.asr.apiKey = 'test'
+    pick('演示.mp4')
+    await flush()
+    const video = root.querySelector('video')!
+    Object.defineProperty(video, 'duration', { value: seconds })
+    video.dispatchEvent(new Event('loadedmetadata'))
+    await flush()
+    root.querySelector<HTMLButtonElement>('.actions .primary')!.click()
+    await flush()
+    expect(vi.mocked(runJob).mock.calls[0][1].systemAudio?.preferred).toBe(preferred)
+  } finally {
+    mac.mockRestore()
+  }
+})

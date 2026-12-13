@@ -751,7 +751,8 @@ async function run(useDefault = false) {
   try {
     const cancel = abort.signal
     // 长视频先按块送入系统转换器，避免同时持有整个视频和解码缓冲区。
-    const longVideo = (duration.value ?? 0) >= 120
+    // 2～4 分钟样本的收益不稳定，暂以 5 分钟为界（见进度中的双路径实测）。
+    const longVideo = (duration.value ?? 0) >= 5 * 60
     await runJob(job.value, {
       config: props.config,
       prompts,

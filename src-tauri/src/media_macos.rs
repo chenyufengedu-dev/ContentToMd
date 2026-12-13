@@ -95,7 +95,7 @@ impl Import {
         let output = directory.path().join("audio.wav");
         // 只运行系统自带的转换器，输入、输出均是本次导入的临时文件。
         let mut child = Command::new("/usr/bin/afconvert")
-            .args(["-f", "WAVE", "-d", "LEI16@16000", "-c", "1"])
+            .args(["-f", "WAVE", "-d", "LEF32@16000", "-c", "1"])
             .arg(directory.path().join("source.mov"))
             .arg(&output)
             .stdin(Stdio::null())
