@@ -110,10 +110,12 @@ async function mount(
   videoFile?: File,
   videoPath?: string,
   recoveryMedia?: RecoveryMedia,
+  frameTimes?: number[],
 ) {
   const config = reactive(defaultConfig())
   config.domains.unshift({ id: 1, name: '为人处世' })
   const job: Job = {
+    frameTimes,
     fileName: '旧标题.md',
     type,
     mode,
@@ -1860,4 +1862,38 @@ it('第二张图失败，恢复草稿后只补第二张，并核对原笔记版�
   expect(path).toBe('为人处世/旧标题.md')
   expect(expected).toBe(vi.mocked(writeNote).mock.calls[0][3])
   expect(content).toMatch(/a\.png[\s\S]*b\.png[\s\S]*保留正文/)
+})
+
+it('点击关键画面和前后切换精确定位并暂停，不自动截取附件', async () => {
+  const view = await mount(
+    '正文',
+    false,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '视觉收藏',
+    '视频',
+    '',
+    undefined,
+    new File(['v'], 'a.mp4'),
+    undefined,
+    undefined,
+    [1.11, 6.01],
+  )
+  const video = view.root.querySelector('video')!
+  Object.defineProperty(video, 'duration', { value: 10 })
+  const pause = vi.spyOn(video, 'pause').mockImplementation(() => {})
+  video.dispatchEvent(new Event('loadedmetadata'))
+  await nextTick()
+  view.root.querySelector<HTMLButtonElement>('.frame-mark')!.click()
+  await nextTick()
+  expect(video.currentTime).toBe(1.11)
+  view.root.querySelector<HTMLButtonElement>('[aria-label="下一个关键画面"]')!.click()
+  await nextTick()
+  expect(video.currentTime).toBe(6.01)
+  view.root.querySelector<HTMLButtonElement>('[aria-label="上一个关键画面"]')!.click()
+  expect(video.currentTime).toBe(1.11)
+  expect(pause).toHaveBeenCalledTimes(3)
+  expect(view.root.querySelector('.video-heading-row .frame-count')?.textContent?.trim()).toBe('0 张')
 })

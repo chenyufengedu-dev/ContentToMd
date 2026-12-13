@@ -170,12 +170,12 @@ export interface RunContext {
   sleep?: (ms: number) => Promise<void>
 }
 
+export function supportsVideoFrames(type: SourceType | null, mode: NoteMode): mode is '要点提炼' | '视觉收藏' {
+  return type === '视频' && (mode === '要点提炼' || mode === '视觉收藏')
+}
+
 function frameReader(job: Job, ctx: RunContext) {
-  return job.type === '视频' &&
-    (job.mode === '要点提炼' || job.mode === '视觉收藏') &&
-    isServiceConfigured(ctx.config.services.vision)
-    ? ctx.readVideoFrames
-    : undefined
+  return supportsVideoFrames(job.type, job.mode) ? ctx.readVideoFrames : undefined
 }
 
 /** 记一笔费用：加到这一条的花费上，再交给界面存起来 */
@@ -341,12 +341,21 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
     const images = job.images
     const reader = frameReader(job, ctx)
     let frames: VideoFrame[] = []
-    if (reader && (job.mode === '要点提炼' || job.mode === '视觉收藏')) {
+    if (reader && supportsVideoFrames(job.type, job.mode)) {
+      if (!isServiceConfigured(ctx.config.services.vision)) throw new AppError('auth', '请先在设置中配置看图理解服务。')
       const problem = lengthProblem(job.mode, job.transcript?.length ?? 0)
       if (problem) throw new AppError('too_long', problem)
-      frames = await reader(ctx.cancel)
+      step.note = '正在选取关键画面'
+      ctx.onUpdate()
+      try {
+        frames = await reader(ctx.cancel)
+      } finally {
+        step.note = undefined
+      }
       if (ctx.cancel.aborted) throw new AppError('cancelled', '已取消')
       job.frameTimes = frames.map((f) => f.time)
+      step.note = frames.length ? `已选取 ${frames.length} 张画面` : '未选到可用画面'
+      ctx.onUpdate()
       if (frames.length) {
         system = buildSystemPrompt(ctx.prompts, job.mode, ctx.config.domains, ctx.existingTags) + frameRules
       }
@@ -366,7 +375,8 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
         }
         return
       }
-      if (!isServiceConfigured(ctx.config.services.text)) throw new AppError('auth', '请先在设置中配置文字整理服务。')
+      if (!reader && !isServiceConfigured(ctx.config.services.text))
+        throw new AppError('auth', '请先在设置中配置文字整理服务。')
     }
     // 文字和音视频的提取内容、以及导入笔记：正文用原文，AI 只补标题、领域、标签等（音视频另给分段位置），不改一个字
     if ((job.mode === '提取内容' || job.mode === '导入笔记') && !images) {
@@ -397,7 +407,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
       return
     }
     const mode: Mode = job.mode === '导入笔记' ? '提取内容' : job.mode
-    const kind = images || frames.length ? 'vision' : 'text'
+    const kind = images || reader ? 'vision' : 'text'
     const extra = { shareText: job.shareText, request: job.request }
     const onText = (soFar: string) => {
       job.preview = previewText(soFar)
@@ -463,7 +473,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
         if (images) await cropAll(images, parsed.imageRegions, ctx)
         return
       } catch (e) {
-        if (frames.length || !isAppError(e, 'format') || attempt >= 1) throw e
+        if (reader || !isAppError(e, 'format') || attempt >= 1) throw e
       }
     }
   },

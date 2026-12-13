@@ -15,6 +15,7 @@ import {
   Link2,
   Trash2,
   ChevronLeft,
+  ChevronRight,
   User,
   AudioLines,
   ImageOff,
@@ -264,7 +265,7 @@ const missingImagesText = computed(() => {
 // ---------------- 图片（F29）----------------
 // 图片放在正文前面，按裁剪框显示；悬停时可以调整裁剪或恢复原图
 const videoWithoutText = props.job.type === '视频' && props.job.mode === '视觉收藏' && props.job.transcript === ''
-const videoPanel = ref(videoWithoutText && !!props.videoFile && !props.edit)
+const videoPanel = ref((videoWithoutText || props.job.frameTimes !== undefined) && !!props.videoFile && !props.edit)
 const videoPlayer = ref<HTMLVideoElement>()
 const videoUrl = ref(props.videoFile ? URL.createObjectURL(props.videoFile) : '')
 const videoLoadError = ref(false)
@@ -326,11 +327,24 @@ function changeVolume(event: Event) {
 }
 const playTime = ref(0)
 const playDuration = ref(0)
+const marks = computed(() =>
+  (props.job.frameTimes ?? []).filter((t) => Number.isFinite(t) && t >= 0 && t <= playDuration.value),
+)
+const previousMark = computed(() => marks.value.filter((t) => t < playTime.value - 0.05).at(-1))
+const nextMark = computed(() => marks.value.find((t) => t > playTime.value + 0.05))
+function jumpToMark(time?: number) {
+  const player = videoPlayer.value
+  if (!player || time === undefined) return
+  player.pause()
+  player.currentTime = time
+  playTime.value = time
+}
 const videoAspect = ref(16 / 9)
 
 function loadVideoMetadata() {
   const player = videoPlayer.value
   if (!player) return
+  playTime.value = player.currentTime
   playDuration.value = player.duration
   if (player.videoHeight > 0) videoAspect.value = player.videoWidth / player.videoHeight
 }
@@ -2102,7 +2116,7 @@ onBeforeUnmount(() => {
                   @pause="playing = false"
                   @ended="playing = false"
                 />
-                <div class="video-controls">
+                <div class="video-controls" :class="{ marked: marks.length }">
                   <button
                     v-press="'icon'"
                     type="button"
@@ -2113,16 +2127,31 @@ onBeforeUnmount(() => {
                   >
                     <component :is="playing ? Pause : Play" :size="16" />
                   </button>
-                  <input
-                    class="video-progress"
-                    aria-label="视频进度"
-                    type="range"
-                    min="0"
-                    :max="playDuration"
-                    step="0.1"
-                    :value="playTime"
-                    @input="seekFromSlider"
-                  />
+                  <div class="video-track">
+                    <div v-if="marks.length" class="frame-marks">
+                      <button
+                        v-for="(time, i) in marks"
+                        :key="time"
+                        type="button"
+                        class="frame-mark"
+                        :style="{ left: (time / playDuration) * 100 + '%' }"
+                        :title="`关键画面 ${i + 1} · ${playbackTime(time)}`"
+                        :aria-label="`关键画面 ${i + 1}，${time} 秒`"
+                        :aria-current="Math.abs(time - playTime) < 0.05"
+                        @click="jumpToMark(time)"
+                      ></button>
+                    </div>
+                    <input
+                      class="video-progress"
+                      aria-label="视频进度"
+                      type="range"
+                      min="0"
+                      :max="playDuration"
+                      step="0.1"
+                      :value="playTime"
+                      @input="seekFromSlider"
+                    />
+                  </div>
                   <span class="video-clock">{{ playbackTime(playTime) }} / {{ playbackTime(playDuration) }}</span>
                   <div class="video-sound">
                     <button
@@ -2171,6 +2200,31 @@ onBeforeUnmount(() => {
                     <Camera :size="16" aria-hidden="true" />
                   </button>
                 </div>
+                <div v-if="marks.length" class="frame-navigation">
+                  <button
+                    v-press="'icon'"
+                    type="button"
+                    class="video-icon"
+                    aria-label="上一个关键画面"
+                    title="上一个关键画面"
+                    :disabled="previousMark === undefined"
+                    @click="jumpToMark(previousMark)"
+                  >
+                    <ChevronRight class="previous-mark" :size="16" />
+                  </button>
+                  <span>关键画面 {{ marks.length }} 张</span>
+                  <button
+                    v-press="'icon'"
+                    type="button"
+                    class="video-icon"
+                    aria-label="下一个关键画面"
+                    title="下一个关键画面"
+                    :disabled="nextMark === undefined"
+                    @click="jumpToMark(nextMark)"
+                  >
+                    <ChevronRight :size="16" />
+                  </button>
+                </div>
                 <div v-if="videoExpanded" class="video-capture">
                   <span class="frame-count">已截取 {{ frameCount }} 张</span>
                   <button
@@ -2194,7 +2248,10 @@ onBeforeUnmount(() => {
                     : '未保留原视频，只可查看已截取的画面。'
               }}
             </p>
-            <p v-if="videoWithoutText && videoFile && !edit" class="video-status">
+            <p v-if="job.frameTimes?.length === 0" class="video-status">
+              未选到可用画面。{{ job.transcript ? '已按语音整理。' : '可手动截取画面。' }}
+            </p>
+            <p v-else-if="videoWithoutText && videoFile && !edit" class="video-status">
               可以截取喜欢的画面，也可以保留原视频。
             </p>
             <div class="video-heading-row">
@@ -3458,14 +3515,73 @@ button.video-thumb {
 .video-thumb:focus-visible {
   outline: 1px solid var(--accent);
 }
+.video-track {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.frame-marks {
+  position: relative;
+  height: var(--sp-4);
+  margin-inline: var(--sp-2);
+}
+.frame-marks button.frame-mark {
+  position: absolute;
+  transform: translateX(-50%);
+  padding: 0;
+  min-width: 0;
+  width: var(--sp-4);
+  height: var(--sp-4);
+  display: grid;
+  place-items: center;
+  background: transparent;
+  border: 0;
+}
+.frame-mark::before {
+  content: '';
+  width: var(--sp-2);
+  height: var(--sp-2);
+  background: var(--accent);
+  border-radius: 50%;
+}
+.frame-mark:hover::before,
+.frame-mark[aria-current='true']::before {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.previous-mark {
+  transform: rotate(180deg);
+}
+.frame-navigation {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+.video-controls.marked {
+  flex-wrap: wrap;
+  row-gap: var(--sp-1);
+}
+.marked .video-track {
+  order: -1;
+  flex: 0 0 100%;
+}
+.marked .video-clock {
+  margin-inline-end: auto;
+}
 .video-controls input.video-progress {
+  flex: none;
+  width: 100%;
   margin: 0;
 }
 @container (max-width: 340px) {
   .video-controls {
     flex-wrap: wrap;
   }
-  .video-controls input.video-progress {
+  .video-controls .video-track {
     order: -1;
     flex: 0 0 100%;
     width: 100%;

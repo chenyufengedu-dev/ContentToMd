@@ -565,10 +565,12 @@ describe('视频画面', () => {
     await expect(runJob(job, context)).rejects.toMatchObject({ code: 'cancelled' })
     expect(calls.chat).toBe(0)
     context.cancel = new AbortController().signal
+    context.config.services.vision.baseUrl = 'https://vision.example.com'
     context.readVideoFrames = async () => []
     await runJob(job, context)
     expect([calls.asr, calls.chat]).toEqual([2, 1])
     expect(job.frameTimes).toEqual([])
+    expect(calls.urls[0]).toContain('https://vision.example.com/')
     expect(JSON.stringify(calls.bodies)).toContain(CLEANED)
   })
 })

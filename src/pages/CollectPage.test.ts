@@ -658,3 +658,53 @@ it('无声视频草稿重新选择文件前不应删除手写内容', async () =
   expect(root.textContent).toContain('请重新导入')
   expect(clearDraft).not.toHaveBeenCalled()
 })
+
+it('视频画面默认关闭，只在支持的方式下出现，换文件后重新选择', async () => {
+  const { root, pick, config } = await mount()
+  config.services.vision.apiKey = 'test'
+  config.services.asr.apiKey = 'test'
+  config.services.text.apiKey = ''
+  pick('演示.mp4')
+  await flush()
+  const toggle = () => root.querySelector<HTMLInputElement>('.frame-option input')
+  expect(toggle()?.checked).toBe(false)
+  toggle()!.click()
+  await flush()
+  expect(root.querySelector('.actions .primary')?.textContent).toContain('开始处理')
+  clickButton(root, '原文精修')
+  await flush()
+  expect(toggle()).toBeNull()
+  clickButton(root, '视觉收藏')
+  await flush()
+  expect(toggle()?.checked).toBe(false)
+  toggle()!.click()
+  root.querySelector<HTMLButtonElement>('[aria-label="移除文件"]')!.click()
+  await flush()
+  pick('新视频.mp4')
+  await flush()
+  expect(toggle()?.checked).toBe(false)
+})
+
+it('恢复视频后不自动发送画面，重新勾选可复用转写', async () => {
+  const old = newJob('演示.mp4', '视频', '要点提炼')
+  old.frameTimes = [1.11]
+  old.transcript = '已经完成的转写'
+  old.steps[0].status = old.steps[1].status = 'done'
+  vi.mocked(loadDraft).mockResolvedValueOnce({ data: toDraft(old).data, files: {} })
+  const { root, pick, config } = await mount()
+  config.services.vision.apiKey = 'test'
+  clickButton(root, '继续')
+  await flush()
+  pick('演示.mp4')
+  await flush()
+  expect(runJob).not.toHaveBeenCalled()
+  const input = root.querySelector<HTMLInputElement>('.frame-option input')!
+  expect(input.checked).toBe(false)
+  input.click()
+  await flush()
+  root.querySelector<HTMLButtonElement>('.actions .primary')!.click()
+  await flush()
+  const [job, context] = vi.mocked(runJob).mock.calls[0]
+  expect(job.transcript).toBe(old.transcript)
+  expect(context.readVideoFrames).toBeTypeOf('function')
+})

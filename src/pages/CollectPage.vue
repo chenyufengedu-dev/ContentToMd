@@ -25,7 +25,7 @@ import {
   preselectMode,
 } from '../core/note'
 import { resolvePrompts } from '../core/defaultPrompts'
-import { type Job, newImageJob, newJob, newTextJob, runJob } from '../core/pipeline'
+import { type Job, newImageJob, newJob, newTextJob, runJob, supportsVideoFrames } from '../core/pipeline'
 import { parseShareText, type ShareInfo } from '../core/shareText'
 import { readAudioInput } from '../core/audio'
 import { decodeText } from '../core/textFile'
@@ -37,6 +37,7 @@ import { importFailed } from '../core/importMessages'
 import { localImagePaths } from '../core/importNote'
 import pdfWorker from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'
 import { describeError, isAppError, type ErrorCode } from '../core/errors'
+import { readVideoFrames } from '../core/videoFrames'
 import { checkImages, MAX_IMAGES, readPixels, toAiDataUrl, type Rect } from '../core/image'
 import {
   appendUsage,
@@ -131,8 +132,12 @@ const request = ref('')
 const REQUEST_MAX = 500
 const errors = ref<string[]>([])
 const mode = ref<Mode>('要点提炼')
+const includeFrames = ref(false)
+const supportsFrames = computed(() => supportsVideoFrames(fileType.value, mode.value))
+const useFrames = computed(() => supportsFrames.value && includeFrames.value)
 const manualMode = ref<Mode>()
 function chooseMode(m: Mode) {
+  if (m !== mode.value) includeFrames.value = false
   manualMode.value = m
   mode.value = m
   importChosen.value = false
@@ -443,6 +448,7 @@ function onRegionDone(regions: (Rect | null)[]) {
   job.value = null
 }
 function clearFile() {
+  includeFrames.value = false
   if (fileUrl.value) URL.revokeObjectURL(fileUrl.value)
   fileUrl.value = ''
   file.value = null
@@ -519,6 +525,7 @@ async function finishClose() {
 const modeHelp = computed(() => {
   if (importChosen.value) return '保留 Markdown 正文，补充标题、分类、标签和摘要。'
   const video = kind.value === '视频'
+  if (useFrames.value) return `将最多 ${MAX_IMAGES} 张截图和转写文字发给看图服务。截图需手动保存。`
   switch (mode.value) {
     case '视觉收藏':
       return video ? '手动截取画面。有说话声时，只根据语音整理文字。' : '保留图片，描述画面细节，方便以后查找。'
@@ -571,6 +578,15 @@ const itemInfo = computed(() =>
 
 // 开始前检查需要的服务（方案第 8 节“没有配置所需服务”）
 const missingService = computed<ServiceKind | null>(() => {
+  if (useFrames.value) {
+    if (!isServiceConfigured(props.config.services.vision)) return 'vision'
+    if (
+      mode.value === '视觉收藏' ||
+      (job.value?.mode === mode.value && job.value.steps.some((s) => s.id === 'transcribe' && s.status === 'done'))
+    )
+      return null
+    return isServiceConfigured(props.config.services.asr) ? null : 'asr'
+  }
   if (kind.value === '视频' && mode.value === '视觉收藏') return null
   if ((kind.value === '视频' || kind.value === '音频') && mode.value === '提取内容')
     return isServiceConfigured(props.config.services.asr) ? null : 'asr'
@@ -744,6 +760,7 @@ async function run(useDefault = false) {
         isMac && job.value.type === '视频' && f?.name.toLowerCase().endsWith('.mov')
           ? () => readMacMovieAudio(f, cancel)
           : undefined,
+      readVideoFrames: useFrames.value && f ? (signal) => readVideoFrames(f, signal) : undefined,
       videoHasPicture: job.value.type === '视频' ? videoHasPicture : undefined,
       toAiUrl: toAiDataUrl,
       readPixels,
@@ -867,7 +884,7 @@ async function resumeDraft(media?: File) {
   await refreshTags()
   starting.value = false
   if (job.value !== restored || disposed) return
-  if (phase.value === 'drop') await run()
+  if (phase.value === 'drop' && j.frameTimes === undefined) await run()
 }
 function discardDraft() {
   if (!confirmingDrop.value) {
@@ -1211,6 +1228,10 @@ onBeforeUnmount(() => {
             </button>
             <span v-if="autoPicked" class="hint">已按文件类型选择</span>
           </div>
+          <label v-if="supportsFrames" class="frame-option">
+            <input v-model="includeFrames" type="checkbox" :disabled="starting" />
+            结合视频画面整理
+          </label>
           <p v-if="hasContent" class="hint">{{ modeHelp }}</p>
         </div>
 
@@ -1588,6 +1609,17 @@ button.thumb-region {
 .field {
   display: block;
   margin-top: var(--sp-4);
+}
+.frame-option {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-block: var(--sp-2) var(--sp-1);
+  cursor: pointer;
+}
+.frame-option input {
+  margin: 0;
+  accent-color: var(--accent);
 }
 .field-label {
   display: block;
