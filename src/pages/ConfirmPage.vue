@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { vPress } from '../components/pressFeedback'
-import { previewVideoFrames } from '../core/videoFrames'
+import { captureReference, previewVideoFrames } from '../core/videoFrames'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useEditor, EditorContent } from '@tiptap/vue-3'
 import {
@@ -445,17 +445,18 @@ async function showVideo() {
   }
 }
 
-function addReference(time: number) {
-  if (capturing.value || saving.value || addedTimes.value.has(time)) return
-  jumpToMark(time)
-  void captureVideoFrame(time)
-}
-
 async function captureVideoFrame(referenceTime?: number) {
   const video = videoPlayer.value
-  if (!video || capturing.value || saving.value) return
+  if (!video || capturing.value || saving.value || (referenceTime !== undefined && addedTimes.value.has(referenceTime)))
+    return
   capturing.value = true
   try {
+    if (referenceTime !== undefined) {
+      await captureReference(videoUrl.value, referenceTime, videoLoading.signal, (frame) =>
+        saveFrame(frame, video, referenceTime),
+      )
+      return
+    }
     video.pause()
     const deadline = Date.now() + 3000
     while ((video.seeking || video.readyState < 2) && Date.now() < deadline)
@@ -465,32 +466,7 @@ async function captureVideoFrame(referenceTime?: number) {
       videoToast('视频还没定位完成，请重试。', true)
       return
     }
-    const canvas = document.createElement('canvas')
-    canvas.width = video.videoWidth
-    canvas.height = video.videoHeight
-    const context = canvas.getContext('2d')
-    if (!context) throw new Error('未找到画布')
-    const sourceTime = video.currentTime
-    if (referenceTime !== undefined && Math.abs(sourceTime - referenceTime) > 0.05) {
-      videoToast('视频位置已改变，请重新添加。', true)
-      return
-    }
-    const seconds = Math.floor(sourceTime)
-    const caption = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`
-    context.drawImage(video, 0, 0)
-    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
-    if (!blob) throw new Error('未生成画面')
-    if (!disposed && videoPlayer.value === video) {
-      const file = new File([blob], '画面.png', { type: 'image/png' })
-      addVideoFrame({
-        file,
-        caption,
-        sourceTime: referenceTime ?? marks.value.find((time) => Math.abs(time - sourceTime) < 0.01) ?? sourceTime,
-        width: canvas.width,
-        height: canvas.height,
-      })
-      videoToast('截取成功。')
-    }
+    await saveFrame(video, video)
   } catch {
     if (!disposed) videoToast('无法截取当前画面，请重试。', true)
   } finally {
@@ -498,20 +474,44 @@ async function captureVideoFrame(referenceTime?: number) {
   }
 }
 
-const frameUrls = ref<string[]>([])
-watch(
-  videoFrames,
-  (frames) => {
-    frameUrls.value.forEach((url) => URL.revokeObjectURL(url))
-    frameUrls.value = frames.map((frame) => URL.createObjectURL(frame.file))
-  },
-  { deep: true },
-)
+async function saveFrame(video: HTMLVideoElement, player: HTMLVideoElement, referenceTime?: number) {
+  const canvas = document.createElement('canvas')
+  canvas.width = video.videoWidth
+  canvas.height = video.videoHeight
+  const context = canvas.getContext('2d')
+  if (!context) throw new Error('未找到画布')
+  const sourceTime = video.currentTime
+  if (referenceTime !== undefined && Math.abs(sourceTime - referenceTime) > 0.05) {
+    videoToast('视频位置已改变，请重新添加。', true)
+    return
+  }
+  const seconds = Math.floor(sourceTime)
+  const caption = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`
+  context.drawImage(video, 0, 0)
+  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
+  if (!blob) throw new Error('未生成画面')
+  if (!disposed && videoPlayer.value === player) {
+    const file = new File([blob], '画面.png', { type: 'image/png' })
+    addVideoFrame({
+      file,
+      caption,
+      sourceTime: referenceTime ?? marks.value.find((time) => Math.abs(time - sourceTime) < 0.01) ?? sourceTime,
+      width: canvas.width,
+      height: canvas.height,
+    })
+    videoToast('截取成功。')
+  }
+}
+
+// 正文与侧栏复用同一张图片，添加时保留已有缩略图的节点和焦点。
+const frameUrls = computed(() => {
+  const byFile = new Map(pics.map((p, i) => [p.file, picUrls[i]]))
+  return videoFrames.value.map((frame) => byFile.get(frame.file))
+})
 onBeforeUnmount(() => {
   disposed = true
   videoLoading.abort()
   if (videoUrl.value) URL.revokeObjectURL(videoUrl.value)
-  frameUrls.value.forEach((url) => URL.revokeObjectURL(url))
   savedFrameUrls.forEach((url) => URL.revokeObjectURL(url))
 })
 
@@ -2297,12 +2297,12 @@ onBeforeUnmount(() => {
                     <button
                       class="reference-add"
                       type="button"
-                      :disabled="capturing || saving"
-                      :aria-disabled="addedTimes.has(time)"
+                      :class="{ added: addedTimes.has(time) }"
+                      :aria-disabled="capturing || saving || addedTimes.has(time)"
                       :aria-label="addedTimes.has(time) ? `${time} 秒的画面已添加到笔记` : `添加 ${time} 秒的画面`"
                       :title="addedTimes.has(time) ? '已添加到笔记。' : '将软件自动截取的画面保存到笔记。'"
                       @mousedown.prevent
-                      @click="addReference(time)"
+                      @click="captureVideoFrame(time)"
                     >
                       <Transition name="status-swap"
                         ><component :is="addedTimes.has(time) ? Check : Plus" :size="16"
@@ -3491,6 +3491,8 @@ html.mac .expanded-video {
 }
 .video-heading {
   margin: 0;
+  padding-inline-start: var(--sp-2);
+  font-size: inherit;
 }
 .video-heading-row .video-capture-button,
 .video-capture .video-capture-button {
@@ -3518,9 +3520,7 @@ html.mac .expanded-video {
   font-size: var(--fs-sm);
   font-weight: normal;
 }
-.video-heading {
-  font-size: inherit;
-}
+
 .keep-video-option {
   display: flex;
   align-items: center;
@@ -3608,9 +3608,7 @@ button.video-thumb {
   opacity: 1;
   pointer-events: auto;
 }
-.video-thumb:focus-visible {
-  outline: 1px solid var(--accent);
-}
+
 .video-track {
   flex: 1;
   min-width: 0;
@@ -3717,18 +3715,19 @@ button.reference-add:hover:not(:disabled) {
   padding: 1px;
   box-sizing: border-box;
 }
-.reference-add[aria-disabled='true'] {
+.reference-add.added {
   color: var(--ok);
   cursor: default;
 }
 @media (hover: hover) {
-  .reference-item:not(:hover):not(:focus-within) .reference-add[aria-disabled='false'] {
+  .reference-item:not(:hover):not(:focus-within) .reference-add:not(.added) {
     opacity: 0;
     pointer-events: none;
   }
 }
 .reference-frame[aria-current='true'],
-.reference-frame:hover {
+.reference-item:is(:hover, :focus-within) .reference-frame,
+.video-frame:is(:hover, :focus-within) .video-thumb {
   outline: 1px solid var(--accent);
 }
 .expanded-video .reference-grid.strip-leaving {

@@ -129,6 +129,20 @@ async function withVideo<T>(
   }
 }
 
+/** 添加参考图时独立读原帧，避免改变可见播放器的时间和播放状态。 */
+export async function captureReference(
+  url: string,
+  time: number,
+  cancel: AbortSignal,
+  draw: (frame: HTMLVideoElement) => Promise<void>,
+) {
+  await withVideo(url, cancel, async (video, seek) => {
+    if (video.currentTime !== time) await seek(time)
+    check(cancel)
+    await draw(video)
+  })
+}
+
 export async function previewVideoFrames(
   url: string,
   times: number[],

@@ -40,9 +40,9 @@ export function useVideoLayout(dialog: Ref<HTMLDialogElement | undefined>, aspec
     const after = renderedWidth()
     const shifts = rows.map((row, i) => tops[i] - row.getBoundingClientRect().top)
     const grid = root.querySelector<HTMLElement>('.reference-grid')
-    const timing = { duration: opening ? 300 : 260, easing: 'cubic-bezier(0.2,0,0,1)' }
+    const timing = { duration: opening ? 340 : 320, easing: 'cubic-bezier(0.35,0.08,0.35,1)' }
     if (before && after)
-      animations.push(video.animate([{ transform: `scale(${before / after})` }, { transform: 'none' }], timing))
+      animations.push(video.animate([{ transform: `scale(${before / after})` }, { transform: 'scale(1)' }], timing))
     rows.forEach((row, i) =>
       animations.push(row.animate([{ transform: `translateY(${shifts[i]}px)` }, { transform: 'none' }], timing)),
     )
