@@ -27,7 +27,7 @@ import {
 import { resolvePrompts } from '../core/defaultPrompts'
 import { type Job, newImageJob, newJob, newTextJob, runJob, supportsVideoFrames } from '../core/pipeline'
 import { parseShareText, type ShareInfo } from '../core/shareText'
-import { readAudioInput } from '../core/audio'
+import { hasSpeech, readAudioInput } from '../core/audio'
 import { decodeText } from '../core/textFile'
 import FileTypeIcon from '../components/FileTypeIcon.vue'
 import { kindOfName, type FileKind } from '../components/fileKind'
@@ -576,18 +576,25 @@ const itemInfo = computed(() =>
       ].filter(Boolean),
 )
 
+const job = ref<Job | null>(null)
+// 换文件会清空任务。画面模式允许没有口播，切到其他模式时不能绕过语音检查。
+const transcribed = computed(
+  () => !!file.value && job.value?.steps.some((s) => s.id === 'transcribe' && s.status === 'done'),
+)
+const reuseTranscript = computed(
+  () => transcribed.value && (job.value?.mode === mode.value || hasSpeech(job.value?.transcript ?? '')),
+)
+
 // 开始前检查需要的服务（方案第 8 节“没有配置所需服务”）
 const missingService = computed<ServiceKind | null>(() => {
   if (useFrames.value) {
     if (!isServiceConfigured(props.config.services.vision)) return 'vision'
-    if (
-      mode.value === '视觉收藏' ||
-      (job.value?.mode === mode.value && job.value.steps.some((s) => s.id === 'transcribe' && s.status === 'done'))
-    )
-      return null
+    if (mode.value === '视觉收藏' || reuseTranscript.value) return null
     return isServiceConfigured(props.config.services.asr) ? null : 'asr'
   }
   if (kind.value === '视频' && mode.value === '视觉收藏') return null
+  if (reuseTranscript.value)
+    return mode.value === '提取内容' || isServiceConfigured(props.config.services.text) ? null : 'text'
   if ((kind.value === '视频' || kind.value === '音频') && mode.value === '提取内容')
     return isServiceConfigured(props.config.services.asr) ? null : 'asr'
   const need: ServiceKind[] =
@@ -596,7 +603,6 @@ const missingService = computed<ServiceKind | null>(() => {
 })
 
 // ---------------- 处理 ----------------
-const job = ref<Job | null>(null)
 const error = ref<{ code?: ErrorCode; message: string; detail?: string } | null>(null)
 const tagSource = ref({ root: '', tags: [] as string[] })
 const existingTags = computed(() => (tagSource.value.root === notesRoot(props.config) ? tagSource.value.tags : []))
@@ -679,7 +685,7 @@ async function start() {
     } finally {
       starting.value = false
     }
-  } else if (!same) {
+  } else if (!same && !reuseTranscript.value) {
     job.value = reactive(
       images.value.length
         ? newImageJob(
@@ -694,6 +700,7 @@ async function start() {
   const current = job.value!
   if (file.value) current.mediaIdentity = { size: file.value.size, lastModified: file.value.lastModified }
   const input = {
+    mode: importChosen.value ? current.mode : mode.value,
     source: source.value.trim(),
     shareText: share.value?.raw ?? '',
     platform: share.value?.platform ?? '',
@@ -711,6 +718,7 @@ async function start() {
     current.preview = undefined
   }
   Object.assign(current, input)
+  current.frameTimes = useFrames.value ? [] : undefined
   current.collection ??= collectionSnapshot(props.config)
   pendingDraft.value = null
   keepDraft(true)
@@ -798,8 +806,12 @@ function cancel() {
   abort?.abort()
 }
 
-/** 返回修改：保留放入的内容，丢掉这次的处理结果 */
+/** 返回修改时保留已完成的转写，避免重新上传音视频。 */
 function backToEdit() {
+  if (transcribed.value) {
+    phase.value = 'drop'
+    return
+  }
   if (job.value && !hasContent.value) {
     // 恢复的音视频只有转写，没有原文件，保留草稿供重新选择。
     const { data, files } = toDraft(job.value)

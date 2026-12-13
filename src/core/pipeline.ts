@@ -2,7 +2,7 @@
 // 每一步的结果都留在 job 里，重试时从失败的那一步继续，已经付过费的步骤不再重复（方案第 6.2 节）
 
 import { isServiceConfigured, OTHER_DOMAIN_ID, type Config, type collectionSnapshot, type ServiceKind } from './config'
-import { decodeTo16kMono, splitChunks, toWav, cleanTranscript, effectiveLength, wavSeconds } from './audio'
+import { decodeTo16kMono, splitChunks, toWav, cleanTranscript, effectiveLength, hasSpeech, wavSeconds } from './audio'
 import { transcribe, chatJson, type Fetch } from './services'
 import { AppError, isAppError } from './errors'
 import { retryOnRateLimit } from './retry'
@@ -340,7 +340,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
       await recordUsage(job, ctx, 'asr', undefined, seconds)
     }
     const text = texts.join('\n')
-    if (!isVisualVideo(job) && !frameReader(job, ctx) && effectiveLength(text) < 20)
+    if (!isVisualVideo(job) && !frameReader(job, ctx) && !hasSpeech(text))
       throw new AppError(
         'no_speech',
         job.type === '视频' ? '未识别到语音。如需收藏视频画面，请返回选择「视觉收藏」。' : '未识别到语音。',
@@ -377,7 +377,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
         system = buildSystemPrompt(ctx.prompts, job.mode, ctx.config.domains, ctx.existingTags) + frameRules
       }
     }
-    if (!frames.length && job.type === '视频' && job.mode === '要点提炼' && effectiveLength(job.transcript ?? '') < 20)
+    if (!frames.length && job.type === '视频' && job.mode === '要点提炼' && !hasSpeech(job.transcript ?? ''))
       throw new AppError('no_speech', '未识别到语音。如需收藏视频画面，请返回选择「视觉收藏」。')
     if (isVisualVideo(job) && !frames.length) {
       if (job.transcript === '') {

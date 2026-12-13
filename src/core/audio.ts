@@ -147,3 +147,5 @@ export function cleanTranscript(text: string): string {
 export function effectiveLength(text: string): number {
   return text.replace(/[\s\p{P}\p{S}]/gu, '').length
 }
+
+export const hasSpeech = (text: string) => effectiveLength(text) >= 20
