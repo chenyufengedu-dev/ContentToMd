@@ -667,7 +667,12 @@ it('视频画面默认关闭，只在支持的方式下出现，换文件后重�
   pick('演示.mp4')
   await flush()
   const toggle = () => root.querySelector<HTMLInputElement>('.frame-option input')
+  expect(toggle()).toBeNull()
+  expect([...root.querySelectorAll('.mode')].every((button) => button.hasAttribute('title'))).toBe(true)
+  clickButton(root, '视觉收藏')
+  await flush()
   expect(toggle()?.checked).toBe(false)
+  expect(toggle()?.getAttribute('role')).toBe('switch')
   toggle()!.click()
   await flush()
   expect(root.querySelector('.actions .primary')?.textContent).toContain('开始处理')
@@ -681,6 +686,9 @@ it('视频画面默认关闭，只在支持的方式下出现，换文件后重�
   root.querySelector<HTMLButtonElement>('[aria-label="移除文件"]')!.click()
   await flush()
   pick('新视频.mp4')
+  await flush()
+  expect(toggle()).toBeNull()
+  clickButton(root, '视觉收藏')
   await flush()
   expect(toggle()?.checked).toBe(false)
 })
@@ -698,6 +706,9 @@ it('恢复视频后不自动发送画面，重新勾选可复用转写', async (
   pick('演示.mp4')
   await flush()
   expect(runJob).not.toHaveBeenCalled()
+  expect(root.querySelector('.frame-option')).toBeNull()
+  clickButton(root, '视觉收藏')
+  await flush()
   const input = root.querySelector<HTMLInputElement>('.frame-option input')!
   expect(input.checked).toBe(false)
   input.click()
@@ -716,6 +727,8 @@ it.each(['已经完成的教程转写，返回修改整理方式后也不应再�
     config.services.asr.apiKey = 'test'
     config.services.vision.apiKey = 'test'
     pick('教程.mp4')
+    await flush()
+    clickButton(root, '视觉收藏')
     await flush()
     root.querySelector<HTMLInputElement>('.frame-option input')!.click()
     vi.mocked(runJob).mockImplementationOnce(async (job) => {

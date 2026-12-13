@@ -25,7 +25,7 @@ import {
   preselectMode,
 } from '../core/note'
 import { resolvePrompts } from '../core/defaultPrompts'
-import { type Job, newImageJob, newJob, newTextJob, runJob, supportsVideoFrames } from '../core/pipeline'
+import { type Job, newImageJob, newJob, newTextJob, runJob } from '../core/pipeline'
 import { parseShareText, type ShareInfo } from '../core/shareText'
 import { readAudioInput } from '../core/audio'
 import { decodeText } from '../core/textFile'
@@ -133,7 +133,7 @@ const REQUEST_MAX = 500
 const errors = ref<string[]>([])
 const mode = ref<Mode>('要点提炼')
 const includeFrames = ref(false)
-const supportsFrames = computed(() => supportsVideoFrames(fileType.value, mode.value))
+const supportsFrames = computed(() => fileType.value === '视频' && mode.value === '视觉收藏')
 const useFrames = computed(() => supportsFrames.value && includeFrames.value)
 const manualMode = ref<Mode>()
 function chooseMode(m: Mode) {
@@ -534,13 +534,11 @@ async function finishClose() {
   }
 }
 
-const modeHelp = computed(() => {
-  if (importChosen.value) return '保留 Markdown 正文，补充标题、分类、标签和摘要。'
+function modeHelp(m: Mode) {
   const video = kind.value === '视频'
-  if (useFrames.value) return `将最多 ${MAX_IMAGES} 张截图和转写文字发给看图服务。截图需手动保存。`
-  switch (mode.value) {
+  switch (m) {
     case '视觉收藏':
-      return video ? '手动截取画面。有说话声时，只根据语音整理文字。' : '保留图片，描述画面细节，方便以后查找。'
+      return video ? '手动截取想收藏的画面。可结合画面和语音整理笔记。' : '保留图片，描述画面细节，方便以后查找。'
     case '提取内容':
       return kind.value === '图片'
         ? '按图片顺序提取文字，可先框选范围。'
@@ -552,7 +550,7 @@ const modeHelp = computed(() => {
     default:
       return (video ? '只处理语音。' : '') + '提炼结论和具体做法，保留关键条件和例外。'
   }
-})
+}
 const autoPicked = computed(
   () =>
     kind.value && !importChosen.value && mode.value !== manualMode.value && mode.value === preselectMode(kind.value),
@@ -596,11 +594,7 @@ const transcribed = computed(
 
 // 开始前检查需要的服务（方案第 8 节“没有配置所需服务”）
 const missingService = computed<ServiceKind | null>(() => {
-  if (useFrames.value) {
-    if (!isServiceConfigured(props.config.services.vision)) return 'vision'
-    if (mode.value === '视觉收藏' || transcribed.value) return null
-    return isServiceConfigured(props.config.services.asr) ? null : 'asr'
-  }
+  if (useFrames.value) return isServiceConfigured(props.config.services.vision) ? null : 'vision'
   if (kind.value === '视频' && mode.value === '视觉收藏') return null
   if (transcribed.value)
     return mode.value === '提取内容' || isServiceConfigured(props.config.services.text) ? null : 'text'
@@ -1256,7 +1250,9 @@ onBeforeUnmount(() => {
               :class="{ on: mode === m && !importChosen }"
               :aria-pressed="mode === m && !importChosen"
               :disabled="!!kind && !modeAvailable(m, kind)"
-              :title="kind && !modeAvailable(m, kind) ? '视觉收藏需要图片或视频' : undefined"
+              :title="
+                kind && !modeAvailable(m, kind) ? '描述画面细节，方便以后查找。请先放入图片或视频。' : modeHelp(m)
+              "
               @click="chooseMode(m)"
             >
               <component :is="MODE_ICONS[m]" :size="17" aria-hidden="true" />{{ m }}
@@ -1267,18 +1263,25 @@ onBeforeUnmount(() => {
               :class="{ on: importChosen }"
               :aria-pressed="importChosen"
               :disabled="!isMarkdown"
-              :title="isMarkdown ? '导入你写好的笔记：正文不改，只补标签和摘要' : '导入你写好的笔记：先放入 .md 文件'"
+              :title="
+                isMarkdown
+                  ? '导入你写好的笔记：正文不改，只补标签和摘要'
+                  : '保留笔记正文，补充标签和摘要。请先放入 .md 文件。'
+              "
               @click="chooseImport"
             >
               <FileText :size="17" aria-hidden="true" />导入笔记
             </button>
             <span v-if="autoPicked" class="hint">已按文件类型选择</span>
           </div>
-          <label v-if="supportsFrames" class="frame-option">
-            <input v-model="includeFrames" type="checkbox" :disabled="starting" />
+          <label
+            v-if="supportsFrames"
+            class="frame-option"
+            :title="`自动选取最多 ${MAX_IMAGES} 张画面，连同转写文字发给看图服务。只有手动截取的图片会保存到笔记。`"
+          >
+            <input v-model="includeFrames" type="checkbox" role="switch" :disabled="starting" />
             结合视频画面整理
           </label>
-          <p v-if="hasContent" class="hint">{{ modeHelp }}</p>
         </div>
 
         <label class="field">
@@ -1657,6 +1660,7 @@ button.thumb-region {
   margin-top: var(--sp-4);
 }
 .frame-option {
+  width: fit-content;
   display: flex;
   align-items: center;
   gap: var(--sp-2);
@@ -1664,8 +1668,33 @@ button.thumb-region {
   cursor: pointer;
 }
 .frame-option input {
+  appearance: none;
   margin: 0;
-  accent-color: var(--accent);
+  width: var(--h-md);
+  height: var(--sp-5);
+  padding: 2px;
+  background: var(--line-strong);
+  border-radius: var(--sp-5);
+  cursor: inherit;
+}
+.frame-option input::before {
+  content: '';
+  display: block;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: var(--card);
+}
+.frame-option input:checked {
+  background: var(--accent);
+}
+.frame-option input:checked::before {
+  transform: translateX(100%);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .frame-option input::before {
+    transition: transform 150ms ease;
+  }
 }
 .field-label {
   display: block;

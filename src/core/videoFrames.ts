@@ -104,13 +104,15 @@ function waitVideo(video: HTMLVideoElement, event: 'loadeddata' | 'seeked', canc
   })
 }
 
-/** 只保留最多 160 张灰度小图（960 KiB），选定时间后逐帧压缩。无法解码时返回空数组。 */
-export async function readVideoFrames(file: File, cancel: AbortSignal): Promise<VideoFrame[]> {
+async function withVideo<T>(
+  url: string,
+  cancel: AbortSignal,
+  read: (video: HTMLVideoElement, seek: (time: number) => Promise<void>) => Promise<T>,
+) {
   check(cancel)
   const video = document.createElement('video')
   video.muted = video.playsInline = true
   video.preload = 'auto'
-  const url = URL.createObjectURL(file)
   const seek = (t: number) =>
     waitVideo(video, 'seeked', cancel, () => {
       video.currentTime = t
@@ -119,43 +121,71 @@ export async function readVideoFrames(file: File, cancel: AbortSignal): Promise<
     await waitVideo(video, 'loadeddata', cancel, () => {
       video.src = url
     })
-    const d = video.duration
-    if (!Number.isFinite(d) || d <= 0 || !video.videoWidth || !video.videoHeight) return []
-    const n = Math.min(160, Math.ceil(d / (d < 40 ? 0.45 : d < 180 ? 1.3 : 2)))
-    const canvas = new OffscreenCanvas(W, H)
-    const g = canvas.getContext('2d', { willReadFrequently: true })
-    if (!g) return []
-    const samples: Sample[] = []
-    for (let i = 0; i < n; i++) {
-      const t = ((i + 0.5) * d) / n
-      await seek(t)
-      g.drawImage(video, 0, 0, W, H)
-      samples.push(feature(t, g.getImageData(0, 0, W, H).data))
-    }
-    const times = choose(samples, d)
-    const result: VideoFrame[] = []
-    let remaining = MAX_URL_BYTES
+    return await read(video, seek)
+  } finally {
+    video.pause()
+    video.removeAttribute('src')
+    video.load()
+  }
+}
+
+export async function previewVideoFrames(
+  url: string,
+  times: number[],
+  cancel: AbortSignal,
+  show: (time: number, data: string) => void,
+) {
+  await withVideo(url, cancel, async (video, seek) => {
     for (const time of times) {
       if (video.currentTime !== time) await seek(time)
-      for (const edge of [AI_LONG_EDGE, Math.floor(AI_LONG_EDGE / 2)]) {
-        check(cancel)
-        const data = await encodeAiImage(video, video.videoWidth, video.videoHeight, edge)
-        check(cancel)
-        if (data.length > remaining) continue
-        result.push({ time: Number(time.toFixed(2)), url: data })
-        remaining -= data.length
-        break
-      }
+      const data = await encodeAiImage(video, video.videoWidth, video.videoHeight, 192)
+      check(cancel)
+      show(time, data)
     }
-    return result
+  })
+}
+
+/** 只保留最多 160 张灰度小图（960 KiB），选定时间后逐帧压缩。无法解码时返回空数组。 */
+export async function readVideoFrames(file: File, cancel: AbortSignal): Promise<VideoFrame[]> {
+  check(cancel)
+  const url = URL.createObjectURL(file)
+  try {
+    return await withVideo(url, cancel, async (video, seek) => {
+      const d = video.duration
+      if (!Number.isFinite(d) || d <= 0 || !video.videoWidth || !video.videoHeight) return []
+      const n = Math.min(160, Math.ceil(d / (d < 40 ? 0.45 : d < 180 ? 1.3 : 2)))
+      const canvas = new OffscreenCanvas(W, H)
+      const g = canvas.getContext('2d', { willReadFrequently: true })
+      if (!g) return []
+      const samples: Sample[] = []
+      for (let i = 0; i < n; i++) {
+        const t = ((i + 0.5) * d) / n
+        await seek(t)
+        g.drawImage(video, 0, 0, W, H)
+        samples.push(feature(t, g.getImageData(0, 0, W, H).data))
+      }
+      const times = choose(samples, d)
+      const result: VideoFrame[] = []
+      let remaining = MAX_URL_BYTES
+      for (const time of times) {
+        if (video.currentTime !== time) await seek(time)
+        for (const edge of [AI_LONG_EDGE, Math.floor(AI_LONG_EDGE / 2)]) {
+          check(cancel)
+          const data = await encodeAiImage(video, video.videoWidth, video.videoHeight, edge)
+          check(cancel)
+          if (data.length > remaining) continue
+          result.push({ time: Number(time.toFixed(2)), url: data })
+          remaining -= data.length
+          break
+        }
+      }
+      return result
+    })
   } catch (error) {
     check(cancel)
     if (error instanceof DOMException) return []
     throw error
   } finally {
-    video.pause()
-    video.removeAttribute('src')
-    video.load()
     URL.revokeObjectURL(url)
   }
 }

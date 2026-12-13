@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { vPress } from '../components/pressFeedback'
+import { previewVideoFrames } from '../core/videoFrames'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useEditor, EditorContent } from '@tiptap/vue-3'
 import {
@@ -164,6 +165,9 @@ const form = reactive({
 })
 const created = props.edit?.meta.created || today()
 /** 内容来自语音转写（只有音频、视频）；文字、文档、图片不是 */
+const mediaSource = computed(() =>
+  props.job.frameTimes?.length ? (props.job.transcript?.trim() ? '语音与画面' : '视频画面') : '语音转写',
+)
 const fromSpeech = props.job.type === '音频' || props.job.type === '视频'
 const attachmentPicker = ref<HTMLInputElement>()
 const inlineImagePicker = ref<HTMLInputElement>()
@@ -330,6 +334,21 @@ const playDuration = ref(0)
 const marks = computed(() =>
   (props.job.frameTimes ?? []).filter((t) => Number.isFinite(t) && t >= 0 && t <= playDuration.value),
 )
+const referencesOpen = ref(false)
+const previews = ref<Record<number, string>>({})
+watch([referencesOpen, videoPanel, videoUrl, marks], async ([open, panel, url, times], _, onCleanup) => {
+  previews.value = {}
+  if (!open || !panel || !url || !times.length || typeof OffscreenCanvas === 'undefined') return
+  const controller = new AbortController()
+  onCleanup(() => controller.abort())
+  try {
+    await previewVideoFrames(url, times, controller.signal, (time, data) => {
+      previews.value[time] = data
+    })
+  } catch {
+    // 缩略图不可用时仍可按时间定位原视频。
+  }
+})
 const previousMark = computed(() => marks.value.filter((t) => t < playTime.value - 0.05).at(-1))
 const nextMark = computed(() => marks.value.find((t) => t > playTime.value + 0.05))
 function jumpToMark(time?: number) {
@@ -1880,7 +1899,7 @@ onBeforeUnmount(() => {
           <span class="meta meta-source"
             ><Video :size="14" aria-hidden="true" /><span class="meta-source-parts"
               ><span
-                v-for="(part, idx) in [job.fileName, duration, fromSpeech && '语音转写', created].filter(Boolean)"
+                v-for="(part, idx) in [job.fileName, duration, fromSpeech && mediaSource, created].filter(Boolean)"
                 :key="idx"
                 >{{ part }}</span
               ></span
@@ -2116,7 +2135,7 @@ onBeforeUnmount(() => {
                   @pause="playing = false"
                   @ended="playing = false"
                 />
-                <div class="video-controls" :class="{ marked: marks.length }">
+                <div class="video-controls">
                   <button
                     v-press="'icon'"
                     type="button"
@@ -2128,26 +2147,14 @@ onBeforeUnmount(() => {
                     <component :is="playing ? Pause : Play" :size="16" />
                   </button>
                   <div class="video-track">
-                    <div v-if="marks.length" class="frame-marks">
-                      <button
-                        v-for="(time, i) in marks"
-                        :key="time"
-                        type="button"
-                        class="frame-mark"
-                        :style="{ left: (time / playDuration) * 100 + '%' }"
-                        :title="`关键画面 ${i + 1} · ${playbackTime(time)}`"
-                        :aria-label="`关键画面 ${i + 1}，${time} 秒`"
-                        :aria-current="Math.abs(time - playTime) < 0.05"
-                        @click="jumpToMark(time)"
-                      ></button>
-                    </div>
                     <input
                       class="video-progress"
+                      :style="{ '--played': (playDuration ? (100 * playTime) / playDuration : 0) + '%' }"
                       aria-label="视频进度"
                       type="range"
                       min="0"
                       :max="playDuration"
-                      step="0.1"
+                      step="0.01"
                       :value="playTime"
                       @input="seekFromSlider"
                     />
@@ -2202,6 +2209,15 @@ onBeforeUnmount(() => {
                 </div>
                 <div v-if="marks.length" class="frame-navigation">
                   <button
+                    type="button"
+                    class="reference-toggle"
+                    :aria-expanded="referencesOpen"
+                    title="点击画面定位到原视频，手动截取后才会保存到笔记。"
+                    @click="referencesOpen = !referencesOpen"
+                  >
+                    <ChevronRight :size="16" aria-hidden="true" />AI 参考画面 {{ marks.length }} 张
+                  </button>
+                  <button
                     v-press="'icon'"
                     type="button"
                     class="video-icon"
@@ -2212,7 +2228,7 @@ onBeforeUnmount(() => {
                   >
                     <ChevronRight class="previous-mark" :size="16" />
                   </button>
-                  <span>关键画面 {{ marks.length }} 张</span>
+
                   <button
                     v-press="'icon'"
                     type="button"
@@ -2223,6 +2239,20 @@ onBeforeUnmount(() => {
                     @click="jumpToMark(nextMark)"
                   >
                     <ChevronRight :size="16" />
+                  </button>
+                </div>
+                <div v-if="referencesOpen && marks.length" class="reference-grid">
+                  <button
+                    v-for="time in marks"
+                    :key="time"
+                    type="button"
+                    class="reference-frame"
+                    :aria-current="Math.abs(time - playTime) < 0.05"
+                    :aria-label="`定位到 ${time} 秒`"
+                    @click="jumpToMark(time)"
+                  >
+                    <img v-if="previews[time]" :src="previews[time]" alt="" />
+                    {{ playbackTime(time) }}
                   </button>
                 </div>
                 <div v-if="videoExpanded" class="video-capture">
@@ -2404,7 +2434,7 @@ onBeforeUnmount(() => {
                 </div>
                 <div v-if="fromSpeech && !edit" class="fact">
                   <dt><Mic :size="16" />内容来自</dt>
-                  <dd>语音转写</dd>
+                  <dd>{{ mediaSource }}</dd>
                 </div>
                 <div v-if="sourceLink || edit" class="fact" :class="{ 'editing-source': sourceEdit !== null }">
                   <dt><Link2 :size="16" />来源链接</dt>
@@ -3521,34 +3551,57 @@ button.video-thumb {
   display: flex;
   flex-direction: column;
 }
-.frame-marks {
-  position: relative;
-  height: var(--sp-4);
-  margin-inline: var(--sp-2);
+.reference-toggle {
+  padding-inline: var(--sp-1);
+  border-color: transparent;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  margin-right: auto;
+  color: var(--muted);
+  white-space: nowrap;
 }
-.frame-marks button.frame-mark {
-  position: absolute;
-  transform: translateX(-50%);
-  padding: 0;
-  min-width: 0;
-  width: var(--sp-4);
-  height: var(--sp-4);
+.reference-toggle[aria-expanded='true'] svg {
+  transform: rotate(90deg);
+}
+.reference-grid {
   display: grid;
-  place-items: center;
-  background: transparent;
-  border: 0;
+  grid-template-columns: repeat(auto-fit, minmax(64px, 1fr));
+  gap: var(--sp-2);
+  margin-block: var(--sp-2);
+
+  padding: 2px;
 }
-.frame-mark::before {
-  content: '';
-  width: var(--sp-2);
-  height: var(--sp-2);
-  background: var(--accent);
-  border-radius: 50%;
+.reference-frame {
+  height: auto;
+  display: grid;
+  justify-items: center;
+  width: 100%;
+  min-width: 0;
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  padding: var(--sp-1);
+  gap: var(--sp-1);
+  color: var(--muted);
+  border-radius: var(--radius-md);
+  background: var(--card-muted);
 }
-.frame-mark:hover::before,
-.frame-mark[aria-current='true']::before {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
+.reference-frame img {
+  width: 100%;
+  height: 64px;
+  object-fit: contain;
+}
+.reference-frame[aria-current='true'],
+.reference-frame:hover {
+  outline: 1px solid var(--accent);
+  color: var(--accent);
+}
+.expanded-video .video-unit:has(.reference-grid) {
+  width: min(100%, max(704px, calc(65vh * var(--video-aspect))));
+}
+.expanded-video .video-unit:has(.reference-grid) .video-player {
+  max-height: max(160px, calc(90vh - 330px));
+  object-fit: contain;
 }
 .previous-mark {
   transform: rotate(180deg);
@@ -3561,18 +3614,25 @@ button.video-thumb {
   font-size: var(--fs-sm);
   color: var(--muted);
 }
-.video-controls.marked {
-  flex-wrap: wrap;
-  row-gap: var(--sp-1);
+.video-progress::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: var(--radius-md);
+  background: linear-gradient(to right, var(--accent) var(--played), var(--line-strong) var(--played));
 }
-.marked .video-track {
-  order: -1;
-  flex: 0 0 100%;
-}
-.marked .video-clock {
-  margin-inline-end: auto;
+.video-progress::-webkit-slider-thumb {
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  margin-top: -4px;
+  border-radius: 50%;
+  background: var(--accent);
+  border: 2px solid var(--card);
 }
 .video-controls input.video-progress {
+  appearance: none;
+  height: var(--sp-5);
+  cursor: pointer;
+  background: transparent;
   flex: none;
   width: 100%;
   margin: 0;
