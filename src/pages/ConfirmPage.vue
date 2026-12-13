@@ -423,6 +423,12 @@ async function showVideo() {
   }
 }
 
+function addReference(time: number) {
+  if (capturing.value || saving.value) return
+  jumpToMark(time)
+  void captureVideoFrame()
+}
+
 async function captureVideoFrame() {
   const video = videoPlayer.value
   if (!video || capturing.value || saving.value) return
@@ -2242,18 +2248,28 @@ onBeforeUnmount(() => {
                   </button>
                 </div>
                 <div v-if="referencesOpen && marks.length" class="reference-grid">
-                  <button
-                    v-for="time in marks"
-                    :key="time"
-                    type="button"
-                    class="reference-frame"
-                    :aria-current="Math.abs(time - playTime) < 0.05"
-                    :aria-label="`定位到 ${time} 秒`"
-                    @click="jumpToMark(time)"
-                  >
-                    <img v-if="previews[time]" :src="previews[time]" alt="" />
-                    {{ playbackTime(time) }}
-                  </button>
+                  <div v-for="time in marks" :key="time" class="reference-item">
+                    <button
+                      type="button"
+                      class="reference-frame"
+                      :aria-current="Math.abs(time - playTime) < 0.05"
+                      :aria-label="`定位到 ${time} 秒`"
+                      @click="jumpToMark(time)"
+                    >
+                      <img v-if="previews[time]" :src="previews[time]" alt="" />
+                      <span>{{ playbackTime(time) }}</span>
+                    </button>
+                    <button
+                      class="reference-add"
+                      type="button"
+                      :disabled="capturing || saving"
+                      :aria-label="`添加 ${time} 秒的画面`"
+                      title="添加到已截取画面"
+                      @click="addReference(time)"
+                    >
+                      <Plus :size="14" />
+                    </button>
+                  </div>
                 </div>
                 <div v-if="videoExpanded" class="video-capture">
                   <span class="frame-count">已截取 {{ frameCount }} 张</span>
@@ -3572,24 +3588,50 @@ button.video-thumb {
 
   padding: 2px;
 }
-.reference-frame {
-  height: auto;
-  display: grid;
-  justify-items: center;
-  width: 100%;
+.reference-item {
+  position: relative;
   min-width: 0;
+}
+.reference-frame {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  width: 100%;
+  height: 100%;
+  min-height: 24px;
+  overflow: hidden;
   font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
-  padding: var(--sp-1);
-  gap: var(--sp-1);
+  padding: 0;
   color: var(--muted);
   border-radius: var(--radius-md);
   background: var(--card-muted);
 }
 .reference-frame img {
   width: 100%;
-  height: 64px;
+  height: auto;
+  max-height: 96px;
   object-fit: contain;
+  margin: auto;
+}
+.reference-frame span {
+  line-height: 24px;
+  padding-right: 20px;
+  text-align: center;
+}
+.reference-add {
+  position: absolute;
+  bottom: 1px;
+  right: 1px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  border-radius: var(--radius-md);
 }
 .reference-frame[aria-current='true'],
 .reference-frame:hover {

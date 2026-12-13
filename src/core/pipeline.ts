@@ -21,6 +21,7 @@ import { autoCrop, type Pixels, type Rect } from './image'
 import refineRetry from '../prompts/_精修重试.md?raw'
 import frameRules from '../prompts/_视频画面.md?raw'
 import type { VideoFrame } from './videoFrames'
+import visualFrames from '../prompts/_视频视觉收藏.md?raw'
 import visualSpeech from '../prompts/_视频口播.md?raw'
 import { usesDefaultPrompt } from './defaultPrompts'
 import type { RecoveryMedia } from './noteRecovery'
@@ -384,7 +385,11 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
       step.note = frames.length ? `已选取 ${frames.length} 张画面` : '未选到可用画面'
       ctx.onUpdate()
       if (frames.length) {
-        system = buildSystemPrompt(ctx.prompts, job.mode, ctx.config.domains, ctx.existingTags) + frameRules
+        const framePrompts =
+          isVisualVideo(job) && usesDefaultPrompt(ctx.prompts, '视觉收藏')
+            ? { ...ctx.prompts, 视觉收藏: visualFrames }
+            : ctx.prompts
+        system = buildSystemPrompt(framePrompts, job.mode, ctx.config.domains, ctx.existingTags) + frameRules
       }
     }
     if (

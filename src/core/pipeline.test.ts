@@ -550,6 +550,19 @@ it('默认要点提炼去掉重复总标题，开场反问不单独占一节，�
 })
 
 describe('视频画面', () => {
+  it('视频视觉收藏将参数并入主题，省去图片文字框', async () => {
+    const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
+    const context = ctx(fetch)
+    context.config.services.asr.apiKey = 'test'
+    context.config.services.vision.apiKey = 'test'
+    context.readVideoFrames = async () => [{ time: 1.11, url: 'data:image/jpeg;base64,TEST' }]
+    const job = jobAfterExtract()
+    job.mode = '视觉收藏'
+    await runJob(job, context)
+    expect(JSON.stringify(calls.bodies)).not.toContain('[!info]- 图片中的文字')
+    expect(JSON.stringify(calls.bodies)).toContain('融入对应主题')
+  })
+
   it('一次发送时间、画面和口播，任务只保留时间', async () => {
     const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
     const context = ctx(fetch)

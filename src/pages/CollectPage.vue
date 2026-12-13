@@ -1670,8 +1670,8 @@ button.thumb-region {
 .frame-option input {
   appearance: none;
   margin: 0;
-  width: var(--h-md);
-  height: var(--sp-5);
+  width: 32px;
+  height: 18px;
   padding: 2px;
   background: var(--line-strong);
   border-radius: var(--sp-5);
@@ -1680,8 +1680,8 @@ button.thumb-region {
 .frame-option input::before {
   content: '';
   display: block;
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
   border-radius: 50%;
   background: var(--card);
 }

@@ -1902,4 +1902,15 @@ it('点击关键画面和前后切换精确定位并暂停，不自动截取附�
   expect(video.currentTime).toBe(1.11)
   expect(pause).toHaveBeenCalledTimes(3)
   expect(view.root.querySelector('.video-heading-row .frame-count')?.textContent?.trim()).toBe('0 张')
+  Object.defineProperties(video, { videoWidth: { value: 640 }, videoHeight: { value: 360 }, readyState: { value: 2 } })
+  const drawImage = vi.fn()
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    drawImage,
+  } as unknown as CanvasRenderingContext2D)
+  vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback) => callback(new Blob(['frame'])))
+  view.root.querySelectorAll<HTMLButtonElement>('.reference-add')[1].click()
+  await view.flush()
+  expect(video.currentTime).toBe(6.01)
+  expect(drawImage).toHaveBeenCalledWith(video, 0, 0)
+  expect(view.root.querySelector('.video-heading-row .frame-count')?.textContent?.trim()).toBe('1 张')
 })

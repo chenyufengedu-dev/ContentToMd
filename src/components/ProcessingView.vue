@@ -81,9 +81,17 @@ const visibleSteps = computed(() => {
 const isAuthError = computed(() => props.error?.code === 'auth')
 /** 文件本身的问题（读不出声音、没有语音、图片里没有文字），重试多少次都一样，只给“返回修改” */
 const canRetry = computed(() => !['decode', 'no_speech', 'no_text', 'too_long'].includes(props.error?.code ?? ''))
-function elapsed(s: { startedAt?: number; endedAt?: number }) {
-  if (!s.startedAt) return ''
-  return `${Math.round(((s.endedAt ?? props.now) - s.startedAt) / 1000)} 秒`
+function stepText(step: Job['steps'][number]) {
+  if (step.status === 'failed') return '失败'
+  if (step.status !== 'running' && step.status !== 'done') return ''
+  const seconds = step.startedAt ? Math.max(0, Math.round(((step.endedAt ?? props.now) - step.startedAt) / 1000)) : 0
+  if (step.status === 'done') return `用时 ${seconds} 秒`
+  return [step.startedAt ? `已用时 ${seconds} 秒` : '', step.note].filter(Boolean).join('，')
+}
+function parts(step: Job['steps'][number]) {
+  return stepText(step)
+    .split(/(\d+)/)
+    .map((text) => ({ text, digits: /^\d+$/.test(text) }))
 }
 </script>
 
@@ -124,15 +132,23 @@ function elapsed(s: { startedAt?: number; endedAt?: number }) {
         <li v-for="s in visibleSteps" :key="s.id" class="step" :class="s.status">
           <svg class="ring" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" /></svg>
           <span class="step-name">{{ s.status === 'running' ? `正在${STEP_LABELS[s.id]}` : STEP_LABELS[s.id] }}</span>
-          <span class="step-time">{{
-            s.status === 'running'
-              ? [s.startedAt ? `已用时 ${elapsed(s)}` : '', s.note].filter(Boolean).join('，')
-              : s.status === 'failed'
-                ? '失败'
-                : s.status === 'done'
-                  ? `用时 ${elapsed(s)}`
-                  : ''
-          }}</span>
+          <span class="step-time">
+            <template v-for="(part, index) in parts(s)" :key="index">
+              <span v-if="part.digits" class="counter" :aria-label="part.text">
+                <span
+                  v-for="(digit, position) in part.text"
+                  :key="part.text.length - position"
+                  class="wheel"
+                  aria-hidden="true"
+                >
+                  <Transition name="roll"
+                    ><span :key="digit">{{ digit }}</span></Transition
+                  >
+                </span>
+              </span>
+              <template v-else>{{ part.text }}</template>
+            </template>
+          </span>
         </li>
       </ol>
 
@@ -249,18 +265,40 @@ function elapsed(s: { startedAt?: number; endedAt?: number }) {
 .sk-l {
   height: 7px;
 }
-/* 很淡、很窄的光泽缓缓扫过骨架 */
-.skeleton.shimmer::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(100deg, transparent 40%, rgb(255 255 255 / 55%) 50%, transparent 60%);
-  transform: translateX(-100%);
-  animation: shimmer 2.4s ease-in-out infinite;
+.counter {
+  display: inline-flex;
+  vertical-align: bottom;
+  font-variant-numeric: tabular-nums;
 }
-@keyframes shimmer {
-  to {
-    transform: translateX(100%);
+.wheel {
+  display: inline-grid;
+  overflow: hidden;
+}
+.wheel > span {
+  grid-area: 1/1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .roll-enter-active,
+  .roll-leave-active {
+    transition: transform 220ms ease-out;
+  }
+  .roll-enter-from {
+    transform: translateY(100%);
+  }
+  .roll-leave-to {
+    transform: translateY(-100%);
+  }
+  .shimmer :is(.sk-h, .sk-l) {
+    animation: breathe 2.6s ease-in-out infinite;
+  }
+}
+@keyframes breathe {
+  0%,
+  100% {
+    opacity: 0.6;
+  }
+  50% {
+    opacity: 1;
   }
 }
 /* “正在生成”：还没出字时在框的正中 */
