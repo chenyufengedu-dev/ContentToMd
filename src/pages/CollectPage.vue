@@ -27,7 +27,7 @@ import {
 import { resolvePrompts } from '../core/defaultPrompts'
 import { type Job, newImageJob, newJob, newTextJob, runJob, supportsVideoFrames } from '../core/pipeline'
 import { parseShareText, type ShareInfo } from '../core/shareText'
-import { hasSpeech, readAudioInput } from '../core/audio'
+import { readAudioInput } from '../core/audio'
 import { decodeText } from '../core/textFile'
 import FileTypeIcon from '../components/FileTypeIcon.vue'
 import { kindOfName, type FileKind } from '../components/fileKind'
@@ -48,10 +48,10 @@ import {
   listVaultTags,
   loadDraft,
   prepareImportNote,
-  readMacMovieAudio,
+  readMovieAudio,
   saveDraft,
 } from '../shell/tauri'
-import { collectShortcut, hasPrimaryModifier, isMac } from '../shell/platform'
+import { collectShortcut, hasPrimaryModifier, isMac, isWindows } from '../shell/platform'
 import { fromDraft, toDraft, type DraftData } from '../core/draft'
 import NoticeDialog from '../components/NoticeDialog.vue'
 import { toast } from '../components/useToast'
@@ -513,6 +513,11 @@ async function finishClose() {
         }
       }
     }
+    // 窗口提前销毁会使系统转码来不及释放临时文件。
+    if (isWindows && movieRead) {
+      cancel()
+      await movieRead.catch(() => {})
+    }
     // 恢复之前的页面，让它的未保存提示可见。
     cancelClose()
     await nextTick()
@@ -577,23 +582,20 @@ const itemInfo = computed(() =>
 )
 
 const job = ref<Job | null>(null)
-// 换文件会清空任务。画面模式允许没有口播，切到其他模式时不能绕过语音检查。
+// 换文件会清空任务。转写能否用于本次整理，由整理步骤按当前方式判断。
 const transcribed = computed(
   () => !!file.value && job.value?.steps.some((s) => s.id === 'transcribe' && s.status === 'done'),
-)
-const reuseTranscript = computed(
-  () => transcribed.value && (job.value?.mode === mode.value || hasSpeech(job.value?.transcript ?? '')),
 )
 
 // 开始前检查需要的服务（方案第 8 节“没有配置所需服务”）
 const missingService = computed<ServiceKind | null>(() => {
   if (useFrames.value) {
     if (!isServiceConfigured(props.config.services.vision)) return 'vision'
-    if (mode.value === '视觉收藏' || reuseTranscript.value) return null
+    if (mode.value === '视觉收藏' || transcribed.value) return null
     return isServiceConfigured(props.config.services.asr) ? null : 'asr'
   }
   if (kind.value === '视频' && mode.value === '视觉收藏') return null
-  if (reuseTranscript.value)
+  if (transcribed.value)
     return mode.value === '提取内容' || isServiceConfigured(props.config.services.text) ? null : 'text'
   if ((kind.value === '视频' || kind.value === '音频') && mode.value === '提取内容')
     return isServiceConfigured(props.config.services.asr) ? null : 'asr'
@@ -612,6 +614,7 @@ async function refreshTags() {
   if (root === notesRoot(props.config)) tagSource.value = { root, tags }
 }
 let abort: AbortController | null = null
+let movieRead: ReturnType<typeof readMovieAudio> | undefined
 const now = ref(Date.now())
 let ticker: number | undefined
 
@@ -685,7 +688,7 @@ async function start() {
     } finally {
       starting.value = false
     }
-  } else if (!same && !reuseTranscript.value) {
+  } else if (!same && !transcribed.value) {
     job.value = reactive(
       images.value.length
         ? newImageJob(
@@ -759,8 +762,8 @@ async function run(useDefault = false) {
   try {
     const cancel = abort.signal
     // 长视频先按块送入系统转换器，避免同时持有整个视频和解码缓冲区。
-    // 2～4 分钟样本的收益不稳定，暂以 5 分钟为界（见进度中的双路径实测）。
-    const longVideo = (duration.value ?? 0) >= 5 * 60
+    // 两端按各自的桌面实测选择分界（见进度中的取声对照）。
+    const longVideo = (isMac || isWindows) && (duration.value ?? 0) >= (isMac ? 5 : 2) * 60
     await runJob(job.value, {
       config: props.config,
       prompts,
@@ -768,8 +771,14 @@ async function run(useDefault = false) {
       fetch: httpFetch,
       readFile: () => readAudioInput(f!, cancel),
       systemAudio:
-        isMac && isTauri() && job.value.type === '视频' && f && (longVideo || f.name.toLowerCase().endsWith('.mov'))
-          ? { preferred: longVideo, read: () => readMacMovieAudio(f, cancel) }
+        isTauri() && job.value.type === '视频' && f && (longVideo || (isMac && f.name.toLowerCase().endsWith('.mov')))
+          ? {
+              preferred: longVideo,
+              read: () =>
+                (movieRead = readMovieAudio(f, cancel).finally(() => {
+                  movieRead = undefined
+                })),
+            }
           : undefined,
       readVideoFrames: useFrames.value && f ? (signal) => readVideoFrames(f, signal) : undefined,
       videoHasPicture: job.value.type === '视频' ? videoHasPicture : undefined,

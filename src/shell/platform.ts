@@ -1,3 +1,4 @@
+export const isWindows = navigator.platform.startsWith('Win')
 export const isMac = navigator.platform.startsWith('Mac')
 export const trashName = isMac ? '废纸篓' : '回收站'
 export const systemTrashName = isMac ? trashName : `Windows ${trashName}`

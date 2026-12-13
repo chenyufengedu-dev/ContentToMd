@@ -609,6 +609,7 @@ dependencies = [
  "trash",
  "walkdir",
  "windows",
+ "windows-future",
 ]
 
 [[package]]

@@ -709,50 +709,55 @@ it('恢复视频后不自动发送画面，重新勾选可复用转写', async (
   expect(context.readVideoFrames).toBeTypeOf('function')
 })
 
-it('视频整理失败后返回修改，切换提取内容复用转写，换视频则必须重新转写', async () => {
-  const { root, pick, config } = await mount()
-  config.services.asr.apiKey = 'test'
-  config.services.vision.apiKey = 'test'
-  pick('教程.mp4')
-  await flush()
-  root.querySelector<HTMLInputElement>('.frame-option input')!.click()
-  const transcript = '已经完成的教程转写，返回修改整理方式后也不应再次发送音频。'
-  vi.mocked(runJob).mockImplementationOnce(async (job) => {
-    job.steps[0].status = job.steps[1].status = 'done'
-    job.steps[2].status = 'failed'
-    job.transcript = transcript
-    job.frameTimes = [1.11]
-    throw new Error('整理中断')
-  })
-  root.querySelector<HTMLButtonElement>('.start')!.click()
-  await vi.waitFor(() => expect(root.textContent).toContain('返回修改'))
-  clickButton(root, '返回修改')
-  await flush()
-  clickButton(root, '提取内容')
-  config.services.asr.apiKey = ''
-  await flush()
-  expect(root.querySelector('.start')!.textContent).toContain('开始处理')
-  root.querySelector<HTMLButtonElement>('.start')!.click()
-  await flush()
-  const [job, context] = vi.mocked(runJob).mock.calls[1]
-  expect(job.mode).toBe('提取内容')
-  expect(job.transcript).toBe(transcript)
-  expect(job.steps.map((s) => s.status)).toEqual(['done', 'done', 'pending'])
-  expect(job.frameTimes).toBeUndefined()
-  expect(context.readVideoFrames).toBeUndefined()
-  clickButton(root, '返回修改')
-  await flush()
-  pick('其他.mp4')
-  await flush()
-  expect(root.textContent).toContain('尚未配置语音转写服务')
-})
+it.each(['已经完成的教程转写，返回修改整理方式后也不应再次发送音频。', '简短口播'])(
+  '视频整理失败返回修改，切换提取内容复用转写，换文件重新转写（%s）',
+  async (transcript) => {
+    const { root, pick, config } = await mount()
+    config.services.asr.apiKey = 'test'
+    config.services.vision.apiKey = 'test'
+    pick('教程.mp4')
+    await flush()
+    root.querySelector<HTMLInputElement>('.frame-option input')!.click()
+    vi.mocked(runJob).mockImplementationOnce(async (job) => {
+      job.steps[0].status = job.steps[1].status = 'done'
+      job.steps[2].status = 'failed'
+      job.transcript = transcript
+      job.frameTimes = [1.11]
+      throw new Error('整理中断')
+    })
+    root.querySelector<HTMLButtonElement>('.start')!.click()
+    await vi.waitFor(() => expect(root.textContent).toContain('返回修改'))
+    clickButton(root, '返回修改')
+    await flush()
+    clickButton(root, '提取内容')
+    config.services.asr.apiKey = ''
+    await flush()
+    expect(root.querySelector('.start')!.textContent).toContain('开始处理')
+    root.querySelector<HTMLButtonElement>('.start')!.click()
+    await flush()
+    const [job, context] = vi.mocked(runJob).mock.calls[1]
+    expect(job.mode).toBe('提取内容')
+    expect(job.transcript).toBe(transcript)
+    expect(job.steps.map((s) => s.status)).toEqual(['done', 'done', 'pending'])
+    expect(job.frameTimes).toBeUndefined()
+    expect(context.readVideoFrames).toBeUndefined()
+    clickButton(root, '返回修改')
+    await flush()
+    pick('其他.mp4')
+    await flush()
+    expect(root.textContent).toContain('尚未配置语音转写服务')
+  },
+)
 
 it.each([
-  [258, undefined],
-  [356, true],
-] as const)('Mac 视频按时长选择解码路径（%i 秒）', async (seconds, preferred) => {
+  [true, 258, undefined],
+  [true, 356, true],
+  [false, 119, undefined],
+  [false, 120, true],
+] as const)('视频按平台和时长选择解码路径（Mac %s，%i 秒）', async (isMac, seconds, preferred) => {
   const platform = await import('../shell/platform')
-  const mac = vi.spyOn(platform, 'isMac', 'get').mockReturnValue(true)
+  const mac = vi.spyOn(platform, 'isMac', 'get').mockReturnValue(isMac)
+  const win = vi.spyOn(platform, 'isWindows', 'get').mockReturnValue(!isMac)
   vi.stubGlobal('isTauri', true)
   try {
     const { root, pick, config } = await mount()
@@ -767,6 +772,7 @@ it.each([
     await flush()
     expect(vi.mocked(runJob).mock.calls[0][1].systemAudio?.preferred).toBe(preferred)
   } finally {
+    win.mockRestore()
     mac.mockRestore()
   }
 })

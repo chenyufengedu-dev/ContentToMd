@@ -127,6 +127,21 @@ describe('runJob', () => {
     expect(calls.chat).toBe(1)
   })
 
+  it('短口播转写完成后换模式，只重新判断能否整理', async () => {
+    const { fetch, calls } = fakeServices([chatOk(AI_RESULT)], '简短口播')
+    const context = ctx(fetch)
+    const job = jobAfterExtract()
+    await expect(runJob(job, context)).rejects.toMatchObject({ code: 'no_speech' })
+    expect(job.steps[1].status).toBe('done')
+    job.mode = '提取内容'
+    await expect(runJob(job, context)).rejects.toMatchObject({ code: 'no_speech' })
+    expect(calls.chat).toBe(0)
+    job.mode = '视觉收藏'
+    context.config.services.text.apiKey = 'test'
+    await runJob(job, context)
+    expect([calls.asr, calls.chat]).toEqual([2, 1])
+  })
+
   it('没有识别到语音时停下，不调用文字整理（方案第 8 节）', async () => {
     const { fetch, calls } = fakeServices([chatOk(AI_RESULT)], '🎼嗯。')
     const err = await runJob(jobAfterExtract(), ctx(fetch)).catch((e: unknown) => e)

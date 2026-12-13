@@ -7,8 +7,8 @@ mod clipboard;
 #[cfg(not(target_os = "macos"))]
 mod clipboard;
 mod config_store;
-#[cfg(target_os = "macos")]
-mod media_macos;
+#[cfg(any(windows, target_os = "macos"))]
+mod media;
 mod onboarding;
 #[cfg(target_os = "macos")]
 mod recycle_macos;
@@ -3758,9 +3758,10 @@ fn main() {
         context
     };
     let builder = tauri::Builder::default();
+    #[cfg(any(windows, target_os = "macos"))]
+    let builder = builder.manage(media::MediaImports::default());
     #[cfg(target_os = "macos")]
     let builder = builder
-        .manage(media_macos::MediaImports::default())
         .menu(app_menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "quit" => quit_from_menu(app),
@@ -3799,6 +3800,8 @@ fn main() {
                 .build(),
         )
         .setup(|app| {
+            #[cfg(windows)]
+            tauri::async_runtime::spawn_blocking(media::cleanup_stale_movies);
             if let Some(window) = app.get_webview_window("main") {
                 window.set_icon(WINDOW_ICON)?;
                 // 无边框窗口显示后系统才完成边框计算；先显示再恢复，避免每次启动累加标题栏高度。
@@ -3816,12 +3819,14 @@ fn main() {
             read_interface_font,
             clipboard::read_clipboard,
             clipboard::write_clipboard,
-            #[cfg(target_os = "macos")]
-            media_macos::stage_movie_chunk,
-            #[cfg(target_os = "macos")]
-            media_macos::finish_movie_audio,
-            #[cfg(target_os = "macos")]
-            media_macos::discard_movie_audio,
+            #[cfg(any(windows, target_os = "macos"))]
+            media::stage_movie_chunk,
+            #[cfg(any(windows, target_os = "macos"))]
+            media::finish_movie_audio,
+            #[cfg(any(windows, target_os = "macos"))]
+            media::discard_movie_audio,
+            #[cfg(windows)]
+            media::read_movie_audio,
             destroy_window,
             #[cfg(target_os = "macos")]
             restart_after_update,

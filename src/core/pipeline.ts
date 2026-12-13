@@ -2,7 +2,16 @@
 // 每一步的结果都留在 job 里，重试时从失败的那一步继续，已经付过费的步骤不再重复（方案第 6.2 节）
 
 import { isServiceConfigured, OTHER_DOMAIN_ID, type Config, type collectionSnapshot, type ServiceKind } from './config'
-import { decodeTo16kMono, splitChunks, toWav, cleanTranscript, effectiveLength, hasSpeech, wavSeconds } from './audio'
+import {
+  decodeTo16kMono,
+  windowsPcm,
+  splitChunks,
+  toWav,
+  cleanTranscript,
+  effectiveLength,
+  hasSpeech,
+  wavSeconds,
+} from './audio'
 import { transcribe, chatJson, type Fetch } from './services'
 import { AppError, isAppError } from './errors'
 import { retryOnRateLimit } from './retry'
@@ -155,7 +164,7 @@ export interface RunContext {
   existingTags: string[]
   fetch: Fetch
   readFile: () => Promise<ArrayBuffer>
-  systemAudio?: { read: () => Promise<ArrayBuffer>; preferred: boolean }
+  systemAudio?: { read: () => Promise<ArrayBuffer | Blob>; preferred: boolean }
   /** 仅本次主动启用时传入，恢复草稿不能凭时间标记授权上传。 */
   readVideoFrames?: (cancel: AbortSignal) => Promise<VideoFrame[]>
   videoHasPicture?: Promise<boolean>
@@ -272,7 +281,10 @@ async function decodeAudio(ctx: RunContext) {
   const decodeFile = async () => decodeTo16kMono(await ctx.readFile(), ctx.cancel)
   const system = ctx.systemAudio
   if (!system) return decodeFile()
-  const decodeSystem = async () => decodeTo16kMono(await system.read(), ctx.cancel)
+  const decodeSystem = async () => {
+    const data = await system.read()
+    return data instanceof Blob ? windowsPcm(data) : decodeTo16kMono(data, ctx.cancel)
+  }
   if (system.preferred) {
     try {
       return await decodeSystem()
@@ -302,12 +314,15 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
       if (ctx.cancel.aborted) throw new AppError('cancelled', '已取消')
       const chunks: Blob[] = []
       let audible = !isVisualVideo(job) && !frameReader(job, ctx)
-      for (const part of splitChunks(samples)) {
+      for (const chunk of splitChunks(samples)) {
         if (chunks.length) await new Promise((resolve) => setTimeout(resolve, 0))
         if (ctx.cancel.aborted) throw new AppError('cancelled', '已取消')
-        audible ||= part.some((sample) => Math.abs(sample) >= 1 / 32768)
+        if (!audible) {
+          const part = chunk instanceof Blob ? new Int16Array(await chunk.arrayBuffer()) : chunk
+          audible = part.some((sample) => Math.abs(sample) >= 1 / 32768)
+        }
         // 已存入草稿的段不再生成 WAV，占位保留原始段号。
-        chunks.push(chunks.length < (job.transcribedChunks?.length ?? 0) ? new Blob() : toWav(part))
+        chunks.push(chunks.length < (job.transcribedChunks?.length ?? 0) ? new Blob() : toWav(chunk))
       }
       job.wavChunks = audible ? chunks : []
       job.duration = duration
@@ -340,11 +355,6 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
       await recordUsage(job, ctx, 'asr', undefined, seconds)
     }
     const text = texts.join('\n')
-    if (!isVisualVideo(job) && !frameReader(job, ctx) && !hasSpeech(text))
-      throw new AppError(
-        'no_speech',
-        job.type === '视频' ? '未识别到语音。如需收藏视频画面，请返回选择「视觉收藏」。' : '未识别到语音。',
-      )
     job.transcript = isVisualVideo(job) && effectiveLength(text) === 0 ? '' : text
     job.transcribedChunks = undefined
     job.wavChunks = undefined // 音频用完就丢掉，不长期保存（方案第 10.5 节）
@@ -377,8 +387,16 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
         system = buildSystemPrompt(ctx.prompts, job.mode, ctx.config.domains, ctx.existingTags) + frameRules
       }
     }
-    if (!frames.length && job.type === '视频' && job.mode === '要点提炼' && !hasSpeech(job.transcript ?? ''))
-      throw new AppError('no_speech', '未识别到语音。如需收藏视频画面，请返回选择「视觉收藏」。')
+    if (
+      !frames.length &&
+      (job.type === '视频' || job.type === '音频') &&
+      !isVisualVideo(job) &&
+      !hasSpeech(job.transcript ?? '')
+    )
+      throw new AppError(
+        'no_speech',
+        job.type === '视频' ? '未识别到语音。如需收藏视频画面，请返回选择「视觉收藏」。' : '未识别到语音。',
+      )
     if (isVisualVideo(job) && !frames.length) {
       if (job.transcript === '') {
         job.draft = {

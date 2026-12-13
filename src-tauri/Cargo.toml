@@ -29,7 +29,8 @@ notify-debouncer-full = "0.6"
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5.4"
-windows = { version = "0.62.2", features = ["Win32_Graphics_DirectWrite", "Win32_Storage_FileSystem"] }
+windows-future = "0.3"
+windows = { version = "0.62.2", features = ["Win32_Graphics_DirectWrite", "Win32_Storage_FileSystem", "Media_Transcoding", "Media_MediaProperties", "Storage", "Storage_Streams"] }
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 trash = "5"

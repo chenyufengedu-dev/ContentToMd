@@ -1,8 +1,12 @@
+#[cfg(target_os = "macos")]
+use std::process::{Command, Stdio};
+#[cfg(windows)]
+#[path = "media_windows.rs"]
+mod windows_audio;
 use std::{
     collections::HashMap,
-    fs::{self, File},
+    fs::File,
     io::Write,
-    process::{Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -11,18 +15,26 @@ use std::{
 use tauri::{ipc, State};
 use tempfile::TempDir;
 
+const SOURCE: &str = "source.mov";
+const OUTPUT: &str = "audio.wav";
+
+#[cfg(windows)]
+pub use windows_audio::cleanup_stale_movies;
+
 const MAX_VIDEO_BYTES: u64 = 500 * 1024 * 1024;
 const MAX_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Default)]
 pub struct MediaImports {
     uploads: Mutex<HashMap<String, Import>>,
+    #[cfg(windows)]
+    audio: Mutex<HashMap<String, (File, TempDir)>>,
     conversions: Mutex<HashMap<String, Arc<AtomicBool>>>,
 }
 
 struct Import {
-    directory: TempDir,
     file: File,
+    directory: TempDir,
     offset: u64,
 }
 
@@ -51,9 +63,13 @@ pub fn stage_movie_chunk(
         .lock()
         .map_err(|_| "视频导入暂时不可用，请重试。")?;
     if offset == 0 && !imports.contains_key(id) {
-        let directory = tempfile::tempdir().map_err(|_| "无法创建视频临时文件。")?;
-        let file = File::create(directory.path().join("source.mov"))
-            .map_err(|_| "无法创建视频临时文件。")?;
+        #[cfg(target_os = "macos")]
+        let directory = tempfile::tempdir();
+        #[cfg(windows)]
+        let directory = windows_audio::movie_directory();
+        let directory = directory.map_err(|_| "无法创建视频临时文件。")?;
+        let file =
+            File::create(directory.path().join(SOURCE)).map_err(|_| "无法创建视频临时文件。")?;
         imports.insert(
             id.to_string(),
             Import {
@@ -87,16 +103,17 @@ impl Import {
         Ok(())
     }
 
+    #[cfg(target_os = "macos")]
     fn extract(self, cancel: &AtomicBool) -> Result<ipc::Response, String> {
         let Self {
             directory, file, ..
         } = self;
         drop(file);
-        let output = directory.path().join("audio.wav");
+        let output = directory.path().join(OUTPUT);
         // 只运行系统自带的转换器，输入、输出均是本次导入的临时文件。
         let mut child = Command::new("/usr/bin/afconvert")
             .args(["-f", "WAVE", "-d", "LEF32@16000", "-c", "1"])
-            .arg(directory.path().join("source.mov"))
+            .arg(directory.path().join(SOURCE))
             .arg(&output)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -123,7 +140,7 @@ impl Import {
         if cancel.load(Ordering::Relaxed) {
             return Err("无法读取 MOV 视频的声音。".into());
         }
-        fs::read(output)
+        std::fs::read(output)
             .map(ipc::Response::new)
             .map_err(|_| "无法读取转换后的声音。".into())
     }
@@ -152,11 +169,44 @@ pub async fn finish_movie_audio(
     if let Ok(mut active) = state.conversions.lock() {
         active.remove(&upload);
     }
-    result.map_err(|_| "无法读取 MOV 视频的声音。")?
+    let output = result.map_err(|_| "无法读取 MOV 视频的声音。")??;
+    #[cfg(target_os = "macos")]
+    {
+        Ok(output)
+    }
+    #[cfg(windows)]
+    {
+        state
+            .audio
+            .lock()
+            .map_err(|_| "无法读取转换后的声音。")?
+            .insert(upload, output);
+        Ok(ipc::Response::new(Vec::new()))
+    }
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub fn read_movie_audio(
+    state: State<'_, MediaImports>,
+    upload: String,
+) -> Result<ipc::Response, String> {
+    use std::io::Read;
+    let mut ready = state.audio.lock().map_err(|_| "无法读取转换后的声音。")?;
+    let (file, _) = ready.get_mut(&upload).ok_or("找不到这次导入的视频。")?;
+    let mut bytes = Vec::with_capacity(MAX_CHUNK_BYTES);
+    file.take(MAX_CHUNK_BYTES as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|_| "无法读取转换后的声音。")?;
+    Ok(ipc::Response::new(bytes))
 }
 
 #[tauri::command]
 pub fn discard_movie_audio(state: State<'_, MediaImports>, upload: String) {
+    #[cfg(windows)]
+    if let Ok(mut ready) = state.audio.lock() {
+        ready.remove(&upload);
+    }
     if let Ok(mut imports) = state.uploads.lock() {
         imports.remove(&upload);
     }
@@ -174,7 +224,7 @@ mod tests {
     #[test]
     fn chunks_must_arrive_in_order_and_respect_the_video_limit() {
         let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("source.mov");
+        let path = directory.path().join(SOURCE);
         let mut import = Import {
             file: File::create(&path).unwrap(),
             directory,
@@ -184,7 +234,7 @@ mod tests {
         import.append(0, b"first").unwrap();
         assert!(import.append(0, b"duplicate").is_err());
         import.append(5, b"second").unwrap();
-        assert_eq!(fs::read(path).unwrap(), b"firstsecond");
+        assert_eq!(std::fs::read(path).unwrap(), b"firstsecond");
         import.offset = MAX_VIDEO_BYTES;
         assert!(import.append(MAX_VIDEO_BYTES, b"too much").is_err());
     }

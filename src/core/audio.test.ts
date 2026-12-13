@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { cleanTranscript, effectiveLength, SAMPLE_RATE, splitChunks, toWav, wavSeconds } from './audio'
+import { windowsPcm, cleanTranscript, effectiveLength, SAMPLE_RATE, splitChunks, toWav, wavSeconds } from './audio'
 
 describe('toWav', () => {
   it('生成 16kHz 单声道 16 位的 WAV 文件头和数据', async () => {
@@ -92,4 +92,23 @@ it('系统混音超出满幅时整段等比衰减，保留峰值之间的差异'
   const decoded = await decodeTo16kMono(bytes)
   expect(decoded.duration).toBe(4 / SAMPLE_RATE)
   expect([...decoded.samples]).toEqual([32766, 26212, -32766, 16383])
+})
+
+it('Windows 转码的 JUNK 和扩展格式头不进入转写，末段原样保留，截断时拒绝', async () => {
+  const samples = new Int16Array([0, 32000, -30000])
+  const wav = await toWav(samples).arrayBuffer()
+  const header = new Uint8Array(82)
+  header.set(new Uint8Array(wav, 0, 12))
+  header.set(new TextEncoder().encode('JUNK'), 12)
+  header.set(new Uint8Array(wav, 12, 24), 48)
+  header.set(new Uint8Array(wav, 36, 8), 74)
+  const view = new DataView(header.buffer)
+  view.setUint32(4, header.length + samples.byteLength - 8, true)
+  view.setUint32(16, 28, true)
+  view.setUint32(52, 18, true)
+  const file = new Blob([header, samples])
+  const decoded = await windowsPcm(file)
+  expect(decoded.duration).toBe(3 / SAMPLE_RATE)
+  expect(new Uint8Array(await toWav(decoded.samples).arrayBuffer())).toEqual(new Uint8Array(wav))
+  await expect(windowsPcm(file.slice(0, -2))).rejects.toMatchObject({ code: 'decode' })
 })

@@ -1,5 +1,6 @@
 // 外壳接口：配置读写、选文件夹、网络请求。界面和核心只通过这里接触 Tauri
 
+import { isMac } from './platform'
 import { getVersion } from '@tauri-apps/api/app'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
@@ -245,8 +246,8 @@ export const writeNote = (vault: string, domain: string, title: string, content:
 /** 图片写进 收藏库/附件/年-月/；图片内容直接放在请求体里，参数放请求头（见 main.rs 的 write_attachment） */
 const ATTACHMENT_CHUNK = 4 * 1024 ** 2
 
-/** 长视频或 WebKit 无法解码的 MOV，逐块送到 Mac 的系统转换器。 */
-export async function readMacMovieAudio(file: File, signal: AbortSignal): Promise<ArrayBuffer> {
+/** 逐块送到系统转换器。Windows 的输出也分块接收，避免整段 WAV 的进程间复制。 */
+export async function readMovieAudio(file: File, signal: AbortSignal): Promise<ArrayBuffer | Blob> {
   const upload = crypto.randomUUID().replaceAll('-', '')
   try {
     for (let offset = 0; offset < file.size; offset += ATTACHMENT_CHUNK) {
@@ -261,7 +262,14 @@ export async function readMacMovieAudio(file: File, signal: AbortSignal): Promis
     try {
       const audio = await invoke<ArrayBuffer>('finish_movie_audio', { upload })
       signal.throwIfAborted()
-      return audio
+      if (isMac) return audio
+      const parts: Blob[] = []
+      for (;;) {
+        const bytes = await invoke<ArrayBuffer>('read_movie_audio', { upload })
+        signal.throwIfAborted()
+        parts.push(new Blob([bytes]))
+        if (bytes.byteLength < ATTACHMENT_CHUNK) return new Blob(parts)
+      }
     } finally {
       signal.removeEventListener('abort', cancel)
     }
