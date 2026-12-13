@@ -2178,7 +2178,7 @@ onBeforeUnmount(() => {
                     :title="playing ? '暂停' : '播放'"
                     @click="togglePlayback"
                   >
-                    <component :is="playing ? Pause : Play" :size="16" />
+                    <component :is="playing ? Pause : Play" :class="{ 'pause-icon': playing }" :size="16" />
                   </button>
                   <div class="video-track">
                     <input
@@ -3491,7 +3491,7 @@ html.mac .expanded-video {
 }
 .video-heading {
   margin: 0;
-  padding-inline-start: var(--sp-2);
+  padding-inline-start: calc(var(--sp-1) + 1.5px);
   font-size: inherit;
 }
 .video-heading-row .video-capture-button,
@@ -3633,7 +3633,12 @@ button.video-thumb {
   background: transparent;
   font-size: inherit;
 }
+/* 16px 图标的路径留白不同，按播放三角的可见左边缘校正。 */
+.pause-icon {
+  translate: 1px 0;
+}
 .reference-toggle svg {
+  transform: translateX(-3px);
   margin-right: var(--sp-1);
 }
 
@@ -3653,7 +3658,7 @@ button.video-thumb {
 }
 
 .reference-toggle[aria-expanded='true'] svg {
-  transform: rotate(90deg);
+  transform: translateX(-1px) rotate(90deg);
 }
 .video-frames,
 .reference-grid {
