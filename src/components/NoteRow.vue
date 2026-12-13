@@ -16,7 +16,7 @@ const props = defineProps<{ note: LibraryNote; index: number; root: string }>()
 const emit = defineEmits<{ open: [] }>()
 
 const MAX_TAGS = 3
-const GROW = 0.15 // 抽出时缩略图放大的比例
+const GROW = 0.045 // 抽出时缩略图放大的比例
 const TEXT_GROW = 0.025 // 文字区按最大放大比例预留宽度，避免侵入箭头区域
 const SLIDE = 8 // 抽出时“领域 · 日期”那一行往下滑开的距离
 const num = computed(() => String(props.index + 1).padStart(2, '0'))
@@ -257,6 +257,8 @@ watch(thumbUrl, () => apply(now()), { flush: 'post' })
   opacity: 0;
 }
 .thumb-slot {
+  overflow: hidden;
+  border-radius: var(--radius-md);
   position: relative;
   flex: none;
   width: var(--thumb);

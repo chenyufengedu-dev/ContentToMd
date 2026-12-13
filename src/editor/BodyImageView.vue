@@ -127,8 +127,8 @@ function resizeKey(event: KeyboardEvent) {
   commitWidth(Math.min(maxWidth(figure), Math.max(MIN_WIDTH, figure.getBoundingClientRect().width + delta)))
 }
 
-function open() {
-  if (url.value) actions.value.open?.(url.value)
+function open(event: MouseEvent) {
+  if (url.value) actions.value.open?.(url.value, event)
 }
 function copy() {
   menu.value = false

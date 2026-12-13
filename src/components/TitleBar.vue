@@ -59,7 +59,7 @@ const PAGES: { id: Page; label: string }[] = [
       </template>
     </div>
     <nav v-if="!hideNavigation" class="nav" aria-label="页面">
-      <!-- 当前页下面的白色底块，切换时滑过去 -->
+      <!-- 当前页下面的选中底块，切换时滑过去 -->
       <span class="nav-thumb" :style="{ '--i': PAGES.findIndex((x) => x.id === props.page) }" aria-hidden="true" />
       <button
         v-for="x in PAGES"
@@ -153,14 +153,13 @@ const PAGES: { id: Page; label: string }[] = [
   width: 80px;
   height: var(--nav-item-height);
   border-radius: var(--radius-pill);
-  background: var(--card);
-  box-shadow: var(--shadow-card);
+  background: var(--accent-soft);
   transform: translateX(calc(var(--i) * (80px + 2px)));
   transition: transform 260ms cubic-bezier(0.2, 0, 0, 1);
 }
 
 .nav-item {
-  position: relative; /* 文字在白色底块上面 */
+  position: relative; /* 文字在选中底块上面 */
   height: var(--nav-item-height);
   width: 80px;
   padding: 0 var(--px-sm);
@@ -175,7 +174,7 @@ const PAGES: { id: Page; label: string }[] = [
   color: var(--fg-strong);
 }
 .nav-item[aria-current='page'] {
-  color: var(--fg-strong);
+  color: var(--accent);
   font-weight: var(--fw-label);
 }
 .window-controls {

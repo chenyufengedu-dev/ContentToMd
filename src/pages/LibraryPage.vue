@@ -319,9 +319,8 @@ defineExpose({ load })
 }
 .domain[aria-pressed='true'],
 .domain[aria-pressed='true']:hover:not(:disabled) {
-  background: var(--card);
+  background: var(--accent-soft);
   color: var(--accent);
-  box-shadow: var(--shadow-card);
 }
 .count {
   font-size: var(--fs-sm);
@@ -492,9 +491,8 @@ hr {
 }
 .view[aria-checked='true'],
 .view[aria-checked='true']:hover:not(:disabled) {
-  background: var(--card);
-  color: var(--fg-strong);
-  box-shadow: var(--shadow-card);
+  background: var(--accent-soft);
+  color: var(--accent);
 }
 .total {
   font-size: var(--fs-sm);

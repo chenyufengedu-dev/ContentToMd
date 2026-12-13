@@ -1144,7 +1144,7 @@ onBeforeUnmount(() => {
               <figure v-for="(img, i) in images" :key="img.url" class="thumb-item">
                 <button
                   type="button"
-                  class="thumb thumb-region"
+                  class="thumb thumb-region zoom-thumb"
                   :aria-label="`框选第 ${i + 1} 张的识别范围`"
                   @click="regionEditing = i"
                 >
@@ -1281,10 +1281,10 @@ onBeforeUnmount(() => {
           <label
             v-if="supportsFrames"
             class="frame-option"
-            :title="`自动选取最多 ${MAX_IMAGES} 张画面，连同转写文字发给看图服务。只有手动截取的图片会保存到笔记。`"
+            title="自动选取视频中的关键画面，帮助 AI 理解视频内容，补充语音中没有提到的信息。"
           >
             <input v-model="includeFrames" type="checkbox" role="switch" :disabled="starting" />
-            结合视频画面整理
+            结合视频画面分析
           </label>
         </div>
 
@@ -1599,14 +1599,6 @@ button.thumb-region {
   padding: 0;
   border: 0;
 }
-@media (hover: hover) and (prefers-reduced-motion: no-preference) {
-  .thumb-region img {
-    transition: transform var(--ease);
-  }
-  .thumb-region:hover img {
-    transform: scale(1.04);
-  }
-}
 .region-mark {
   position: absolute;
   inset: auto auto var(--sp-1) var(--sp-1);
@@ -1798,10 +1790,9 @@ button.thumb-region {
 }
 .mode.on,
 .mode.on:hover:not(:disabled) {
-  background: var(--card);
+  background: var(--accent-soft);
   color: var(--accent);
   font-weight: var(--fw-label);
-  box-shadow: var(--shadow-card);
 }
 .modes .hint {
   margin-left: var(--sp-4);

@@ -57,8 +57,7 @@ function apply(p: number) {
   if (foot.value) foot.value.style.transform = `translateY(${p * shift}px)`
   if (sharp.value) {
     sharp.value.style.opacity = String(clamp01((p - 0.1) * 2))
-    // 清楚的图片从 106% 落回 100%，弹簧冲过一点时也还盖满，不露边
-    if (thumbUrl.value) sharp.value.style.transform = `scale(${1.06 - 0.05 * p})`
+    if (thumbUrl.value) sharp.value.style.transform = `scale(${1 + 0.045 * p})`
   }
   if (go.value) {
     go.value.style.opacity = String(clamp01((p - 0.3) * 2.5))

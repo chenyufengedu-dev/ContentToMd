@@ -707,7 +707,7 @@ async function createFolder() {
   newFolder.value = false
 }
 
-// 选中方式下面的白色底块，换方式时滑过去（和标题栏的页面切换一样）；两个按钮宽度不同，按实际位置和宽度放
+// 选中方式下面的选中底块，换方式时滑过去（和标题栏的页面切换一样）；两个按钮宽度不同，按实际位置和宽度放
 const kindEls = ref<HTMLElement[]>([])
 const kindThumb = ref<Record<string, string>>({})
 function placeKindThumb() {
@@ -2255,14 +2255,13 @@ input:focus {
   left: 0;
   height: var(--h-xs);
   border-radius: var(--radius-pill);
-  background: var(--card);
-  box-shadow: var(--shadow-card);
+  background: var(--accent-soft);
   transition:
     transform 260ms cubic-bezier(0.2, 0, 0, 1),
     width 260ms cubic-bezier(0.2, 0, 0, 1);
 }
 .vault-kind {
-  position: relative; /* 文字在白色底块上面 */
+  position: relative; /* 文字在选中底块上面 */
   height: var(--h-xs);
   border: 0;
   border-radius: var(--radius-pill);

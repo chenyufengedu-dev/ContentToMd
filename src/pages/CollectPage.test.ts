@@ -680,6 +680,7 @@ it('视频画面默认关闭，只在支持的方式下出现，换文件后重�
   await flush()
   expect(toggle()?.checked).toBe(false)
   expect(toggle()?.getAttribute('role')).toBe('switch')
+  expect(toggle()?.closest('label')?.title).toContain('补充语音中没有提到的信息')
   toggle()!.click()
   await flush()
   expect(root.querySelector('.actions .primary')?.textContent).toContain('开始处理')

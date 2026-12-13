@@ -492,3 +492,12 @@ button.update-entry {
 .ProseMirror .mermaid-block.is-editing > pre {
   display: block;
 }
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  .zoom-thumb img {
+    transition: transform 200ms var(--motion-ease-out);
+  }
+  .zoom-thumb:hover img {
+    transform: scale(1.045);
+  }
+}

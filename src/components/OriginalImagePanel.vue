@@ -9,7 +9,7 @@ const props = defineProps<{
   showText: boolean
 }>()
 
-const emit = defineEmits<{ preview: [url: string] }>()
+const emit = defineEmits<{ preview: [url: string, event: MouseEvent] }>()
 const listEl = ref<HTMLElement>()
 // 用原导入序号关联正文，删除前面的图片时不改变正在核对的原图。
 const active = defineModel<number | null>('active', { required: true })
@@ -65,7 +65,13 @@ watch(image, (current, previous) => {
     <div ref="listEl" class="list">
       <figure v-if="image" :key="image.originalIndex" class="item">
         <figcaption>原图</figcaption>
-        <button type="button" class="frame" :aria-label="`查看原图：${image.name}`" @click="emit('preview', image.url)">
+        <button
+          type="button"
+          class="frame"
+          :class="{ 'zoom-thumb': !image.region }"
+          :aria-label="`查看原图：${image.name}`"
+          @click="emit('preview', image.url, $event)"
+        >
           <img :src="image.url" :alt="image.name" @load="onLoad(image.originalIndex, $event)" />
           <span v-if="image.region" class="region" :style="regionStyle(index)" aria-hidden="true" />
         </button>

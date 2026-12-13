@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, onBeforeUnmount } from 'vue'
 import { Minus, Plus } from './icons'
 import NoticeDialog from './NoticeDialog.vue'
 import { vPress } from './pressFeedback'
 
-defineProps<{ src: string }>()
+const props = defineProps<{ src: string; origin?: HTMLElement }>()
 const emit = defineEmits<{ close: [] }>()
 const viewport = ref<HTMLElement>()
 const image = ref<HTMLImageElement>()
@@ -13,6 +13,58 @@ const offset = ref({ x: 0, y: 0 })
 const drag = ref<{ pointer: number; x: number; y: number }>()
 const MAX_SCALE = 4
 
+let closing = false
+let motion: Animation[] = []
+function cancelMotion() {
+  for (const animation of motion) animation.cancel()
+  motion = []
+  viewport.value?.classList.remove('moving')
+}
+onBeforeUnmount(cancelMotion)
+
+function movePreview(close = false) {
+  const img = image.value
+  const origin = props.origin
+  const mask = img?.closest<HTMLElement>('.mask')
+  if (
+    !img?.animate ||
+    !origin?.isConnected ||
+    !mask ||
+    !img.naturalWidth ||
+    matchMedia('(prefers-reduced-motion: reduce)').matches
+  )
+    return false
+  const start = origin.getBoundingClientRect()
+  const end = img.getBoundingClientRect()
+  if (!start.width || !end.width || start.bottom < 0 || start.top > innerHeight) return false
+  const factor = Math.min(start.width / end.width, start.height / end.height)
+  const dx = start.left + start.width / 2 - end.left - end.width / 2
+  const dy = start.top + start.height / 2 - end.top - end.height / 2
+  const transform = getComputedStyle(img).transform
+  const matrix = new DOMMatrixReadOnly(transform === 'none' ? undefined : transform)
+  const small = {
+    transform: `translate(${dx + matrix.e}px,${dy + matrix.f}px) scale(${factor * matrix.a})`,
+    borderRadius: 'var(--panel-radius)',
+  }
+  const large = { transform, borderRadius: '0px' }
+  const opacity = getComputedStyle(mask).opacity
+  cancelMotion()
+  viewport.value?.classList.add('moving')
+  const options = { duration: close ? 200 : 260, easing: 'cubic-bezier(0.2,0,0,1)' }
+  const flight = img.animate(close ? [large, small] : [small, large], options)
+  motion = [flight, mask.animate({ opacity: close ? [opacity, '0'] : ['0', '1'] }, options)]
+  flight.onfinish = () => {
+    if (!motion.includes(flight)) return
+    cancelMotion()
+    if (close) emit('close')
+  }
+  return true
+}
+function dismiss() {
+  if (closing) return
+  closing = true
+  if (!movePreview(true)) emit('close')
+}
 function pan(x: number, y: number) {
   if (!viewport.value || !image.value) return
   const maxX = Math.max(0, (image.value.offsetWidth * scale.value - viewport.value.clientWidth) / 2)
@@ -21,6 +73,8 @@ function pan(x: number, y: number) {
 }
 
 function zoom(next: number, x = 0, y = 0) {
+  if (closing) return
+  cancelMotion()
   const bounded = Math.max(1, Math.min(next, MAX_SCALE))
   const ratio = bounded / scale.value
   scale.value = bounded
@@ -58,7 +112,7 @@ function stopDrag(event: PointerEvent) {
 </script>
 
 <template>
-  <NoticeDialog title="查看图片" cancel-text="关闭" close-in-header @cancel="emit('close')">
+  <NoticeDialog title="查看图片" cancel-text="关闭" close-in-header @cancel="dismiss">
     <div
       ref="viewport"
       class="image-preview-viewport"
@@ -75,6 +129,7 @@ function stopDrag(event: PointerEvent) {
         draggable="false"
         class="image-preview"
         :style="{ transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})` }"
+        @load="!closing && movePreview()"
       />
     </div>
     <div class="preview-tools" role="group" aria-label="图片缩放">
@@ -99,6 +154,10 @@ function stopDrag(event: PointerEvent) {
   overflow: hidden;
   touch-action: none;
   user-select: none;
+}
+.image-preview-viewport.moving {
+  overflow: visible;
+  pointer-events: none;
 }
 .image-preview-viewport.is-zoomed {
   cursor: grab;

@@ -1913,6 +1913,12 @@ it('点击关键画面和前后切换精确定位并暂停，不自动截取附�
   expect(video.currentTime).toBe(6.01)
   const added = view.root.querySelectorAll<HTMLButtonElement>('.reference-add')[1]
   expect(added.getAttribute('aria-disabled')).toBe('true')
+  expect(view.root.querySelector('.video-frames .frame-time')?.textContent).toBe('0:06')
+  open.click()
+  await nextTick()
+  expect(open.getAttribute('aria-expanded')).toBe('false')
+  open.click()
+  await nextTick()
   added.click()
   await view.flush()
   expect(drawImage).toHaveBeenCalledTimes(1)
