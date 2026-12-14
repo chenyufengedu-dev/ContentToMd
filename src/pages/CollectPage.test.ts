@@ -7,6 +7,7 @@ import CollectPage from './CollectPage.vue'
 import { defaultConfig, OTHER_DOMAIN_ID } from '../core/config'
 import { DEFAULT_PROMPTS } from '../core/defaultPrompts'
 import { readDocx, readPdf } from '../core/docText'
+import * as videoFrames from '../core/videoFrames'
 import { toDraft } from '../core/draft'
 import { newJob, newTextJob, runJob } from '../core/pipeline'
 import {
@@ -397,7 +398,7 @@ it.each(['正文', '图片'])('先放%s都能合并为图文，改选模式后�
     place()
     await flush()
   }
-  const field = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="原帖文字"]')!
+  const field = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="补充文字"]')!
   expect(root.querySelector('#post-text')?.hasAttribute('inert')).toBe(false)
   expect(field.value).toBe('正文第一段\n第二段')
   expect(root.querySelector('.mode.on')?.textContent?.trim()).toBe('原文精修')
@@ -425,7 +426,7 @@ it('图文导入时迟到的文件不能覆盖刚粘贴的正文，图片仍加�
   pasteText('新稿')
   delayed.resolve(bytes('旧稿'))
   await vi.waitFor(() => expect(root.querySelector('.thumb-x')).not.toBeNull())
-  expect(root.querySelector<HTMLTextAreaElement>('textarea[aria-label="原帖文字"]')?.value).toBe('新稿')
+  expect(root.querySelector<HTMLTextAreaElement>('textarea[aria-label="补充文字"]')?.value).toBe('新稿')
   expect(root.querySelector('.notice')?.textContent).toContain('旧稿.md')
 })
 
@@ -435,7 +436,7 @@ it('一份文字文件和配图同时导入，移除最后一张图后可继续�
   Object.defineProperty(article, 'arrayBuffer', { value: async () => bytes('完整的来稿') })
   pickFiles([new File([], '图.png', { type: 'image/png' }), article])
   await vi.waitFor(() => expect(root.querySelector('.thumb-x')).not.toBeNull())
-  expect(root.querySelector<HTMLTextAreaElement>('textarea[aria-label="原帖文字"]')?.value).toBe('完整的来稿')
+  expect(root.querySelector<HTMLTextAreaElement>('textarea[aria-label="补充文字"]')?.value).toBe('完整的来稿')
   root.querySelector<HTMLButtonElement>('.thumb-x')!.click()
   await flush()
   root.querySelector<HTMLButtonElement>('.start')!.click()
@@ -443,34 +444,98 @@ it('一份文字文件和配图同时导入，移除最后一张图后可继续�
   expect(vi.mocked(runJob).mock.calls[0][0]).toMatchObject({ type: '文字', transcript: '完整的来稿' })
 })
 
-it('加号直接选图，箭头菜单支持键盘取消，满 12 张仍可补充原帖文字', async () => {
+it('空白页可直接输入文字，空格不能开始，默认精修', async () => {
+  const { root } = await mount()
+  clickButton(root, '输入文字')
+  await flush()
+  const field = root.querySelector<HTMLTextAreaElement>('#post-input')!
+  expect(document.activeElement).toBe(field)
+  field.value = '  '
+  field.dispatchEvent(new Event('input'))
+  await flush()
+  expect(root.querySelector<HTMLButtonElement>('.start')!.disabled).toBe(true)
+  field.value = '第一句。第二句。'
+  field.dispatchEvent(new Event('input'))
+  await flush()
+  root.querySelector<HTMLButtonElement>('.start')!.click()
+  await flush()
+  expect(vi.mocked(runJob).mock.calls[0][0]).toMatchObject({ type: '文字', mode: '原文精修', transcript: field.value })
+})
+
+it('加号只选图，满 12 张仍可补充文字', async () => {
   const { root, pick, pickFiles } = await mount()
   pick('配图.png')
   await flush()
   const chooser = vi.spyOn(root.querySelector<HTMLInputElement>('input[type=file]')!, 'click')
   root.querySelector<HTMLButtonElement>('[aria-label="继续添加图片"]')!.click()
   expect(chooser).toHaveBeenCalledOnce()
-  const more = () => root.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!
-  more().click()
-  await flush()
-  clickButton(root, '添加图片')
-  expect(chooser).toHaveBeenCalledTimes(2)
-  await flush()
-  more().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
-  await flush()
-  expect(document.activeElement?.textContent?.trim()).toBe('添加图片')
-  document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-  await flush()
-  expect(more().getAttribute('aria-expanded')).toBe('false')
-  expect(document.activeElement).toBe(more())
   pickFiles(Array.from({ length: 11 }, (_, i) => new File([], i + '.png', { type: 'image/png' })))
   await vi.waitFor(() => expect(root.querySelectorAll('.thumb-region')).toHaveLength(12))
-  more().click()
+  expect(root.querySelector('.thumb-add')).toBeNull()
+  clickButton(root, '补充文字')
   await flush()
-  expect(root.querySelector<HTMLButtonElement>('[role="menuitem"]')?.disabled).toBe(true)
-  clickButton(root, '添加原帖文字')
+  expect(document.activeElement?.getAttribute('aria-label')).toBe('补充文字')
+})
+
+it('先写文字再放入音频，移除音频后保留输入', async () => {
+  const { root, pick, config } = await mount()
+  config.services.asr.apiKey = 'test'
+  pasteText('播客节目简介')
   await flush()
-  expect(document.activeElement?.getAttribute('aria-label')).toBe('原帖文字')
+  pick('一期.mp3')
+  await flush()
+  expect(root.querySelector('.item-name')?.textContent).toBe('一期.mp3')
+  expect(root.querySelector<HTMLTextAreaElement>('#post-input')?.value).toBe('播客节目简介')
+  root.querySelector<HTMLButtonElement>('[aria-label="移除文件"]')!.click()
+  await flush()
+  expect(root.querySelector<HTMLTextAreaElement>('#post-input')?.value).toBe('播客节目简介')
+  expect(root.querySelector('.mode.on')?.textContent?.trim()).toBe('原文精修')
+})
+
+it('视频补充文字改动后保留转写和已选画面，提取内容排除补充文字', async () => {
+  const { root, pick, config } = await mount()
+  config.services.vision.apiKey = 'test'
+  const read = vi.spyOn(videoFrames, 'readVideoFrames').mockResolvedValue([{ time: 1, url: 'test' }])
+  try {
+    pick('测试.mp4')
+    await flush()
+    root.querySelector<HTMLInputElement>('.frame-option input')!.click()
+    pasteText('作者补充')
+    await flush()
+    const start = async () => {
+      vi.mocked(runJob).mockImplementationOnce(async (job, context) => {
+        if (context.readVideoFrames) await context.readVideoFrames(context.cancel, '要点提炼')
+        job.steps[0].status = job.steps[1].status = 'done'
+        job.steps[2].status = 'failed'
+        job.transcript = '转写原话'
+        throw new Error('整理失败')
+      })
+      root.querySelector<HTMLButtonElement>('.start')!.click()
+      await vi.waitFor(() => expect(root.textContent).toContain('返回修改'))
+      clickButton(root, '返回修改')
+      await flush()
+    }
+    await start()
+    const job = vi.mocked(runJob).mock.calls[0][0]
+    expect(job.supplement).toBe('作者补充')
+    const input = root.querySelector<HTMLTextAreaElement>('#post-input')!
+    input.value = '新的简介'
+    input.dispatchEvent(new Event('input'))
+    await flush()
+    await start()
+    expect(vi.mocked(runJob).mock.calls[1][0]).toBe(job)
+    expect(job.supplement).toBe('新的简介')
+    expect(read).toHaveBeenCalledOnce()
+    clickButton(root, '提取内容')
+    await flush()
+    expect(root.querySelector('#post-input')).toBeNull()
+    await start()
+    expect(job.supplement).toBeFalsy()
+    expect(toDraft(job).data.job.postDraft?.text).toBe('新的简介')
+    expect(job.transcript).toBe('转写原话')
+  } finally {
+    read.mockRestore()
+  }
 })
 
 it('关闭原帖文字后只处理图片，草稿恢复仍可重新开启并找回文字', async () => {
@@ -478,23 +543,17 @@ it('关闭原帖文字后只处理图片，草稿恢复仍可重新开启并找�
   config.services.vision.apiKey = 'isolated-vision'
   pick('配图.png')
   await flush()
-  const menu = (view: HTMLElement) => view.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!
   expect(root.querySelector('[role="switch"]')).toBeNull()
   expect(root.querySelector('#post-text')?.hasAttribute('inert')).toBe(true)
-  menu(root).click()
+  clickButton(root, '补充文字')
   await flush()
-  const post = root.querySelector<HTMLButtonElement>('[role="menuitem"]:last-child')!
-  expect(post.title).toContain('图片之外')
-  expect(post.textContent?.trim()).toBe('添加原帖文字')
-  post.click()
-  await flush()
-  const field = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="原帖文字"]')!
+  const field = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="补充文字"]')!
   expect(document.activeElement).toBe(field)
   expect(root.querySelector('[role="menu"]')).toBeNull()
   field.value = '作者补充的活动时间'
   field.dispatchEvent(new Event('input', { bubbles: true }))
   await flush()
-  root.querySelector<HTMLButtonElement>('[aria-label="收起原帖文字"]')!.click()
+  root.querySelector<HTMLButtonElement>('[aria-label="收起补充文字"]')!.click()
   await flush()
   pick('配图2.png')
   await flush()
@@ -514,11 +573,9 @@ it('关闭原帖文字后只处理图片，草稿恢复仍可重新开启并找�
   clickButton(restored, '返回修改')
   await flush()
   expect(restored.querySelector('#post-text')?.hasAttribute('inert')).toBe(true)
-  menu(restored).click()
+  clickButton(restored, '恢复补充文字')
   await flush()
-  clickButton(restored, '恢复原帖文字')
-  await flush()
-  expect(restored.querySelector<HTMLTextAreaElement>('textarea[aria-label="原帖文字"]')?.value).toBe(
+  expect(restored.querySelector<HTMLTextAreaElement>('textarea[aria-label="补充文字"]')?.value).toBe(
     '作者补充的活动时间',
   )
 })
@@ -654,7 +711,7 @@ it('草稿恢复后返回修改仍保留图片框选范围', async () => {
   clickButton(root, '原文精修')
   await flush()
   expect(root.querySelector('#post-text')?.hasAttribute('inert')).toBe(false)
-  expect(root.querySelector<HTMLTextAreaElement>('textarea[aria-label="原帖文字"]')?.value).toBe('原帖子正文')
+  expect(root.querySelector<HTMLTextAreaElement>('textarea[aria-label="补充文字"]')?.value).toBe('原帖子正文')
 })
 
 it('导入笔记保留原笔记作者和导入笔记方式，取消后再次开始沿用同一任务', async () => {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 投放页：放入内容 → 处理中 / 失败 → 确认页 → 保存成功（方案第 6、11 节）。
-// 一组图片可附一份正文。音视频、PDF 和 Word 仍单独处理。
+// 图片、视频和音频可附一份文字。补充文字不替换音视频转写。
 import { retryImages } from '../shell/noteImages'
 import { vPageFade } from '../components/pageFade'
 import { vImportSize } from '../components/importSize'
@@ -37,7 +37,7 @@ import { importFailed } from '../core/importMessages'
 import { localImagePaths } from '../core/importNote'
 import pdfWorker from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'
 import { AppError, describeError, isAppError, type ErrorCode } from '../core/errors'
-import { readVideoFrames } from '../core/videoFrames'
+import { readVideoFrames, type FrameMode, type VideoFrame } from '../core/videoFrames'
 import { checkImages, MAX_IMAGES, readPixels, toAiDataUrls, type Rect } from '../core/image'
 import {
   appendUsage,
@@ -69,6 +69,8 @@ import {
   ModeKeyPoints,
   ModeRefine,
   ModeVisual,
+  Pencil,
+  Plus,
   X,
 } from '../components/icons'
 import ImageAddButton from '../components/ImageAddButton.vue'
@@ -124,7 +126,16 @@ const textFile = shallowRef<{
 } | null>(null)
 const PASTED_TEXT = '粘贴的正文'
 const postInput = ref<HTMLTextAreaElement>()
-const addButton = ref<InstanceType<typeof ImageAddButton>>()
+const postTrigger = ref<HTMLButtonElement>()
+const mediaText = ref('')
+// 仅本次同一文件、同一模式失败或取消后复用。成功后立即释放，不写入草稿。
+let selectedFrames: { file: File; mode: FrameMode; frames: VideoFrame[] } | undefined
+async function framesFor(f: File, signal: AbortSignal, mode: FrameMode) {
+  if (selectedFrames?.file === f && selectedFrames.mode === mode) return selectedFrames.frames
+  const frames = await readVideoFrames(f, signal, mode)
+  if (!signal.aborted && file.value === f && frames.length) selectedFrames = { file: f, mode, frames }
+  return frames
+}
 const postOpen = ref(false)
 /** 放入的图片；url 是缩略图用的本地地址，移除时释放；region 是提取内容时的识别范围 */
 const images = ref<{ file: File; url: string; region?: Rect | null }[]>([])
@@ -141,7 +152,10 @@ const supportsFrames = computed(() => supportsVideoFrames(fileType.value, mode.v
 const useFrames = computed(() => supportsFrames.value && includeFrames.value)
 const manualMode = ref<Mode>()
 function chooseMode(m: Mode) {
-  if (m !== mode.value) includeFrames.value = false
+  if (m !== mode.value) {
+    includeFrames.value = false
+    selectedFrames = undefined
+  }
   manualMode.value = m
   mode.value = m
   importChosen.value = false
@@ -164,31 +178,46 @@ const dragging = ref(false)
 const fileInput = ref<HTMLInputElement>()
 
 const kind = computed<SourceType | null>(() =>
-  images.value.length ? '图片' : textFile.value ? textFile.value.type : fileType.value,
+  images.value.length ? '图片' : (fileType.value ?? textFile.value?.type ?? (postOpen.value ? '文字' : null)),
 )
-const hasPost = computed(() => textFile.value?.type === '文字' && !!textFile.value.text.trim())
-const supportsPost = computed(() => images.value.length > 0 && mode.value !== '提取内容')
+const hasMaterial = computed(() => !!file.value || images.value.length > 0)
+const hasPost = computed(() =>
+  file.value ? !!mediaText.value.trim() : textFile.value?.type === '文字' && !!textFile.value.text.trim(),
+)
+const supportsPost = computed(() => hasMaterial.value && mode.value !== '提取内容')
+const postHint = computed(() => {
+  if (images.value.length) return '粘贴帖子正文，AI 会结合图片一起整理。'
+  if (fileType.value === '视频') return '粘贴帖子正文、视频简介等内容，AI 会结合这些文字一起整理。'
+  if (fileType.value === '音频') return '粘贴节目简介等内容，AI 会结合这些文字一起整理。'
+  return '输入或粘贴要整理的文字'
+})
 const usePost = computed(() => supportsPost.value && postOpen.value && hasPost.value)
 function hidePost() {
   postOpen.value = false
-  chooseImportMode('图片')
-  addButton.value?.focusTrigger()
+  if (images.value.length) chooseImportMode('图片')
+  void nextTick(() => postTrigger.value?.focus({ preventScroll: true }))
 }
 const postBody = computed({
-  get: () => textFile.value?.text ?? '',
+  get: () => (file.value ? mediaText.value : (textFile.value?.text ?? '')),
   set: (text: string) => {
     postOpen.value = true
+    longOk = false
+    if (file.value) {
+      mediaText.value = text
+      return
+    }
     textFile.value = text ? { name: PASTED_TEXT, type: '文字', text } : null
     job.value = null
-    longOk = false
     if (images.value.length) chooseImportMode('图片')
     else if (text.trim()) chooseImportMode('文字', defaultMode('文字', text.length))
   },
 })
 function openPost() {
-  if (images.value.length && !supportsPost.value) return
+  if (hasMaterial.value && !supportsPost.value) return
+  if (!hasMaterial.value && !readingPost.value) cancelImport()
   postOpen.value = true
   if (images.value.length) chooseImportMode('图片')
+  else if (!file.value) chooseImportMode('文字', defaultMode('文字', postBody.value.length))
   void nextTick(() => postInput.value?.focus({ preventScroll: true }))
 }
 
@@ -197,6 +226,7 @@ function closeEmptyPost() {
   postOpen.value = false
   textFile.value = null
   if (!images.value.length) resetModeChoice()
+  void nextTick(() => postTrigger.value?.focus({ preventScroll: true }))
 }
 const hasContent = computed(() => (kind.value === '文字' ? hasPost.value : !!kind.value))
 
@@ -234,7 +264,17 @@ function accept(files: File[]) {
   const withPictures = pics.length > 0 || images.value.length > 0 || readingPost.value
   const article = withPictures && media.length === 1 && TEXT.includes(extension(media[0])) ? media[0] : undefined
   if (media.length && !article) {
-    if (withPictures || media.length > 1 || (postOpen.value && hasPost.value)) {
+    const ext = extension(media[0])
+    const addingMedia = !file.value && (VIDEO.includes(ext) || AUDIO.includes(ext))
+    if (file.value && hasPost.value) {
+      errors.value.push('请先移除当前文件，再添加其他文件。')
+      return
+    }
+    if (!withPictures && postOpen.value && hasPost.value && (!addingMedia || media.length > 1)) {
+      errors.value.push('文字可以搭配图片、一段视频或一段音频。')
+      return
+    }
+    if (withPictures || media.length > 1) {
       errors.value.push('图片可以搭配一份 MD 或 TXT 正文。其他文件请单独导入。')
       return
     }
@@ -320,7 +360,10 @@ function acceptFile(f: File, signal: AbortSignal) {
     )
     return
   }
+  const text = !file.value && postOpen.value ? postBody.value : ''
   clearFile()
+  mediaText.value = text
+  postOpen.value = !!text
   file.value = f
   fileType.value = type
   fileUrl.value = URL.createObjectURL(f)
@@ -353,7 +396,7 @@ function probeMedia(f: File, type: SourceType, signal: AbortSignal) {
   }
   el.onerror = () => {
     if (signal.aborted || file.value !== f || phase.value !== 'drop' || job.value) return // 用户已经移除或换了别的文件
-    clearContent(true)
+    removeFile(true)
     errors.value.push(
       importFailed(f.name, type === '视频' ? '视频无法读取，请转为 MP4 后导入。' : '音频无法读取，请转为 MP3 后导入。'),
     )
@@ -527,15 +570,21 @@ function onPaste(e: ClipboardEvent) {
     return
   if (!files.length) {
     const text = e.clipboardData?.getData('text/plain') ?? ''
-    if (!text.trim() || pendingDraft.value || file.value || textFile.value?.type === '文档' || importChosen.value)
+    if (
+      !text.trim() ||
+      pendingDraft.value ||
+      (hasMaterial.value && !supportsPost.value) ||
+      textFile.value?.type === '文档' ||
+      importChosen.value
+    )
       return
     e.preventDefault()
     if (hasPost.value) {
-      toast('已有正文，请在正文框内粘贴。')
+      toast(hasMaterial.value ? '已有补充文字，请在输入框内粘贴。' : '已有正文，请在正文框内粘贴。')
       openPost()
       return
     }
-    if (!readingPost.value) cancelImport()
+    if (!readingPost.value && !file.value) cancelImport()
     postBody.value = text
     return
   }
@@ -576,7 +625,14 @@ function onRegionDone(regions: (Rect | null)[]) {
   regionEditing.value = null
   job.value = null
 }
+function removeFile(keepDraftFile = false) {
+  const text = mediaText.value
+  clearContent(keepDraftFile)
+  if (text.trim()) postBody.value = text
+}
 function clearFile() {
+  selectedFrames = undefined
+  mediaText.value = ''
   includeFrames.value = false
   if (fileUrl.value) URL.revokeObjectURL(fileUrl.value)
   fileUrl.value = ''
@@ -685,6 +741,7 @@ function modeHelp(m: Mode) {
     case '提取内容':
       return video || kind.value === '音频' ? '把语音转成文字并分段，不做总结。' : '保留原文，不写摘要。'
     case '原文精修':
+      if (file.value && usePost.value) return '精修语音转写，用补充文字核对名称，并在文末单独保留补充文字。'
       return (video ? '只处理语音。' : '') + '按原有顺序去掉重复、补标点，保留原话和例子。'
     default:
       return '提炼结论和具体做法，保留关键条件和例外。' + (video ? '可结合视频画面补充细节。' : '')
@@ -728,11 +785,13 @@ const requestHint = computed(() => {
       if (!transcriptOnly.value) return '例如：只提取表格中的文字，保留换行'
       return isServiceConfigured(props.config.services.text) ? '保留完整转写。例如：按话题分段' : ''
     case '原文精修':
-      if (kind.value === '图片') return '例如：保留原来的小标题和段落'
+      if (kind.value === '图片' || kind.value === '文字') return '例如：保留原来的小标题和段落'
       return '例如：保留说话语气，按话题分段'
     case '视觉收藏':
       return kind.value === '视频' && !useFrames.value
-        ? '仅整理语音。例如：保留讲解中的具体步骤'
+        ? usePost.value
+          ? '例如：结合简介整理讲解中的具体步骤'
+          : '仅整理语音。例如：保留讲解中的具体步骤'
         : '例如：重点描述画面中值得借鉴的细节'
     default:
       return '例如：重点整理可借鉴的方法，或用三句话总结'
@@ -811,7 +870,7 @@ const summary = computed(() => {
   return null
 })
 
-const textLength = computed(() => (images.value.length && !usePost.value ? 0 : (textFile.value?.text.length ?? 0)))
+const textLength = computed(() => (hasMaterial.value && !usePost.value ? 0 : postBody.value.length))
 const lengthNotice = computed(() => lengthProblem(importChosen.value ? '提取内容' : mode.value, textLength.value))
 
 /** 内容比较长时的等待时间提示（不挡着开始） */
@@ -879,7 +938,7 @@ async function start() {
   }
   const current = job.value!
   if (file.value) current.mediaIdentity = { size: file.value.size, lastModified: file.value.lastModified }
-  if (current.images) {
+  if (current.images || file.value) {
     current.postDraft =
       !usePost.value && (postOpen.value || hasPost.value)
         ? { text: postBody.value, enabled: postOpen.value }
@@ -888,6 +947,7 @@ async function start() {
   const input = {
     mode: importChosen.value ? current.mode : mode.value,
     ...(current.images ? { transcript: usePost.value ? postBody.value : '' } : {}),
+    ...(file.value ? { supplement: usePost.value ? mediaText.value : '' } : {}),
     source: source.value.trim(),
     shareText: share.value?.raw ?? '',
     platform: share.value?.platform ?? '',
@@ -905,6 +965,7 @@ async function start() {
     current.preview = undefined
   }
   Object.assign(current, input)
+  if (!useFrames.value) selectedFrames = undefined
   current.frameTimes = useFrames.value ? [] : undefined
   current.collection ??= collectionSnapshot(props.config)
   pendingDraft.value = null
@@ -978,7 +1039,7 @@ async function run(useDefault = false) {
                 })),
             }
           : undefined,
-      readVideoFrames: useFrames.value && f ? (signal, mode) => readVideoFrames(f, signal, mode) : undefined,
+      readVideoFrames: useFrames.value && f ? (signal, mode) => framesFor(f, signal, mode) : undefined,
       videoHasPicture: job.value.type === '视频' ? videoHasPicture : undefined,
       toAiUrls: toAiDataUrls,
       readPixels,
@@ -991,6 +1052,7 @@ async function run(useDefault = false) {
         lastProgress = progress
       },
     })
+    selectedFrames = undefined
     phase.value = 'confirm'
   } catch (e) {
     if (isAppError(e, 'cancelled')) {
@@ -1099,6 +1161,9 @@ async function resumeDraft(media?: File) {
       postBody.value = j.postDraft.text
       postOpen.value = j.postDraft.enabled
     } else if (j.transcript) postBody.value = j.transcript
+  } else if (j.type === '音频' || j.type === '视频') {
+    mediaText.value = j.postDraft?.text ?? j.supplement ?? ''
+    postOpen.value = j.postDraft?.enabled ?? !!j.supplement
   } else if (j.type === '文字' || j.type === '文档') {
     textFile.value = { name: j.fileName, text: j.transcript ?? '', type: j.type }
     postOpen.value = j.fileName === PASTED_TEXT
@@ -1323,8 +1388,8 @@ onBeforeUnmount(() => {
           </button>
           <button v-press="'tactile'" class="primary small" @click="resumeDraft()">继续</button>
         </div>
-        <div v-import-size="`${kind}:${images.length}`">
-          <template v-if="images.length || postOpen">
+        <div v-import-size="`${kind}:${images.length}:${postOpen}`">
+          <template v-if="images.length">
             <div class="thumbs">
               <figure
                 v-for="(img, i) in images"
@@ -1358,33 +1423,19 @@ onBeforeUnmount(() => {
                 </button>
               </figure>
               <ImageAddButton
-                v-if="images.length < MAX_IMAGES || supportsPost"
-                ref="addButton"
+                v-if="images.length < MAX_IMAGES"
                 class="thumb thumb-add"
-                :full="images.length >= MAX_IMAGES"
                 :disabled="starting || readingPost"
                 :dragging="dragging"
-                :image-label="images.length ? '继续添加图片' : '添加图片'"
-                :post-action="
-                  supportsPost ? (postOpen ? '编辑原帖文字' : hasPost ? '恢复原帖文字' : '添加原帖文字') : undefined
-                "
-                @image="fileInput?.click()"
-                @post="openPost"
+                @click="fileInput?.click()"
               />
             </div>
             <p class="hint">
-              {{
-                !images.length
-                  ? '可添加图片一起整理。'
-                  : images.length > 1
-                    ? '拖动图片调整阅读顺序，点击可框选范围。'
-                    : '点击图片可框选处理范围。'
-              }}
-              <button v-if="!images.length && !hasPost" v-press class="link" @click="closeEmptyPost">收起正文</button>
+              {{ images.length > 1 ? '拖动图片调整阅读顺序，点击可框选范围。' : '点击图片可框选处理范围。' }}
             </p>
           </template>
 
-          <div v-else-if="file || textFile" class="item">
+          <div v-else-if="file || (textFile && !postOpen)" class="item">
             <video
               v-if="fileType === '视频'"
               class="thumb"
@@ -1410,20 +1461,39 @@ onBeforeUnmount(() => {
               class="icon-x item-remove"
               aria-label="移除文件"
               title="移除文件"
-              @click="clearContent()"
+              @click="removeFile()"
             >
               <X :size="18" />
             </button>
           </div>
 
-          <button v-else v-press="'ripple'" class="drop" :class="{ dragging }" @click="fileInput?.click()">
+          <div v-else-if="!postOpen" class="drop" :class="{ dragging }">
             <FilePlus2 class="drop-icon" :size="48" aria-hidden="true" />
-            <span class="big">{{ dragging ? '松开以导入' : '拖入、粘贴或点击导入' }}</span>
+            <span class="big">{{ dragging ? '松开以导入' : '拖入文件或粘贴内容' }}</span>
+            <div class="drop-actions">
+              <button v-press="'ripple'" class="small upload" @click="fileInput?.click()">上传文件</button>
+              <button ref="postTrigger" v-press class="small" @click="openPost">
+                <Pencil :size="14" aria-hidden="true" />输入文字
+              </button>
+            </div>
             <span class="kinds" aria-label="支持音视频、截图、md / txt、pdf / docx">
               <span v-for="k in SUPPORTED" :key="k.label" class="kind">
                 <FileTypeIcon :kind="k.kind" :size="18" />{{ k.label }}
               </span>
             </span>
+          </div>
+          <button
+            v-if="supportsPost && !postOpen"
+            ref="postTrigger"
+            v-press
+            class="supplement small"
+            :disabled="starting || readingPost"
+            :title="postHint"
+            aria-controls="post-text"
+            aria-expanded="false"
+            @click="openPost"
+          >
+            <Plus :size="16" aria-hidden="true" />{{ hasPost ? '恢复补充文字' : '补充文字' }}
           </button>
         </div>
         <input
@@ -1431,17 +1501,21 @@ onBeforeUnmount(() => {
           type="file"
           multiple
           :accept="
-            hasPost
-              ? 'image/*'
-              : images.length
-                ? '.md,.txt,image/*'
-                : '.mp4,.mov,.mp3,.m4a,.wav,.md,.txt,.pdf,.docx,image/*'
+            images.length
+              ? hasPost
+                ? 'image/*'
+                : '.md,.txt,image/*'
+              : postOpen
+                ? '.mp4,.mov,.mp3,.m4a,.wav,image/*'
+                : hasPost
+                  ? 'image/*'
+                  : '.mp4,.mov,.mp3,.m4a,.wav,.md,.txt,.pdf,.docx,image/*'
           "
           hidden
           @change="onPick"
         />
         <div
-          v-if="supportsPost || (!images.length && postOpen)"
+          v-if="supportsPost || (!hasMaterial && postOpen)"
           id="post-text"
           v-import-size="String(postOpen)"
           class="post-panel"
@@ -1449,15 +1523,24 @@ onBeforeUnmount(() => {
         >
           <div class="field">
             <div class="field-label post-label">
-              <label for="post-input">{{ images.length ? '原帖文字' : '正文' }}</label>
+              <label for="post-input">{{ hasMaterial ? '补充文字' : '正文' }}</label>
               <button
-                v-if="images.length"
+                v-if="!hasMaterial"
+                v-press
+                class="link"
+                title="可添加图片、视频或音频"
+                @click="fileInput?.click()"
+              >
+                添加文件
+              </button>
+              <button
+                v-if="hasMaterial || !hasPost"
                 v-press="'icon'"
                 class="icon-x"
-                aria-label="收起原帖文字"
-                title="收起后保留文字，本次只整理图片。"
+                :aria-label="hasMaterial ? '收起补充文字' : '收起正文'"
+                :title="hasMaterial ? '收起后保留输入，本次整理不使用补充文字。' : '收起正文'"
                 :disabled="starting || readingPost"
-                @click="hidePost"
+                @click="hasMaterial ? hidePost() : closeEmptyPost()"
               >
                 <X :size="14" aria-hidden="true" />
               </button>
@@ -1467,9 +1550,9 @@ onBeforeUnmount(() => {
                 id="post-input"
                 ref="postInput"
                 v-model="postBody"
-                :aria-label="images.length ? '原帖文字' : '正文'"
+                :aria-label="hasMaterial ? '补充文字' : '正文'"
                 rows="3"
-                :placeholder="images.length ? '粘贴原帖中作者发布的文字' : '粘贴帖子或文章正文'"
+                :placeholder="postHint"
                 :disabled="!postOpen || starting || readingPost"
               />
               <span class="count">{{ postBody.length.toLocaleString() }} 字</span>
@@ -1691,8 +1774,7 @@ onBeforeUnmount(() => {
 
 /* ---- 空白时的投放区：悬停浅靛蓝，拖入时显示细虚线 ---- */
 .drop {
-  width: 100%;
-  height: auto;
+  position: relative;
   min-height: 136px;
   padding: var(--sp-6) var(--sp-4);
   display: flex;
@@ -1706,7 +1788,36 @@ onBeforeUnmount(() => {
   color: var(--muted);
   transition: background var(--ease);
 }
-.drop:hover:not(:disabled),
+.drop-actions,
+.drop-actions button,
+.supplement {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.drop-actions {
+  margin-top: var(--sp-2);
+}
+/* 让上传按钮同时覆盖空白投放区，文字按钮独立响应。 */
+.drop-actions .upload {
+  position: static;
+}
+.upload::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--radius-md);
+}
+.supplement {
+  margin-top: var(--sp-3);
+  color: var(--accent);
+  border: 0;
+  background: var(--card-muted);
+}
+.supplement:hover:enabled {
+  background: var(--accent-soft);
+}
+.drop:has(.upload:hover),
 .drop.dragging {
   background: var(--accent-soft);
 }
@@ -1714,7 +1825,7 @@ onBeforeUnmount(() => {
   outline: 1px dashed var(--accent);
   outline-offset: -1px;
 }
-.drop:hover:not(:disabled) .drop-icon,
+.drop:has(.upload:hover) .drop-icon,
 .drop.dragging .drop-icon {
   color: var(--accent);
 }
@@ -1883,9 +1994,6 @@ button.thumb-region {
   font-variant-numeric: tabular-nums;
   color: var(--fg);
 }
-.thumb-add {
-  overflow: visible;
-}
 .thumbs + .hint {
   margin-top: var(--sp-3);
 }
@@ -1968,7 +2076,10 @@ button.thumb-region {
 .post-panel .post-label {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: var(--sp-2);
+}
+.post-label label {
+  flex: 1;
 }
 .post-label .icon-x {
   margin-block: calc(-1 * var(--sp-1));

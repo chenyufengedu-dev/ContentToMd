@@ -86,6 +86,23 @@ describe('runJob', () => {
     expect(request.messages[0].content).toContain('JSON')
   })
 
+  it('音频精修区分要求、语音和补充材料，单独保留补充文字', async () => {
+    const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
+    const job = jobAfterExtract()
+    job.type = '音频'
+    job.mode = '原文精修'
+    job.supplement = '活动延期到周五'
+    job.request = '保留原话'
+    await runJob(job, ctx(fetch))
+    const request = calls.bodies[0] as { messages: { content: string }[] }
+    expect(request.messages[1].content).toMatch(
+      /本次要求：保留原话[\s\S]*<<<材料开始>>>[\s\S]*语音转写[\s\S]*补充文字[\s\S]*活动延期到周五[\s\S]*<<<材料结束>>>/,
+    )
+    expect(job.transcript).not.toContain('延期')
+    expect(job.draft?.body).toContain('活动延期到周五')
+    expect(calls.chat).toBe(1)
+  })
+
   it('逐段转写、去掉标记，再整理成草稿；音频用完就丢掉', async () => {
     const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
     const job = jobAfterExtract()
@@ -471,9 +488,11 @@ describe('runJob：图片', () => {
     const { fetch, calls } = fakeServices([chatOk({ ...AI_RESULT, body: '改写过的正文', paragraphs: [1, 3, 4] })])
     const job = jobAfterExtract()
     job.mode = '提取内容'
+    job.supplement = '不参与提取的活动简介'
     const c = ctx(fetch)
     c.config.services.text.apiKey = 'sk-test'
     await runJob(job, c)
+    expect(JSON.stringify(calls.bodies)).not.toContain(job.supplement)
     expect(calls.chat).toBe(1)
     expect(job.draft?.title).toBe(AI_RESULT.title)
     expect(job.draft?.tags).toEqual(AI_RESULT.tags)
@@ -699,9 +718,11 @@ describe('视频画面', () => {
       return [{ time: 1.11, url: 'data:image/jpeg;base64,TEST' }]
     }
     const job = jobAfterExtract()
+    job.supplement = '工具网址 example.org'
     await runJob(job, context)
     expect(calls.chat).toBe(1)
     const body = JSON.stringify(calls.bodies[0])
+    expect(body).toContain('工具网址 example.org')
     expect(body).toContain(CLEANED)
     expect(body).toContain('第 600 秒起')
     expect(job.transcript).toBe(CLEANED + '\n' + CLEANED)

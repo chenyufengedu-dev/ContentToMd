@@ -19,6 +19,7 @@ import { retryOnRateLimit } from './retry'
 import { CONCURRENCY, isCondensed, lengthProblem, mapPool, REFINE_SINGLE_MAX, splitTextChunks } from './longText'
 import { estimateAsrCost, estimateCost, keyId, type Usage, type UsageRecord } from './cost'
 import { autoCrop, MAX_IMAGES, type Pixels, type Rect, type toAiDataUrls } from './image'
+import mediaReading from '../prompts/_音视频补充.md?raw'
 import postReading from '../prompts/_图文合读.md?raw'
 import imageReading from '../prompts/_多图阅读.md?raw'
 import refineRetry from '../prompts/_精修重试.md?raw'
@@ -109,7 +110,9 @@ export interface Job {
   frameTimes?: number[]
   duration?: number
   transcript?: string
-  /** 图片整理未使用的原帖文字和开关状态，仅供恢复输入，不进入模型或成品。 */
+  /** 音视频的补充材料。原文对照、转写时间和转写附件始终只用 transcript。 */
+  supplement?: string
+  /** 收起或切到提取内容时的本地输入，不进入模型或成品。 */
   postDraft?: { text: string; enabled: boolean }
   /** 各音频段在完整转写中的起始位置，不重复保存原文。 */
   transcriptOffsets?: number[]
@@ -392,11 +395,14 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
   async organize(job, ctx, step, system) {
     const images = job.images
     const reader = frameReader(job, ctx)
+    const supplement = mediaSupplement(job)
+    if (!images && job.mode !== '导入笔记' && job.mode !== '提取内容') {
+      const problem = lengthProblem(job.mode, (job.transcript?.length ?? 0) + supplement.length)
+      if (problem) throw new AppError('too_long', problem)
+    }
     let frames: VideoFrame[] = []
     if (reader && supportsVideoFrames(job.type, job.mode)) {
       if (!isServiceConfigured(ctx.config.services.vision)) throw new AppError('auth', '请先在设置中配置看图理解服务。')
-      const problem = lengthProblem(job.mode, job.transcript?.length ?? 0)
-      if (problem) throw new AppError('too_long', problem)
       step.note = '正在选取关键画面'
       ctx.onUpdate()
       try {
@@ -433,12 +439,12 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
     if (isVisualVideo(job) && !frames.length) {
       if (job.transcript === '') {
         job.draft = {
-          title: titleFromText('', job.fileName),
+          title: titleFromText(supplement, job.fileName),
           domainId: OTHER_DOMAIN_ID,
           tags: [],
           keywords: [],
           summary: '',
-          body: '',
+          body: supplement ? supplementSection(supplement) : '',
           image_captions: [],
         }
         return
@@ -490,6 +496,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
       if (problem) throw new AppError('too_long', problem)
       if (usesDefaultPrompt(ctx.prompts, mode)) system += '\n\n' + postReading.trim()
     }
+    if (supplement) system += '\n\n' + mediaReading.trim()
     const sliced = images?.some(isSliced)
     if (images && sliced) {
       system += `\n\n共 ${images.length} 张原图。同一张图的各段从上到下连续，接好断句，交界处重叠的文字只保留一次。所有图片相关的数组按原图返回，每张一项，不按段计数。`
@@ -500,16 +507,12 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
       job.preview = previewText(soFar)
       ctx.onUpdate()
     }
-    if (!images) {
-      const problem = lengthProblem(mode, job.transcript!.length)
-      if (problem) throw new AppError('too_long', problem)
-      // 原文精修要把全文重写一遍，太长时一次装不稳（会被悄悄改成摘要），分块并行精修
-      if (mode === '原文精修' && job.transcript!.length > REFINE_SINGLE_MAX)
-        return organizeInChunks(job, ctx, step, system, extra, onText)
-    }
+    // 只按转写长度分段精修，补充文字由程序在文末保留一次。
+    if (!images && mode === '原文精修' && job.transcript!.length > REFINE_SINGLE_MAX)
+      return organizeInChunks(job, ctx, step, system, extra, onText)
     const user = frames.length
       ? [
-          { type: 'text', text: buildUserMessage('视频', videoSpeech(job), extra) },
+          { type: 'text', text: buildUserMessage('视频', withSupplement(videoSpeech(job), supplement), extra) },
           ...frames.flatMap((f) => [
             { type: 'text', text: `视频截图，时间 ${f.time} 秒` },
             { type: 'image_url', image_url: { url: f.url } },
@@ -517,7 +520,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
         ]
       : images
         ? imageMessage(images, extra, post)
-        : buildUserMessage(sourceDesc(job), modelText(job.transcript!), extra)
+        : buildUserMessage(sourceDesc(job), withSupplement(modelText(job.transcript!), supplement), extra)
     // 返回格式不对时自动重试 1 次（方案第 8 节）
     for (let attempt = 0; ; attempt++) {
       try {
@@ -544,10 +547,12 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
         ) {
           parsed.draft.body = normalizeOutline(parsed.draft)
         }
-        job.draft =
-          isVisualVideo(job) && !frames.length
-            ? { ...parsed.draft, body: `> ${VIDEO_SPEECH_INTRO}\n\n${parsed.draft.body}` }
-            : parsed.draft
+        if (isVisualVideo(job) && !frames.length) {
+          const intro = supplement ? '以下文字根据视频里的说话内容和补充文字整理。' : VIDEO_SPEECH_INTRO
+          parsed.draft.body = `> ${intro}\n\n${parsed.draft.body}`
+        }
+        if (mode === '原文精修' && supplement) parsed.draft.body += '\n\n' + supplementSection(supplement)
+        job.draft = parsed.draft
         job.domainFallback = parsed.domainFallback
         if (images) await cropAll(images, parsed.imageRegions, ctx)
         return
@@ -556,6 +561,20 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
       }
     }
   },
+}
+
+function mediaSupplement(job: Job) {
+  return (job.type === '视频' || job.type === '音频') && job.mode !== '提取内容' && job.mode !== '导入笔记'
+    ? (job.supplement?.trim() ?? '')
+    : ''
+}
+
+function withSupplement(speech: string, supplement: string) {
+  return supplement ? `语音转写：\n${speech}\n\n补充文字：\n${modelText(supplement)}` : speech
+}
+
+function supplementSection(text: string) {
+  return `### 补充文字\n\n${text}`
 }
 
 function isSliced(img: JobImage) {
@@ -694,6 +713,9 @@ async function organizeInChunks(
   onText: (soFar: string) => void,
 ) {
   const chunks = splitTextChunks(modelText(job.transcript!))
+  const supplement = mediaSupplement(job)
+  // 分段精修只把简介开头作为校对依据，避免每段都发送长文。文末完整保留一次。
+  const reference = supplement.slice(0, REFINE_SINGLE_MAX)
   // 失败后重试：已经精修好的块留着，只补没做完的（内容变了、块数不一样时从头来）
   if (job.chunkTotal !== chunks.length) {
     job.chunkResults = {}
@@ -717,7 +739,7 @@ async function organizeInChunks(
       let instruction = chunkSystem
       const user = buildUserMessage(
         `${sourceDesc(job)}，长文的第 ${i + 1}/${chunks.length} 段，只精修这一段。保留材料中的称呼和术语，不猜前文，不补开场或结尾。摘要和标题按本段写`,
-        chunk,
+        withSupplement(chunk, reference),
         extra,
       )
       for (let attempt = 0; ; attempt++) {
@@ -782,7 +804,7 @@ async function organizeInChunks(
     keywords: [...new Set(parts.flatMap((p) => p.draft.keywords))].slice(0, 12),
     title,
     summary,
-    body,
+    body: supplement ? body + '\n\n' + supplementSection(supplement) : body,
   }
   job.domainFallback = first.domainFallback
   job.chunkResults = undefined
