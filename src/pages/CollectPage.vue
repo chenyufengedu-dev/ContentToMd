@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 投放页：放入内容 → 处理中 / 失败 → 确认页 → 保存成功（方案第 6、11 节）。
-// 一次只放一种内容：一个音视频文件、一个 MD / TXT 文件，或者 1～9 张图片（设计稿 设计稿/投放页/*.webp）
+// 一次只放一种内容：一个音视频文件、一个 MD / TXT 文件，或者一组图片（设计稿 设计稿/投放页/*.webp）
 import { retryImages } from '../shell/noteImages'
 import { vPageFade } from '../components/pageFade'
 import { vImportSize } from '../components/importSize'

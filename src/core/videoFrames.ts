@@ -1,4 +1,4 @@
-import { AI_LONG_EDGE, encodeAiImage, MAX_IMAGES } from './image'
+import { AI_LONG_EDGE, encodeAiImage } from './image'
 import { AppError } from './errors'
 
 export type FrameMode = '要点提炼' | '视觉收藏'
@@ -70,7 +70,7 @@ export function selectFrameTimes(samples: Sample[], duration: number, mode: Fram
   const short = duration < 40
   // 静态长视频仍以一张为主，允许明显不同的片段及结尾入选。
   const mostlyStill = !short && still > 0.85
-  const limit = short ? Math.min(6, MAX_IMAGES) : MAX_IMAGES
+  const limit = short ? 6 : 9
   const changes = samples.map((a, i) => (i === 0 ? 0 : difference(a, samples[i - 1])))
   let choices = samples.flatMap((a, i) => {
     if (a.edge <= 1) return []

@@ -16,10 +16,10 @@ it('只拆压缩后难读的长图，覆盖首尾和交界处，受剩余张数�
   expect(parts[0].y).toBe(0)
   expect(parts[0].h).toBeGreaterThan(parts[1].y)
   expect(parts[1].y + parts[1].h).toBe(7200)
-  expect(readingSlices(1080, 7200, 9)).toHaveLength(3)
+  expect(readingSlices(1080, 7200, MAX_IMAGES)).toHaveLength(3)
   expect(readingSlices(1080, 7200, 1)).toEqual([{ x: 0, y: 0, w: 1080, h: 7200 }])
-  expect(readingSlices(1080, 1920, 9)).toHaveLength(1)
-  expect(readingSlices(300, 1500, 9)).toHaveLength(1)
+  expect(readingSlices(1080, 1920, MAX_IMAGES)).toHaveLength(1)
+  expect(readingSlices(300, 1500, MAX_IMAGES)).toHaveLength(1)
 })
 
 /** 造一张 RGBA 图：整张填 bg，再在 rect 里填 fg */
@@ -99,7 +99,7 @@ describe('checkImages', () => {
     expect(r.accepted.map((x) => x.name)).toEqual(['ok.png'])
     expect(r.rejected).toEqual([
       { name: 'big.png', reason: '图片超过 20MB，请压缩后重试。' },
-      { name: 'more.png', reason: '最多可添加 9 张图片。' },
+      { name: 'more.png', reason: '最多可添加 12 张图片。' },
     ])
   })
 

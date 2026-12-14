@@ -3,7 +3,7 @@
 
 import { AppError } from './errors'
 
-export const MAX_IMAGES = 9
+export const MAX_IMAGES = 12
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024
 /** 发给看图服务前压缩到长边不超过这个值（方案第 13 节隐私说明） */
 export const AI_LONG_EDGE = 1568
@@ -80,7 +80,7 @@ export function autoCrop(im: Pixels, aiRegion: unknown): Rect | null {
   return r.w * r.h >= full.w * full.h * 0.98 ? null : r
 }
 
-/** 放入图片时的检查：不是图片、超过 20MB、超过 9 张的不加入，并说明原因（方案第 7 节 US2） */
+/** 放入图片时的检查：不是图片、超过 20MB、超过张数上限的不加入，并说明原因（方案第 7 节 US2） */
 export function checkImages<T extends { name: string; size: number; type: string }>(
   existing: number,
   files: T[],

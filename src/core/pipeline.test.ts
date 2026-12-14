@@ -187,6 +187,19 @@ describe('runJob：图片', () => {
     expect(calls.chat).toBe(1)
   })
 
+  it('满 12 张时每张只发一次，最后几张的图注仍按原图顺序保留', async () => {
+    const captions = Array.from({ length: 12 }, (_, i) => `图${i + 1}`)
+    const { fetch, calls } = fakeServices([chatOk({ ...AI_RESULT, image_captions: captions })])
+    const files = captions.map((name) => new File([name], `${name}.png`, { type: 'image/png' }))
+    const job = newImageJob(files, '原文精修')
+    const context = ctx(fetch)
+    const toAiUrls = vi.fn(context.toAiUrls)
+    await runJob(job, { ...context, toAiUrls })
+    expect(toAiUrls.mock.calls.map((args) => args[2])).toEqual(Array(12).fill(1))
+    expect(calls.chat).toBe(1)
+    expect(job.draft?.image_captions).toEqual(captions)
+  })
+
   it('长图分段共用原图序号，提取后仍按原图核对，给后面的图片留出名额', async () => {
     const { fetch, calls } = fakeServices([chatOk({ image_texts: ['上文接下文', '尾页'] })])
     const job = newImageJob(images(), '提取内容')
@@ -198,7 +211,7 @@ describe('runJob：图片', () => {
         return file === job.images?.[0].file ? ['上', '下'] : ['末']
       },
     })
-    expect(budgets).toEqual([8, 7])
+    expect(budgets).toEqual([11, 10])
     expect(calls.chat).toBe(1)
     expect(JSON.stringify(calls.bodies)).toContain('第 1 张，第 2/2 段')
     expect(job.draft?.body).toBe('### 第 1 张\n\n上文接下文\n\n### 第 2 张\n\n尾页')

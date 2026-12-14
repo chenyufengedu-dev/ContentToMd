@@ -442,23 +442,23 @@ it('图片的提取内容可框选识别范围，开始处理时随任务带上�
   expect(job.images?.[1].region).toBeNull()
 })
 
-it('连续导入按批次保序，坏图不占九张额度', async () => {
+it('连续导入按批次保序，坏图不占 12 张额度', async () => {
   const pending = deferred<ImageBitmap>()
   const decode = vi.mocked(createImageBitmap)
   decode.mockReturnValueOnce(pending.promise)
   const { root, pickFiles } = await mount()
   const files = (names: string[]) => names.map((name) => new File([], name, { type: 'image/png' }))
   pickFiles(files(['坏图.png', '首图.png']))
-  pickFiles(files(Array.from({ length: 9 }, (_, i) => `追加-${i + 1}.png`)))
+  pickFiles(files(Array.from({ length: 12 }, (_, i) => `追加-${i + 1}.png`)))
   expect(decode).toHaveBeenCalledTimes(1)
   pending.reject(new Error('无法解码'))
-  await vi.waitFor(() => expect(root.querySelectorAll('.thumb img')).toHaveLength(9))
+  await vi.waitFor(() => expect(root.querySelectorAll('.thumb img')).toHaveLength(12))
   expect([...root.querySelectorAll<HTMLImageElement>('.thumb img')].map((image) => image.alt)).toEqual([
     '首图.png',
-    ...Array.from({ length: 8 }, (_, i) => `追加-${i + 1}.png`),
+    ...Array.from({ length: 11 }, (_, i) => `追加-${i + 1}.png`),
   ])
   expect(root.textContent).toContain('坏图.png')
-  expect(root.textContent).toContain('追加-9.png')
+  expect(root.textContent).toContain('追加-12.png')
 })
 it.each(['request', 'source', 'unchanged'] as const)('重新开始时按 %s 判断是否重用整理结果', async (change) => {
   const { root, pick } = await mount()

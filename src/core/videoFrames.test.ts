@@ -10,6 +10,12 @@ function pages(tones: number[], interval: number) {
   }))
 }
 
+it('视频选帧上限独立于多图导入张数', () => {
+  const tones = Array.from({ length: 12 }, (_, i) => 15 + 18 * i)
+  expect(selectFrameTimes(pages(tones, 5), 60, '视觉收藏')).toHaveLength(9)
+  expect(selectFrameTimes(pages(tones, 2), 24, '要点提炼')).toHaveLength(6)
+})
+
 it('口播中短暂连续展示的两张不同卡片都能入选，重复背景只留一次', () => {
   const tones = Array<number>(60).fill(35)
   tones.splice(14, 4, 170, 170, 90, 90)
