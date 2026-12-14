@@ -344,7 +344,7 @@ const marks = computed(() =>
   (props.job.frameTimes ?? []).filter((t) => Number.isFinite(t) && t >= 0 && t <= playDuration.value),
 )
 const videoAspect = ref(16 / 9)
-const { referencesOpen, leaving, toggleReferences, stop: stopVideoMotion } = useVideoLayout(expandedVideo, videoAspect)
+const { referencesOpen, leaving, toggleReferences, stop: stopVideoMotion } = useVideoLayout(videoPlayer, videoAspect)
 const previews = ref<Record<number, string>>({})
 watch([referencesOpen, videoPanel, videoUrl, marks], async ([open, panel, url, times], previous, onCleanup) => {
   if (url !== previous[2]) previews.value = {}
@@ -2252,29 +2252,35 @@ onBeforeUnmount(() => {
                     <ChevronRight :size="16" aria-hidden="true" />AI 参考画面
                     <span class="reference-count">{{ marks.length }} 张</span>
                   </button>
-                  <button
-                    v-press="'icon'"
-                    type="button"
-                    class="video-icon"
-                    aria-label="上一个关键画面"
-                    title="上一张参考画面"
-                    :disabled="previousMark === undefined"
-                    @click="jumpToMark(previousMark)"
+                  <div
+                    v-if="marks.length > 1 && (referencesOpen || leaving)"
+                    class="reference-actions"
+                    :inert="leaving"
                   >
-                    <ChevronRight class="previous-mark" :size="16" />
-                  </button>
+                    <button
+                      v-press="'icon'"
+                      type="button"
+                      class="video-icon"
+                      aria-label="上一个关键画面"
+                      title="上一张参考画面"
+                      :disabled="previousMark === undefined"
+                      @click="jumpToMark(previousMark)"
+                    >
+                      <ChevronRight class="previous-mark" :size="16" />
+                    </button>
 
-                  <button
-                    v-press="'icon'"
-                    type="button"
-                    class="video-icon"
-                    aria-label="下一个关键画面"
-                    title="下一张参考画面"
-                    :disabled="nextMark === undefined"
-                    @click="jumpToMark(nextMark)"
-                  >
-                    <ChevronRight :size="16" />
-                  </button>
+                    <button
+                      v-press="'icon'"
+                      type="button"
+                      class="video-icon"
+                      aria-label="下一个关键画面"
+                      title="下一张参考画面"
+                      :disabled="nextMark === undefined"
+                      @click="jumpToMark(nextMark)"
+                    >
+                      <ChevronRight :size="16" />
+                    </button>
+                  </div>
                 </div>
                 <div
                   v-if="(referencesOpen || leaving) && marks.length"
@@ -3473,6 +3479,9 @@ html.mac .expanded-video {
   background: transparent;
 }
 
+.video-unit + .video-heading-row {
+  margin-top: var(--sp-1);
+}
 .video-heading-row {
   display: flex;
   flex-wrap: wrap;
@@ -3667,6 +3676,9 @@ button.video-thumb {
   gap: var(--sp-2);
   padding: 2px;
 }
+.video-panel > .video-unit .reference-grid {
+  padding-top: var(--sp-1);
+}
 .video-frame,
 .reference-item {
   position: relative;
@@ -3776,6 +3788,10 @@ button.reference-add:hover:not(:disabled) {
   transform: rotate(180deg);
 }
 .frame-navigation {
+  margin-block-start: var(--sp-1);
+}
+.frame-navigation,
+.reference-actions {
   display: flex;
   align-items: center;
   justify-content: center;

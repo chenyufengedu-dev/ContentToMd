@@ -1,7 +1,7 @@
 import { nextTick, onBeforeUnmount, ref, type Ref } from 'vue'
 
 /** 只在折叠开始、结束时测量布局。动画中重复点击时从当前显示位置继续。 */
-export function useVideoLayout(dialog: Ref<HTMLDialogElement | undefined>, aspect: Ref<number>) {
+export function useVideoLayout(player: Ref<HTMLVideoElement | undefined>, aspect: Ref<number>) {
   const referencesOpen = ref(false)
   const leaving = ref(false)
   let animations: Animation[] = []
@@ -12,42 +12,46 @@ export function useVideoLayout(dialog: Ref<HTMLDialogElement | undefined>, aspec
   }
   onBeforeUnmount(stop)
   async function toggleReferences() {
-    const root = dialog.value
+    const video = player.value
+    const root = video?.parentElement
+    const expanded = !!root?.closest('dialog[open]')
     const opening = !referencesOpen.value
-    const video = root?.querySelector('video')
-    if (!root?.open || !video?.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (!root || !video?.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) {
       stop()
       referencesOpen.value = opening
       return
     }
-    const rows = Array.from(root.querySelectorAll<HTMLElement>('.video-controls,.frame-navigation'))
+    const rows = expanded ? Array.from(root.querySelectorAll<HTMLElement>('.video-controls,.frame-navigation')) : []
     const tops = rows.map((row) => row.getBoundingClientRect().top)
     const renderedWidth = () => {
       const rect = video.getBoundingClientRect()
       return Math.min(rect.width, rect.height * aspect.value)
     }
-    const before = renderedWidth()
+    const before = expanded ? renderedWidth() : 0
     const strip = root.querySelector<HTMLElement>('.reference-grid')
     const opacity = strip ? getComputedStyle(strip).opacity : '0'
     stop()
     leaving.value = !opening
     referencesOpen.value = opening
     await nextTick()
-    if (!root.open || referencesOpen.value !== opening) {
+    if (!root.isConnected || referencesOpen.value !== opening) {
       leaving.value = false
       return
     }
-    const after = renderedWidth()
+    const after = expanded ? renderedWidth() : 0
     const shifts = rows.map((row, i) => tops[i] - row.getBoundingClientRect().top)
     const grid = root.querySelector<HTMLElement>('.reference-grid')
-    const timing = { duration: opening ? 340 : 320, easing: 'cubic-bezier(0.35,0.08,0.35,1)' }
+    const timing = { duration: expanded ? (opening ? 340 : 320) : 160, easing: 'cubic-bezier(0.35,0.08,0.35,1)' }
     if (before && after)
       animations.push(video.animate([{ transform: `scale(${before / after})` }, { transform: 'scale(1)' }], timing))
     rows.forEach((row, i) =>
       animations.push(row.animate([{ transform: `translateY(${shifts[i]}px)` }, { transform: 'none' }], timing)),
     )
     if (grid) {
-      const fade = grid.animate([{ opacity }, { opacity: opening ? '1' : '0' }], timing)
+      const frames = [{ opacity }, { opacity: opening ? '1' : '0' }]
+      const actions = root.querySelector<HTMLElement>('.reference-actions')
+      if (actions) animations.push(actions.animate(frames, timing))
+      const fade = grid.animate(frames, timing)
       animations.push(fade)
       fade.onfinish = () => {
         if (animations.includes(fade)) stop()
