@@ -20,6 +20,7 @@ import { CONCURRENCY, isCondensed, lengthProblem, mapPool, REFINE_SINGLE_MAX, sp
 import { estimateAsrCost, estimateCost, keyId, type Usage, type UsageRecord } from './cost'
 import { autoCrop, type Pixels, type Rect } from './image'
 import refineRetry from '../prompts/_精修重试.md?raw'
+import wording from '../prompts/_表述规则.md?raw'
 import frameRules from '../prompts/_视频画面.md?raw'
 import type { VideoFrame, FrameMode } from './videoFrames'
 import visualFrames from '../prompts/_视频视觉收藏.md?raw'
@@ -672,7 +673,7 @@ async function organizeInChunks(
       if (results[i]) return
       let instruction = chunkSystem
       const user = buildUserMessage(
-        `${sourceDesc(job)}，长文的第 ${i + 1}/${chunks.length} 段，只精修这一段。保留材料中的称呼和术语，不猜前文，不补开场或结尾。标题、摘要按本段写`,
+        `${sourceDesc(job)}，长文的第 ${i + 1}/${chunks.length} 段，只精修这一段。保留材料中的称呼和术语，不猜前文，不补开场或结尾。摘要和标题按本段写`,
         chunk,
         extra,
       )
@@ -714,7 +715,8 @@ async function organizeInChunks(
       ctx,
       step,
       'text',
-      '依据材料中的已整理正文，按用户要求生成覆盖保留内容的标题和简短摘要（最多两句）。只返回含 title 和 summary 的 JSON，不改写正文，不提省略了什么。各条结论保留适用对象和必要条件，不能把不同对象的要求合成一条。',
+      '依据已整理的正文，按用户要求只返回一个 JSON 对象。先写 summary（概括全部保留内容，最多两句），再写 title（不超过 30 字）。不改写正文，不提省略了什么。\n' +
+        wording.trim(),
       buildUserMessage('保留的分段正文', body, { request }),
     )
     if (

@@ -55,7 +55,7 @@ export function buildMetaPrompt(prompts: Prompts, domains: Domain[], existingTag
   const lines = [
     '## 这次只补信息',
     '正文由程序原样保存，你不要改写或复述正文：body 返回空字符串，image_captions 返回空数组。',
-    '标题优先用材料里已有的说法。',
+    '标题中的名称沿用材料里的写法。',
   ]
   if (spoken)
     lines.push(

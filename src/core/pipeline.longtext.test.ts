@@ -4,6 +4,7 @@ import { defaultConfig } from './config'
 import { DEFAULT_PROMPTS } from './defaultPrompts'
 import { newTextJob, runJob, type RunContext } from './pipeline'
 import type { Fetch } from './services'
+import wording from '../prompts/_表述规则.md?raw'
 
 const AI_RESULT = {
   title: '标题',
@@ -103,10 +104,12 @@ describe('长文的整理', () => {
     job.request = '只保留用法，历史不用写。'
     const seen: string[] = []
     const fetch: Fetch = async (_url, init) => {
-      const [, user] = JSON.parse(String(init?.body)).messages
+      const [system, user] = JSON.parse(String(init?.body)).messages
       seen.push(user.content)
       const section = /第 (\d+)\/\d+ 段/.exec(user.content)?.[1]
       if (!section) {
+        expect(system.content).toMatch(/先写 summary.*再写 title/)
+        expect(system.content).toContain(wording.trim())
         expect(user.content).toContain('用法 2\n\n用法 3')
         expect(user.content).not.toContain('甲')
         return reply({ title: '操作用法', summary: '包含两项操作。' })

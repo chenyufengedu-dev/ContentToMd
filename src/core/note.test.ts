@@ -23,6 +23,7 @@ import {
   modeAvailable,
 } from './note'
 import { DEFAULT_PROMPTS } from './defaultPrompts'
+import wording from '../prompts/_表述规则.md?raw'
 
 const domains = [
   { id: 1, name: '为人处世' },
@@ -146,9 +147,26 @@ describe('指令拼装', () => {
 
   it('提取语音不要求摘要，导入笔记仍可生成摘要，用户自定义规则不被过滤', () => {
     expect(buildMetaPrompt(DEFAULT_PROMPTS, domains, [], true)).not.toContain('- summary：')
-    expect(buildMetaPrompt(DEFAULT_PROMPTS, domains, [], false)).toContain('- summary：')
+    expect(buildMetaPrompt(DEFAULT_PROMPTS, domains, [], false)).toMatch(/- summary：[\s\S]+- title：/)
     const custom = { ...DEFAULT_PROMPTS, _通用: '- summary：保留自定义格式' }
     expect(buildMetaPrompt(custom, domains, [], true)).toContain('保留自定义格式')
+  })
+
+  it('需要整理正文时先写正文、再概括、最后拟标题', () => {
+    for (const mode of ['要点提炼', '视觉收藏', '原文精修'] as const) {
+      const prompt = buildSystemPrompt(DEFAULT_PROMPTS, mode, domains, [])
+      expect(prompt.match(/^- (body|summary|title)：/gm)).toEqual(['- body：', '- summary：', '- title：'])
+    }
+  })
+
+  it('四种方式和只补信息时都保留标题范围与数值限定，不替换用户的通用指令', () => {
+    for (const mode of ['要点提炼', '原文精修', '视觉收藏', '提取内容'] as const) {
+      const prompt = buildSystemPrompt(DEFAULT_PROMPTS, mode, domains, [])
+      expect(prompt).toContain(wording.trim())
+    }
+    expect(buildMetaPrompt(DEFAULT_PROMPTS, domains, [], true)).toContain(wording.trim())
+    const custom = { ...DEFAULT_PROMPTS, _通用: '沿用原始标题。' }
+    expect(buildSystemPrompt(custom, '要点提炼', domains, [])).not.toContain(wording.trim())
   })
 
   it('原文放在分隔标记里', () => {
@@ -312,6 +330,12 @@ it('自动预选整理方式（方案第 9.1 节）', () => {
 })
 
 describe('previewText：从生成到一半的结果里取出可读的文字，给处理中的预览框用', () => {
+  it('先收到正文时可以立即预览，后到的标题不会挤走已显示内容', () => {
+    const start = '{"body":"### 条件\\n仅限周末'
+    expect(previewText(start)).toBe('条件\n仅限周末')
+    expect(previewText(start + '","summary":"周末开放","title":"开放时间"}')).toBe('条件\n仅限周末\n周末开放\n开放时间')
+  })
+
   it('只取标题、摘要、正文，去掉 JSON 和 Markdown 的符号', () => {
     const raw =
       '{"title":"读书笔记三重点","domain_id":1,"tags":["礼仪"],"summary":"三个重点","body":"### 记录问题\n\n- **摘录**原句\n> [!info]- 图片中的文字\n> 第一'
@@ -572,7 +596,7 @@ describe('只补信息：语音转写分段', () => {
     const prompt = buildSystemPrompt(DEFAULT_PROMPTS, '提取内容', domains, [])
     expect(prompt).toContain('image_texts')
     expect(prompt).toContain('body 返回空字符串')
-    expect(prompt).not.toMatch(/Markdown 格式|body 只放|summary：一句话|口播转写/)
+    expect(prompt).not.toMatch(/Markdown 格式|body 只放|- summary：|口播转写/)
     expect(prompt).not.toContain('image_regions')
   })
   it('指令只含通用部分和只补信息的说明，不要求加小标题', () => {
