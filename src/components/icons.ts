@@ -50,18 +50,9 @@ export const CircleAlert = icon(
   '<g class="a warn-all"><path class="soft" d="M7.7 3.5a1.5 1.5 0 0 1 2.6 0l5.5 9.5a1.5 1.5 0 0 1-1.3 2.25H3.5A1.5 1.5 0 0 1 2.2 13z"/><path d="M9 7v3.25M9 12.6h.01"/></g>',
 )
 export const ChevronDown = icon('ChevronDown', '<path d="M4.5 7l4.5 4.5L13.5 7"/>')
-// 三种投放状态共用纸张轮廓，切换时右下角的标记改变。
-const documentIcon = (name: string, mark: string) =>
-  icon(
-    name,
-    `<g transform="scale(.75)" style="stroke-width:1.6"><path class="soft" d="M11.35 22H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v5.35"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M8 9h3M8 13h4"/>${mark}</g>`,
-  )
-export const FilePlus2 = documentIcon('FilePlus2', '<path class="a part plus-s" d="M14 19h6M17 16v6"/>')
-export const DropFile = documentIcon(
-  'DropFile',
-  `<path class="part" data-mark="idle" d="M14 19h6M17 16v6"/>
-   <path class="part" data-mark="upload" opacity="0" d="M17 22v-7m-3.5 3.5L17 15l3.5 3.5"/>
-   <path class="part" data-mark="text" opacity="0" d="M14 22l.5-2.5 4.5-4.5a1.4 1.4 0 0 1 2 2l-4.5 4.5z"/>`,
+export const FilePlus2 = icon(
+  'FilePlus2',
+  '<g transform="scale(.75)" style="stroke-width:1.6"><path class="soft" d="M11.35 22H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v5.35"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M8 9h3M8 13h4"/><path class="a part plus-s" d="M14 19h6M17 16v6"/></g>',
 )
 export const Upload = icon(
   'Upload',

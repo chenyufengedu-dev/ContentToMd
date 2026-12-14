@@ -3,7 +3,6 @@
 // 图片、视频和音频可附一份文字。补充文字不替换音视频转写。
 import { retryImages } from '../shell/noteImages'
 import { vPageFade } from '../components/pageFade'
-import { vDropMark } from '../components/dropMark'
 import { vImportSize } from '../components/importSize'
 import { vPress } from '../components/pressFeedback'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 'vue'
@@ -63,7 +62,7 @@ import ProcessingView from '../components/ProcessingView.vue'
 import {
   CircleAlert,
   Clock,
-  DropFile,
+  FilePlus2,
   FileText,
   Link2,
   ModeExtract,
@@ -1469,26 +1468,18 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
-          <div
-            v-else-if="!postOpen"
-            v-drop-mark="dragging"
-            class="drop"
-            :class="{ dragging }"
-            @click="fileInput?.click()"
-          >
-            <DropFile class="drop-icon" :size="40" />
+          <div v-else-if="!postOpen" class="drop" :class="{ dragging }" @click="fileInput?.click()">
+            <FilePlus2 class="drop-icon" :size="40" />
             <span class="big">{{ dragging ? '松开以导入' : '拖入文件或粘贴内容' }}</span>
             <div class="drop-actions">
-              <button v-press class="upload" data-action="upload" @click.stop="fileInput?.click()">
-                <Upload :size="17" />上传文件
-              </button>
-              <button ref="postTrigger" v-press class="enter-text" data-action="text" @click.stop="openPost">
+              <button v-press class="upload" @click.stop="fileInput?.click()"><Upload :size="17" />上传文件</button>
+              <button ref="postTrigger" v-press class="enter-text" @click.stop="openPost">
                 <Pencil :size="17" />输入文字
               </button>
             </div>
             <span class="kinds" aria-label="支持音视频、截图、md / txt、pdf / docx">
               <span v-for="k in SUPPORTED" :key="k.label" class="kind">
-                <FileTypeIcon :kind="k.kind" :size="18" />{{ k.label }}
+                <FileTypeIcon :kind="k.kind" :size="16" />{{ k.label }}
               </span>
             </span>
           </div>
@@ -1791,7 +1782,7 @@ onBeforeUnmount(() => {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: var(--sp-1);
+  gap: var(--sp-4);
   border: 0;
   border-radius: var(--radius-md);
   background: var(--card-muted);
@@ -1802,7 +1793,6 @@ onBeforeUnmount(() => {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
   gap: var(--sp-2);
-  margin-top: var(--sp-2);
 }
 .drop-actions button,
 .supplement {
@@ -1852,7 +1842,6 @@ onBeforeUnmount(() => {
   outline-offset: -1px;
 }
 .drop .big {
-  margin-top: var(--sp-2);
   font-size: var(--fs-md);
   font-weight: var(--fw-heading);
   color: var(--fg-strong);
@@ -1884,17 +1873,14 @@ onBeforeUnmount(() => {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
-  gap: var(--sp-2);
-  margin-top: var(--sp-3);
-  font-size: var(--fs-sm);
+  gap: var(--sp-2) var(--sp-5);
+  font-size: var(--fs-xs);
   color: var(--muted);
 }
 .kind {
   display: inline-flex;
   align-items: center;
-  gap: var(--sp-2);
-  height: 32px;
-  padding: 0 var(--sp-3);
+  gap: var(--sp-1);
 }
 .item-text {
   flex: 1;
