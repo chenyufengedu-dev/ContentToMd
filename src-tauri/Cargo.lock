@@ -587,6 +587,7 @@ dependencies = [
  "gray_matter",
  "html5gum",
  "keyring",
+ "minisign-verify",
  "notify",
  "notify-debouncer-full",
  "objc2",

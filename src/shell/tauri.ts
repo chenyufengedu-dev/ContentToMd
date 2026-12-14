@@ -177,6 +177,8 @@ export async function pickFolder(defaultPath?: string): Promise<string | null> {
 export const httpFetch: Fetch = (url, init) => (isTauri() ? tauriFetch(url, init) : window.fetch(url, init))
 
 export { check as checkAppUpdate, type DownloadEvent } from '@tauri-apps/plugin-updater'
+export const verifyUpdatePolicy = (payload: string, signature: string) =>
+  invoke<boolean>('verify_update_policy', { payload, signature })
 
 export const ensurePrompts = (defaults: Record<string, string>) =>
   invoke<Record<string, string>>('ensure_prompts', { defaults })

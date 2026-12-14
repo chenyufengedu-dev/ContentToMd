@@ -16,6 +16,7 @@ mod recycle_macos;
 mod secret_file;
 #[cfg(any(windows, test))]
 mod uninstall;
+mod update_policy;
 mod window_state;
 
 use std::collections::HashMap;
@@ -3831,6 +3832,7 @@ fn main() {
             #[cfg(target_os = "macos")]
             restart_after_update,
             load_config,
+            update_policy::verify_update_policy,
             onboarding::load_onboarding,
             onboarding::save_onboarding,
             onboarding::default_collection_folder,

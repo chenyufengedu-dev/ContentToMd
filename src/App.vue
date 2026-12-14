@@ -35,7 +35,8 @@ import NotePage from './pages/NotePage.vue'
 import NoticeDialog from './components/NoticeDialog.vue'
 import { GITHUB_URL } from './core/projectInfo'
 import { createUpdateCheck, updateKey } from './components/useUpdate'
-import { openLink as openUpdateLink } from './shell/tauri'
+import { closeWindow, openLink as openUpdateLink } from './shell/tauri'
+import { shouldPrompt } from './core/updatePolicy'
 import UnsavedDialog from './components/UnsavedDialog.vue'
 import ToastHost from './components/ToastHost.vue'
 import TooltipHost from './components/TooltipHost.vue'
@@ -104,18 +105,27 @@ async function syncLibraryDomains() {
   }
 }
 watch(page, () => void syncLibraryDomains())
-const { update, visible: updateVisible, open: showUpdate, check: checkUpdate } = createUpdateCheck()
+const downloadingUpdate = ref(false)
+const {
+  update,
+  visible: updateVisible,
+  open: showUpdate,
+  check: checkUpdate,
+} = createUpdateCheck(() => downloadingUpdate.value)
+const requiredUpdate = computed(() => update.value?.level === 'required')
 provide(updateKey, {
   update,
   open: () => {
+    if (requiredUpdate.value && hasPendingUpdateChanges()) {
+      toast('请先完成当前任务或保存更改，再更新。')
+      return
+    }
     if (!downloadingUpdate.value) updateDownloadFailed.value = false
     showUpdate()
   },
 })
-onMounted(() => void checkUpdate())
 
 const collect = ref<InstanceType<typeof CollectPage>>()
-const downloadingUpdate = ref(false)
 const updateDownloaded = ref(false)
 const downloadedBytes = ref(0)
 const downloadTotal = ref<number>()
@@ -125,19 +135,111 @@ const updatePercent = computed(() =>
 const updateDownloadFailed = ref(false)
 
 function hasPendingUpdateChanges() {
-  return noteDirty.value || settingsPending.value || settingsDomainBusy.value || collect.value?.hasUnsaved()
+  return (
+    noteDirty.value ||
+    notePage.value?.busy ||
+    savingSettings.value ||
+    settingsPending.value ||
+    settingsDomainBusy.value ||
+    collect.value?.hasUnsaved()
+  )
+}
+
+const reminderKey = computed(() => 'update-postponed-' + update.value?.version)
+let reminderTimer: number | undefined
+let updateTimer: number | undefined
+let postponed = 0
+
+function promptWhenIdle() {
+  window.clearTimeout(reminderTimer)
+  if (!update.value || updateVisible.value || !shouldPrompt(update.value.level, postponed, Date.now())) return
+  if (
+    !config.value ||
+    showOnboarding.value ||
+    !collect.value ||
+    hasPendingUpdateChanges() ||
+    document.querySelector('[aria-modal="true"],dialog[open]')
+  ) {
+    reminderTimer = window.setTimeout(promptWhenIdle, 5000)
+    return
+  }
+  showUpdate()
+}
+
+watch(
+  update,
+  (next, previous) => {
+    updateDownloadFailed.value = false
+    updateDownloaded.value = false
+    if (next?.version !== previous?.version) {
+      postponed = 0
+      try {
+        postponed = Number(localStorage.getItem(reminderKey.value)) || 0
+      } catch {
+        // 本地存储不可用时仅在本次启动内记住选择。
+      }
+    }
+    promptWhenIdle()
+  },
+  { flush: 'post' },
+)
+onMounted(() => {
+  void checkUpdate()
+  updateTimer = window.setInterval(
+    () => {
+      if (!downloadingUpdate.value) void checkUpdate()
+    },
+    6 * 60 * 60 * 1000,
+  )
+})
+onBeforeUnmount(() => {
+  window.clearInterval(updateTimer)
+  window.clearTimeout(reminderTimer)
+})
+
+function dismissUpdate() {
+  if (requiredUpdate.value) {
+    void closeWindow()
+    return
+  }
+  if (update.value?.level === 'recommended') {
+    postponed = Date.now()
+    try {
+      localStorage.setItem(reminderKey.value, String(postponed))
+    } catch {
+      // 本次启动仍按内存中的时间推迟提醒。
+    }
+  }
+  updateVisible.value = false
+}
+
+async function manualDownload() {
+  try {
+    await openUpdateLink(GITHUB_URL + '/releases')
+  } catch {
+    toast('无法打开 GitHub，请稍后重试。', { kind: 'error' })
+  }
+}
+
+const recheckingUpdate = ref(false)
+async function recheckUpdate() {
+  recheckingUpdate.value = true
+  const previous = update.value
+  try {
+    await checkUpdate()
+    if (requiredUpdate.value) {
+      toast(update.value === previous ? '暂时无法检查更新，请稍后重试。' : '当前版本仍需更新。')
+    } else {
+      toast('已解除更新限制。')
+    }
+  } finally {
+    recheckingUpdate.value = false
+  }
 }
 
 async function downloadUpdate() {
   if (!update.value || downloadingUpdate.value) return
-  if (updateDownloadFailed.value) {
-    try {
-      await openUpdateLink(GITHUB_URL + '/releases')
-    } catch {
-      toast('无法打开 GitHub，请稍后重试。', { kind: 'error' })
-    }
-    return
-  }
+  updateDownloadFailed.value = false
   if (hasPendingUpdateChanges()) {
     toast('请先保存或放弃当前内容，再更新。')
     return
@@ -443,18 +545,14 @@ async function markCelebrated() {
     />
     <NoticeDialog
       v-if="updateVisible && update"
-      title="发现新版本"
-      cancel-text="稍后"
+      :title="requiredUpdate ? '需要更新才能继续使用' : '发现新版本'"
+      :cancel-text="requiredUpdate ? '退出软件' : update.level === 'recommended' ? '稍后提醒' : '稍后'"
+      :dismiss-to-neutral="requiredUpdate"
+      :busy="requiredUpdate && (downloadingUpdate || recheckingUpdate)"
       :ok-text="
-        downloadingUpdate
-          ? undefined
-          : updateDownloadFailed
-            ? '前往 GitHub 下载'
-            : updateDownloaded
-              ? '安装更新'
-              : '下载并安装'
+        downloadingUpdate ? undefined : updateDownloadFailed ? '重试' : updateDownloaded ? '安装更新' : '下载并安装'
       "
-      @cancel="updateVisible = false"
+      @cancel="dismissUpdate"
       @ok="downloadUpdate"
     >
       <p>当前版本 v{{ update.current }}，最新版本 v{{ update.version }}。</p>
@@ -477,7 +575,17 @@ async function markCelebrated() {
           <div class="update-progress-fill" :style="{ width: updatePercent + '%' }" />
         </div>
       </template>
-      <p v-if="updateDownloadFailed" role="status">更新失败，可前往 GitHub 手动下载安装。</p>
+      <p v-if="updateDownloadFailed" role="status">
+        更新失败，请重试或<button class="link" @click="manualDownload">前往 GitHub 下载</button>。
+      </p>
+      <button
+        v-if="requiredUpdate && !downloadingUpdate"
+        class="link"
+        :disabled="recheckingUpdate"
+        @click="recheckUpdate"
+      >
+        {{ recheckingUpdate ? '正在检查更新…' : '重新检查更新' }}
+      </button>
       <p v-if="update.notes" class="update-notes">{{ update.notes }}</p>
     </NoticeDialog>
     <NoticeDialog

@@ -11,12 +11,18 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      withdraw_policy:
+        description: 仅撤回当前公开版本的更新弹窗（填写完整标签，如 v1.2.0，留空则试打包）
+        required: false
+        type: string
 
 permissions:
   contents: write
 
 jobs:
   build:
+    if: ${{ !inputs.withdraw_policy }}
     strategy:
       fail-fast: false
       matrix:
@@ -66,3 +72,41 @@ jobs:
           name: installers-${{ matrix.os }}
           path: ${{ matrix.bundle }}
           if-no-files-found: error
+
+  policy:
+    needs: build
+    if: >-
+      always() && !cancelled() &&
+      ((github.event_name == 'push' && needs.build.result == 'success') ||
+       (github.event_name == 'workflow_dispatch' && inputs.withdraw_policy != '' && github.ref == 'refs/heads/master'))
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: ${{ inputs.withdraw_policy || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26.14.0'
+      - run: npm ci --ignore-scripts --no-audit
+      - name: Download merged update manifest
+        run: |
+          [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || exit 1
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            test "$(gh release view --json tagName -q .tagName)" = "$RELEASE_TAG"
+          else
+            test "$(gh release view "$RELEASE_TAG" --json isDraft -q .isDraft)" = true
+          fi
+          gh release download "$RELEASE_TAG" --pattern latest.json
+      - name: Sign update policy
+        if: github.event_name == 'push'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ''
+        run: node scripts/update-policy.mjs
+      - name: Withdraw update policy
+        if: github.event_name == 'workflow_dispatch'
+        run: node scripts/update-policy.mjs --withdraw
+      - run: gh release upload "$RELEASE_TAG" latest.json --clobber

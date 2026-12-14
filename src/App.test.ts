@@ -5,11 +5,30 @@ import { createApp, h, nextTick, type App as VueApp } from 'vue'
 import App from './App.vue'
 import { defaultConfig } from './core/config'
 import { useUpdate } from './components/useUpdate'
-import type * as UpdateModule from './components/useUpdate'
+import * as platform from './shell/platform'
 import { current, dismiss } from './components/useToast'
 import { loadConfigJson, loadOnboarding, saveOnboarding, inspectCollection, saveConfig } from './shell/tauri'
 
 vi.mock('./shell/tauri', () => ({
+  closeWindow: vi.fn(),
+  appVersion: async () => '1.0.0',
+  verifyUpdatePolicy: vi.fn(async () => true),
+  checkAppUpdate: async () => {
+    const limits = {
+      requiredBelow: updateLevel === 'required' ? '1.1.0' : null,
+      recommendedBelow: updateLevel === 'recommended' ? '1.1.0' : null,
+    }
+    return {
+      version: '1.1.0',
+      download,
+      install,
+      close: vi.fn(),
+      rawJson: {
+        policyPayload: JSON.stringify({ version: '1.1.0', windows: limits, macos: limits }),
+        policySignature: 'test',
+      },
+    }
+  },
   loadConfigJson: vi.fn().mockResolvedValue(null),
   loadOnboarding: vi.fn().mockResolvedValue({ finished: false, celebrated: false }),
   saveOnboarding: vi.fn().mockResolvedValue(undefined),
@@ -36,18 +55,7 @@ const { download, install, hasUnsaved } = vi.hoisted(() => ({
   install: vi.fn().mockResolvedValue(undefined),
   hasUnsaved: vi.fn(() => false),
 }))
-vi.mock('./components/useUpdate', async (original) => {
-  const { ref } = await import('vue')
-  const actual = await original<typeof UpdateModule>()
-  return {
-    ...actual,
-    createUpdateCheck() {
-      const update = ref({ current: '1.0.0', version: '1.1.0', notes: '', download, install })
-      const visible = ref(false)
-      return { update, visible, open: () => (visible.value = true), check: vi.fn() }
-    },
-  }
-})
+let updateLevel: 'normal' | 'recommended' | 'required' = 'normal'
 vi.mock('./pages/CollectPage.vue', () => ({
   default: {
     props: ['config'],
@@ -96,6 +104,8 @@ async function mount() {
   await settle()
 }
 beforeEach(() => {
+  updateLevel = 'normal'
+  vi.spyOn(platform, 'isWindows', 'get').mockReturnValue(true)
   dismiss()
   vi.clearAllMocks()
   vi.mocked(loadConfigJson).mockResolvedValue(null)
@@ -103,6 +113,9 @@ beforeEach(() => {
   vi.stubGlobal('matchMedia', () => ({ matches: true }))
 })
 afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+  localStorage.removeItem('update-postponed-1.1.0')
   dismiss()
   app?.unmount()
   document.body.innerHTML = ''
@@ -196,6 +209,71 @@ it('进入收藏库和窗口重新聚焦时补入新领域', async () => {
   await settle()
   expect(document.querySelector('[data-test="home"]')?.textContent).toContain('首次新增、再次新增')
   expect(saveConfig).not.toHaveBeenCalled()
+})
+
+it('推荐更新等任务结束再提醒，稍后提醒可跨重启保留', async () => {
+  vi.useFakeTimers()
+  updateLevel = 'recommended'
+  vi.mocked(loadConfigJson).mockResolvedValue(JSON.stringify(defaultConfig()))
+  hasUnsaved.mockReturnValue(true)
+  await mount()
+  expect(document.querySelector('[role=alertdialog]')).toBeNull()
+  hasUnsaved.mockReturnValue(false)
+  await vi.advanceTimersByTimeAsync(5000)
+  document.querySelector<HTMLButtonElement>('.dialog button.soft')!.click()
+  await settle()
+  app?.unmount()
+  await mount()
+  expect(document.querySelector('[role=alertdialog]')).toBeNull()
+  await vi.advanceTimersByTimeAsync(86400000)
+  expect(document.querySelector('.dialog')?.textContent).toContain('稍后提醒')
+})
+
+it('强制更新不能点遮罩跳过，撤回后解除限制', async () => {
+  vi.useFakeTimers()
+  updateLevel = 'required'
+  vi.mocked(loadConfigJson).mockResolvedValue(JSON.stringify(defaultConfig()))
+  await mount()
+  await vi.advanceTimersByTimeAsync(5000)
+  document.querySelector<HTMLElement>('.mask')!.click()
+  await settle()
+  expect(document.querySelector('.dialog')?.textContent).toContain('退出软件')
+  updateLevel = 'normal'
+  await vi.advanceTimersByTimeAsync(21600000)
+  expect(document.querySelector('.dialog')).toBeNull()
+})
+
+it('签名无效时只允许主动打开普通更新', async () => {
+  vi.useFakeTimers()
+  updateLevel = 'required'
+  const { verifyUpdatePolicy } = await import('./shell/tauri')
+  vi.mocked(verifyUpdatePolicy).mockResolvedValueOnce(false)
+  vi.mocked(loadConfigJson).mockResolvedValue(JSON.stringify(defaultConfig()))
+  await mount()
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(document.querySelector('.dialog')).toBeNull()
+  document.querySelector<HTMLButtonElement>('[data-test=update-link]')!.click()
+  await settle()
+  expect(document.querySelector('.dialog')?.textContent).toContain('发现新版本')
+})
+
+it('强制更新下载失败可重试，Esc 不能跳过', async () => {
+  vi.useFakeTimers()
+  updateLevel = 'required'
+  vi.mocked(loadConfigJson).mockResolvedValue(JSON.stringify(defaultConfig()))
+  download.mockRejectedValueOnce(new Error('offline'))
+  await mount()
+  await vi.advanceTimersByTimeAsync(5000)
+  document.querySelector<HTMLButtonElement>('.dialog button.primary')!.click()
+  await settle()
+  document.querySelector('.dialog')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  await settle()
+  expect(document.querySelector('.dialog')?.textContent).toContain('前往 GitHub 下载')
+  expect(install).not.toHaveBeenCalled()
+  document.querySelector<HTMLButtonElement>('.dialog button.primary')!.click()
+  await settle()
+  expect(download).toHaveBeenCalledTimes(2)
+  expect(install).toHaveBeenCalledOnce()
 })
 
 it('有未保存内容时不下载更新，保存后可以继续', async () => {

@@ -8,6 +8,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 base64 = "0.22"
+minisign-verify = "0.3"
 sha2 = "0.10"
 gray_matter = "0.3.2"
 keyring = { version = "3.6.3", features = ["windows-native", "apple-native"] }
