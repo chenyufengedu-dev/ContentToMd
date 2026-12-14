@@ -262,6 +262,47 @@ it('从笔记属性定位 Markdown，并用系统默认播放器打开已保留�
   expect(readVideoAttachment).not.toHaveBeenCalled()
 })
 
+it('Windows 打开前移入播放器，关闭时无需等延迟的 close 事件', async () => {
+  const platform = await import('../shell/platform')
+  vi.spyOn(platform, 'isWindows', 'get').mockReturnValue(true)
+  const file = new File(['video'], '教程.mp4', { type: 'video/mp4' })
+  const view = await mount(
+    undefined,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '视觉收藏',
+    '视频',
+    '',
+    undefined,
+    file,
+  )
+  const player = view.root.querySelector('video')!
+  const dialog = view.root.querySelector('dialog')!
+  const show = vi.fn(() => {
+    dialog.open = true
+    return dialog.contains(player)
+  })
+  dialog.showModal = show
+  dialog.close = () => {
+    dialog.open = false
+  }
+  view.root.querySelector<HTMLButtonElement>('[aria-label="放大视频"]')!.click()
+  await view.flush()
+  expect(show).toHaveReturnedWith(true)
+  dialog.querySelector<HTMLButtonElement>('[aria-label="关闭放大视频"]')!.click()
+  await view.flush()
+  expect(dialog.open).toBe(false)
+  expect(view.root.querySelector('.video-panel > .video-unit video')).toBe(player)
+  const load = vi.spyOn(player, 'load').mockImplementation(() => {})
+  expect(player.hasAttribute('src')).toBe(true)
+  app.unmount()
+  expect(player.hasAttribute('src')).toBe(false)
+  expect(load).toHaveBeenCalledOnce()
+})
+
 it('在放大页内反馈截帧成功，关闭后普通视图保留相同的截图总数', async () => {
   const file = new File(['video'], '网页动效.mp4', { type: 'video/mp4' })
   const view = await mount(

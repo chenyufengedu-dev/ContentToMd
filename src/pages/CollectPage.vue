@@ -591,6 +591,9 @@ const job = ref<Job | null>(null)
 const transcribed = computed(
   () => !!file.value && job.value?.steps.some((s) => s.id === 'transcribe' && s.status === 'done'),
 )
+const hasTranscriptProgress = computed(
+  () => transcribed.value || (!!file.value && !!job.value?.transcribedChunks?.length),
+)
 
 // 开始前检查需要的服务（方案第 8 节“没有配置所需服务”）
 const missingService = computed<ServiceKind | null>(() => {
@@ -693,7 +696,7 @@ async function start() {
     } finally {
       starting.value = false
     }
-  } else if (!same && !transcribed.value) {
+  } else if (!same && !hasTranscriptProgress.value) {
     job.value = reactive(
       images.value.length
         ? newImageJob(
@@ -836,7 +839,7 @@ function cancel() {
 
 /** 返回修改时保留已完成的转写，避免重新上传音视频。 */
 function backToEdit() {
-  if (transcribed.value) {
+  if (hasTranscriptProgress.value) {
     phase.value = 'drop'
     return
   }

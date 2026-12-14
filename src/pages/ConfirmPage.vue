@@ -73,7 +73,7 @@ import {
   writeNote,
   type AttachmentsHome,
 } from '../shell/tauri'
-import { hasPrimaryModifier, saveShortcut, systemFileManagerName, trashName } from '../shell/platform'
+import { hasPrimaryModifier, isWindows, saveShortcut, systemFileManagerName, trashName } from '../shell/platform'
 import type { NoteRecovery, RecoveryMedia } from '../core/noteRecovery'
 import FileHandler from '@tiptap/extension-file-handler'
 import { editorExtensions, fixCallouts } from '../editor/extensions'
@@ -320,17 +320,32 @@ function confirmFrameDelete() {
 const expandedVideo = ref<HTMLDialogElement>()
 const videoExpanded = ref(false)
 function closeExpandedVideo() {
+  if (expandedVideo.value?.open) return
   stopVideoMotion()
   videoExpanded.value = false
+}
+async function dismissVideo(event: Event) {
+  if (isWindows) {
+    event.preventDefault()
+    // WebView2 的 close 事件晚于弹窗隐藏，先把播放器移回侧栏，避免中间尺寸为零。
+    stopVideoMotion()
+    videoExpanded.value = false
+    await nextTick()
+  }
+  expandedVideo.value?.close()
 }
 function videoToast(text: string, error = false) {
   toast(text, { kind: error ? 'error' : 'ok' })
 }
 const muted = ref(false)
 const volume = ref(1)
-function expandVideo() {
+async function expandVideo() {
+  if (isWindows) {
+    videoExpanded.value = true
+    await nextTick()
+  }
   expandedVideo.value?.showModal()
-  videoExpanded.value = true
+  if (!isWindows) videoExpanded.value = true
 }
 function changeVolume(event: Event) {
   if (!(event.target instanceof HTMLInputElement)) return
@@ -417,7 +432,16 @@ let disposed = false
 const videoLoading = new AbortController()
 let videoRead: Promise<Blob> | undefined
 
+function releaseVideoPlayer() {
+  const player = videoPlayer.value
+  if (!isWindows || !player) return
+  player.removeAttribute('src')
+  player.load()
+  playing.value = false
+}
+
 function switchFromVideo(compare: boolean) {
+  releaseVideoPlayer()
   videoPanel.value = false
   setComparing(compare)
 }
@@ -511,6 +535,7 @@ const frameUrls = computed(() => {
 onBeforeUnmount(() => {
   disposed = true
   videoLoading.abort()
+  releaseVideoPlayer()
   if (videoUrl.value) URL.revokeObjectURL(videoUrl.value)
   savedFrameUrls.forEach((url) => URL.revokeObjectURL(url))
 })
@@ -2140,6 +2165,7 @@ onBeforeUnmount(() => {
               class="expanded-video"
               aria-label="视频画面"
               @close="closeExpandedVideo"
+              @cancel="isWindows && dismissVideo($event)"
             >
               <header class="expanded-video-header">
                 <strong>视频画面</strong>
@@ -2148,7 +2174,7 @@ onBeforeUnmount(() => {
                   class="dialog-close"
                   type="button"
                   aria-label="关闭放大视频"
-                  @click="expandedVideo?.close()"
+                  @click="dismissVideo"
                 >
                   <X :size="16" aria-hidden="true" />
                 </button>
