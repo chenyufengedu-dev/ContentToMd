@@ -19,6 +19,7 @@ import { retryOnRateLimit } from './retry'
 import { CONCURRENCY, isCondensed, lengthProblem, mapPool, REFINE_SINGLE_MAX, splitTextChunks } from './longText'
 import { estimateAsrCost, estimateCost, keyId, type Usage, type UsageRecord } from './cost'
 import { autoCrop, MAX_IMAGES, type Pixels, type Rect, type toAiDataUrls } from './image'
+import postReading from '../prompts/_图文合读.md?raw'
 import imageReading from '../prompts/_多图阅读.md?raw'
 import refineRetry from '../prompts/_精修重试.md?raw'
 import wording from '../prompts/_表述规则.md?raw'
@@ -480,6 +481,13 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
     ) {
       system += '\n\n' + imageReading.trim()
     }
+    // 逐图提取时不发送帖子正文，也不把它计入可识别的图片文字。
+    const post = images && mode !== '提取内容' ? job.transcript?.trim() : undefined
+    if (post) {
+      const problem = lengthProblem(mode, post.length)
+      if (problem) throw new AppError('too_long', problem)
+      if (usesDefaultPrompt(ctx.prompts, mode)) system += '\n\n' + postReading.trim()
+    }
     const sliced = images?.some(isSliced)
     if (images && sliced) {
       system += `\n\n共 ${images.length} 张原图。同一张图的各段从上到下连续，接好断句，交界处重叠的文字只保留一次。所有图片相关的数组按原图返回，每张一项，不按段计数。`
@@ -506,7 +514,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
           ]),
         ]
       : images
-        ? imageMessage(images, extra)
+        ? imageMessage(images, extra, post)
         : buildUserMessage(sourceDesc(job), modelText(job.transcript!), extra)
     // 返回格式不对时自动重试 1 次（方案第 8 节）
     for (let attempt = 0; ; attempt++) {
@@ -552,9 +560,10 @@ function isSliced(img: JobImage) {
   return (img.aiUrls?.length ?? 0) > 1
 }
 
-function imageMessage(images: JobImage[], extra: { shareText?: string; request?: string }) {
+function imageMessage(images: JobImage[], extra: { shareText?: string; request?: string }, post?: string) {
   const intro = images.length === 1 ? '以下是同一张原图。' : `以下按顺序排列了 ${images.length} 张原图。`
-  const parts: unknown[] = [{ type: 'text', text: buildUserMessage(`${images.length} 张图片`, intro, extra) }]
+  const material = post ? `帖子正文：\n${modelText(post)}\n\n${intro}` : intro
+  const parts: unknown[] = [{ type: 'text', text: buildUserMessage(`${images.length} 张图片`, material, extra) }]
   for (const [i, img] of images.entries()) {
     const urls = img.aiUrls
     if (!urls?.length) throw new AppError('no_text', `第 ${i + 1} 张图片未能读取，请重新导入。`)

@@ -1796,6 +1796,30 @@ it('每张读不到的正文图片可以单独删除，只删这一张', async (
   expect(view.root.querySelectorAll('.tiptap .body-pic-failed')).toHaveLength(1)
 })
 
+it('图文笔记可对照正文，保留配图和原文附件，不标成仅根据图片整理', async () => {
+  const files = [{ file: new File(['图'], '图.png', { type: 'image/png' }) }]
+  const view = await mount(
+    '图文合并',
+    false,
+    { files, saved: [] },
+    undefined,
+    undefined,
+    '',
+    '原文精修',
+    '图片',
+    '帖子正文',
+  )
+  expect(view.root.textContent).toContain('原文对照')
+  vi.mocked(writeAttachment).mockResolvedValueOnce('附件/a.png').mockResolvedValueOnce('附件/b.txt')
+  vi.mocked(writeNote).mockResolvedValueOnce('为人处世/旧标题.md')
+  view.save.click()
+  await view.flush()
+  const md = vi.mocked(writeNote).mock.calls[0][3]
+  expect(md).toContain('transcript: "../附件/b.txt"')
+  expect(md).toContain('![](../附件/a.png)')
+  expect(md).not.toContain('仅根据图片整理')
+})
+
 it('导入笔记不显示原文对照也不写原文附件，保存和重开都保留导入笔记与摘要', async () => {
   vi.mocked(writeNote).mockResolvedValue('为人处世/旧标题.md')
   const fresh = await mount('原样正文', false, undefined, undefined, undefined, '', '导入笔记', '文字', '原样正文')

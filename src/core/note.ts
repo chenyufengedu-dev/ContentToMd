@@ -26,9 +26,9 @@ export const NOTE_MODES: readonly NoteMode[] = [...MODES, '导入笔记']
 export type SourceType = '文字' | '图片' | '音频' | '视频' | '文档'
 
 /** 自动预选（方案第 9.1 节）：音视频 → 要点提炼；只有图片 → 视觉收藏；其他 → 原文精修 */
-export function preselectMode(type: SourceType): Mode {
+export function preselectMode(type: SourceType, hasText = false): Mode {
   if (type === '音频' || type === '视频') return '要点提炼'
-  if (type === '图片') return '视觉收藏'
+  if (type === '图片' && !hasText) return '视觉收藏'
   return '原文精修'
 }
 
@@ -495,7 +495,7 @@ export function buildMarkdown(d: NoteDraft, m: NoteMeta, images: NoteImage[] = [
   if (m.mode !== '提取内容' && m.mode !== '导入笔记') {
     if (m.type === '音频' || (m.type === '视频' && m.mode !== '视觉收藏'))
       parts.push('> [!note] 内容来自语音转写，没有分析画面。')
-    if (m.type === '图片') parts.push('> [!note] 仅根据图片整理。')
+    if (m.type === '图片' && !m.transcript) parts.push('> [!note] 仅根据图片整理。')
   }
   for (const i of images) {
     const original =

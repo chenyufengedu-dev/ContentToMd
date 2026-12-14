@@ -189,6 +189,22 @@ describe('runJob：图片', () => {
     expect(calls.chat).toBe(1)
   })
 
+  it('正文放在材料内，图文用一次看图请求，要求和来源分开', async () => {
+    const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
+    const job = newImageJob(images(), '要点提炼')
+    job.transcript = '正文另有补充\n![图](./private.png)'
+    job.request = '保留例外'
+    await runJob(job, ctx(fetch))
+    expect(calls.chat).toBe(1)
+    const { messages } = calls.bodies[0] as { messages: { content: unknown }[] }
+    expect(messages[0].content).toContain('更正')
+    expect(messages[1].content).toContainEqual({
+      type: 'text',
+      text: expect.stringMatching(/本次要求：保留例外[\s\S]*<<<材料开始>>>[\s\S]*正文另有补充[\s\S]*<<<材料结束>>>/),
+    })
+    expect(JSON.stringify(messages)).not.toContain('private.png')
+  })
+
   it('满 12 张时每张只发一次，最后几张的图注仍按原图顺序保留', async () => {
     const captions = Array.from({ length: 12 }, (_, i) => `图${i + 1}`)
     const { fetch, calls } = fakeServices([chatOk({ ...AI_RESULT, image_captions: captions })])
@@ -205,6 +221,7 @@ describe('runJob：图片', () => {
   it('长图分段共用原图序号，提取后仍按原图核对，给后面的图片留出名额', async () => {
     const { fetch, calls } = fakeServices([chatOk({ image_texts: ['上文接下文', '尾页'] })])
     const job = newImageJob(images(), '提取内容')
+    job.transcript = '只给其他模式的帖子正文'
     const budgets: number[] = []
     await runJob(job, {
       ...ctx(fetch),
@@ -214,6 +231,7 @@ describe('runJob：图片', () => {
       },
     })
     expect(budgets).toEqual([11, 10])
+    expect(JSON.stringify(calls.bodies)).not.toContain(job.transcript)
     expect(calls.chat).toBe(1)
     expect(JSON.stringify(calls.bodies)).toContain('第 1 张，第 2/2 段')
     expect(job.draft?.body).toBe('### 第 1 张\n\n上文接下文\n\n### 第 2 张\n\n尾页')

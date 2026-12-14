@@ -382,6 +382,66 @@ it('图片导入先解码，坏图提示文件名，后续正常图仍可导入'
   expect(bitmap.close).toHaveBeenCalledOnce()
 })
 
+function pasteText(text: string) {
+  const paste = new Event('paste', { bubbles: true, cancelable: true })
+  Object.defineProperty(paste, 'clipboardData', { value: { files: [], getData: () => text } })
+  document.body.dispatchEvent(paste)
+}
+
+it.each(['正文', '图片'])('先放%s都能合并为图文，改选模式后编辑正文不丢选择', async (first) => {
+  const { root, pick, config } = await mount()
+  config.services.vision.apiKey = 'isolated-vision'
+  const text = () => pasteText('正文第一段\n第二段')
+  const picture = () => pick('图.png')
+  for (const place of first === '正文' ? [text, picture] : [picture, text]) {
+    place()
+    await flush()
+  }
+  const field = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="正文"]')!
+  expect(field.value).toBe('正文第一段\n第二段')
+  expect(root.querySelector('.mode.on')?.textContent?.trim()).toBe('原文精修')
+  clickButton(root, '要点提炼')
+  field.value += '，更正场地'
+  field.dispatchEvent(new Event('input', { bubbles: true }))
+  await flush()
+  root.querySelector<HTMLButtonElement>('.start')!.click()
+  await flush()
+  expect(vi.mocked(runJob).mock.calls[0][0]).toMatchObject({
+    type: '图片',
+    mode: '要点提炼',
+    transcript: field.value,
+    source: '',
+    request: '',
+  })
+})
+
+it('图文导入时迟到的文件不能覆盖刚粘贴的正文，图片仍加入', async () => {
+  const { root, pickFiles } = await mount()
+  const delayed = deferred<ArrayBuffer>()
+  const article = new File([], '旧稿.md')
+  Object.defineProperty(article, 'arrayBuffer', { value: () => delayed.promise })
+  pickFiles([article, new File([], '图.png', { type: 'image/png' })])
+  pasteText('新稿')
+  delayed.resolve(bytes('旧稿'))
+  await vi.waitFor(() => expect(root.querySelector('.thumb-x')).not.toBeNull())
+  expect(root.querySelector<HTMLTextAreaElement>('textarea[aria-label="正文"]')?.value).toBe('新稿')
+  expect(root.querySelector('.notice')?.textContent).toContain('旧稿.md')
+})
+
+it('一份文字文件和配图同时导入，移除最后一张图后可继续整理正文', async () => {
+  const { root, pickFiles } = await mount()
+  const article = new File([], '来稿.txt')
+  Object.defineProperty(article, 'arrayBuffer', { value: async () => bytes('完整的来稿') })
+  pickFiles([new File([], '图.png', { type: 'image/png' }), article])
+  await vi.waitFor(() => expect(root.querySelector('.thumb-x')).not.toBeNull())
+  expect(root.querySelector<HTMLTextAreaElement>('textarea[aria-label="正文"]')?.value).toBe('完整的来稿')
+  root.querySelector<HTMLButtonElement>('.thumb-x')!.click()
+  await flush()
+  root.querySelector<HTMLButtonElement>('.start')!.click()
+  await flush()
+  expect(vi.mocked(runJob).mock.calls[0][0]).toMatchObject({ type: '文字', transcript: '完整的来稿' })
+})
+
 it('多图说明连读与逐张提取的区别，调整顺序后按画面上的顺序处理', async () => {
   const { root, pickFiles, config } = await mount()
   config.services.vision.apiKey = 'isolated-vision'
@@ -497,7 +557,7 @@ it('草稿恢复后返回修改仍保留图片框选范围', async () => {
   const { newImageJob } = await import('../core/pipeline')
   const file = new File(['image'], '图.png', { type: 'image/png' })
   const region = { x: 4, y: 8, w: 60, h: 40 }
-  const { data } = toDraft(newImageJob([{ file, region }], '提取内容'))
+  const { data } = toDraft({ ...newImageJob([{ file, region }], '提取内容'), transcript: '原帖子正文' })
   vi.mocked(loadDraft).mockResolvedValueOnce({ data, files: { 'image-0': file } })
   const { root } = await mount()
   const click = (label: string) =>
@@ -507,6 +567,7 @@ it('草稿恢复后返回修改仍保留图片框选范围', async () => {
   click('返回修改')
   await flush()
   expect(root.querySelector('.region-mark')?.textContent).toBe('已框选')
+  expect(root.querySelector<HTMLTextAreaElement>('textarea[aria-label="正文"]')?.value).toBe('原帖子正文')
 })
 
 it('导入笔记保留原笔记作者和导入笔记方式，取消后再次开始沿用同一任务', async () => {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 投放页：放入内容 → 处理中 / 失败 → 确认页 → 保存成功（方案第 6、11 节）。
-// 一次只放一种内容：一个音视频文件、一个 MD / TXT 文件，或者一组图片（设计稿 设计稿/投放页/*.webp）
+// 一组图片可附一份正文。音视频、PDF 和 Word 仍单独处理。
 import { retryImages } from '../shell/noteImages'
 import { vPageFade } from '../components/pageFade'
 import { vImportSize } from '../components/importSize'
@@ -122,6 +122,9 @@ const textFile = shallowRef<{
   encoding?: string
   pages?: number
 } | null>(null)
+const PASTED_TEXT = '粘贴的正文'
+const postInput = ref<HTMLTextAreaElement>()
+const postOpen = ref(false)
 /** 放入的图片；url 是缩略图用的本地地址，移除时释放；region 是提取内容时的识别范围 */
 const images = ref<{ file: File; url: string; region?: Rect | null }[]>([])
 /** 来源框里显示的文字；粘贴分享文字后换成认出的链接（F02） */
@@ -149,7 +152,7 @@ function chooseImport() {
   importImagesConfirmed.value = false
   job.value = null
 }
-function chooseImportMode(type: SourceType, suggested = preselectMode(type)) {
+function chooseImportMode(type: SourceType, suggested = preselectMode(type, hasPost.value)) {
   const preferred = manualMode.value
   mode.value =
     preferred && (preferred !== '提取内容' || type === '图片' || type === '视频') && modeAvailable(preferred, type)
@@ -162,21 +165,45 @@ const fileInput = ref<HTMLInputElement>()
 const kind = computed<SourceType | null>(() =>
   images.value.length ? '图片' : textFile.value ? textFile.value.type : fileType.value,
 )
-const hasContent = computed(() => !!kind.value)
+const hasPost = computed(() => textFile.value?.type === '文字' && !!textFile.value.text.trim())
+const showPost = computed(() => postOpen.value || (images.value.length > 0 && hasPost.value))
+const postBody = computed({
+  get: () => textFile.value?.text ?? '',
+  set: (text: string) => {
+    postOpen.value = true
+    textFile.value = text ? { name: PASTED_TEXT, type: '文字', text } : null
+    job.value = null
+    longOk = false
+    if (images.value.length) chooseImportMode('图片')
+    else if (text.trim()) chooseImportMode('文字', defaultMode('文字', text.length))
+  },
+})
+function openPost() {
+  postOpen.value = true
+  void nextTick(() => postInput.value?.focus({ preventScroll: true }))
+}
+
+function closeEmptyPost() {
+  if (hasPost.value) return
+  postOpen.value = false
+  textFile.value = null
+  if (!images.value.length) resetModeChoice()
+}
+const hasContent = computed(() => (kind.value === '文字' ? hasPost.value : !!kind.value))
 
 // 文件读取和文档解析不能中途停止，用同一取消信号丢弃被替换、移除或卸载后的结果。
 let importController: AbortController | null = null
-const checkingImages = ref(false)
-const imageQueue: File[] = []
+const readingPost = ref(false)
+const postQueue: File[] = []
 function cancelImport() {
   importController?.abort()
   importController = null
-  imageQueue.length = 0
-  checkingImages.value = false
+  postQueue.length = 0
+  readingPost.value = false
 }
 
 function accept(files: File[]) {
-  if (!files.length) return
+  if (!files.length || (starting.value && !importChosen.value)) return
   if (pendingDraft.value && waitingForMedia.value) {
     const old = pendingDraft.value.data.job
     const f = files[0]
@@ -192,12 +219,14 @@ function accept(files: File[]) {
     void resumeDraft(f)
     return
   }
-  if (!checkingImages.value) errors.value = []
+  if (!readingPost.value) errors.value = []
   const media = files.filter((f) => !f.type.startsWith('image/'))
   const pics = files.filter((f) => f.type.startsWith('image/'))
-  if (media.length) {
-    if (pics.length || images.value.length || media.length > 1) {
-      errors.value.push('每次可导入一个文件或一组图片，不能混合导入。')
+  const withPictures = pics.length > 0 || images.value.length > 0 || readingPost.value
+  const article = withPictures && media.length === 1 && TEXT.includes(extension(media[0])) ? media[0] : undefined
+  if (media.length && !article) {
+    if (withPictures || media.length > 1 || (postOpen.value && hasPost.value)) {
+      errors.value.push('图片可以搭配一份 MD 或 TXT 正文。其他文件请单独导入。')
       return
     }
     cancelImport()
@@ -206,24 +235,31 @@ function accept(files: File[]) {
     acceptFile(media[0], importController.signal)
     return
   }
-  if (file.value || textFile.value) {
+  if (file.value || textFile.value?.type === '文档' || importChosen.value) {
     errors.value.push('已有文件，请先移除再添加图片。')
     return
   }
-  if (checkingImages.value) {
-    imageQueue.push(...pics)
-    return
+  if (!readingPost.value) {
+    cancelImport()
+    importController = new AbortController()
   }
-  cancelImport()
-  importController = new AbortController()
-  imageQueue.push(...pics)
-  void acceptImages(importController.signal)
+  if (article) postQueue.push(article)
+  postQueue.push(...pics)
+  if (!readingPost.value && importController) void acceptPost(importController.signal)
 }
 
-async function acceptImages(signal: AbortSignal) {
-  checkingImages.value = true
-  let file = imageQueue.shift()
-  while (file) {
+// 正文文件和图片按批次排队，后一批不能打断前面尚未解码的图片。
+async function acceptPost(signal: AbortSignal) {
+  readingPost.value = true
+  while (true) {
+    const file = postQueue.shift()
+    if (!file) break
+    if (!file.type.startsWith('image/')) {
+      if (hasPost.value) errors.value.push(importFailed(file.name, '已有正文，请先清空正文再导入。'))
+      else await acceptText(file, signal)
+      if (signal.aborted) return
+      continue
+    }
     const { rejected } = checkImages(images.value.length, [file])
     if (rejected.length) {
       errors.value.push(importFailed(file.name, rejected[0].reason))
@@ -240,13 +276,16 @@ async function acceptImages(signal: AbortSignal) {
         errors.value.push(importFailed(file.name, '图片无法读取。如果来自压缩包，请先解压再导入。'))
       }
     }
-    file = imageQueue.shift()
   }
-  checkingImages.value = false
+  readingPost.value = false
+}
+
+function extension(f: File) {
+  return f.name.split('.').pop()?.toLowerCase() ?? ''
 }
 
 function acceptFile(f: File, signal: AbortSignal) {
-  const ext = f.name.split('.').pop()?.toLowerCase() ?? ''
+  const ext = extension(f)
   if (TEXT.includes(ext)) {
     void acceptText(f, signal)
     return
@@ -336,9 +375,15 @@ async function acceptText(f: File, signal: AbortSignal) {
     return
   }
   if (tooLongToAccept(f.name, decoded.text)) return
+  // 读取期间用户可能已在页面上粘贴了另一份正文。
+  if (readingPost.value && hasPost.value) {
+    errors.value.push(importFailed(f.name, '已保留刚粘贴的正文。'))
+    return
+  }
   clearFile()
   textFile.value = { name: f.name, text: decoded.text, type: '文字', encoding: decoded.encoding }
-  chooseImportMode('文字', defaultMode('文字', decoded.text.length))
+  if (images.value.length) chooseImportMode('图片')
+  else chooseImportMode('文字', defaultMode('文字', decoded.text.length))
 }
 
 /** 超过要点提炼的上限（8 万字）的内容哪种方式都装不下，不加入 */
@@ -449,11 +494,39 @@ function onPick(e: Event) {
 }
 /** 粘贴截图；剪贴板里的图片没有像样的文件名，按顺序起名 */
 function onPaste(e: ClipboardEvent) {
-  if (!props.active || phase.value !== 'drop') return
-  const target = e.target as HTMLElement
-  if (target.closest('input, textarea')) return // 正在输入链接时照常粘贴文字
+  if (
+    e.defaultPrevented ||
+    !props.active ||
+    phase.value !== 'drop' ||
+    starting.value ||
+    regionEditing.value !== null ||
+    askLong.value ||
+    askClose.value ||
+    askImportImages.value
+  )
+    return
+  const target = e.target
   const files = [...(e.clipboardData?.files ?? [])]
-  if (!files.length) return
+  if (
+    target instanceof Element &&
+    target.closest('input, textarea, [contenteditable=true]') &&
+    !(target === postInput.value && files.some((f) => f.type.startsWith('image/')))
+  )
+    return
+  if (!files.length) {
+    const text = e.clipboardData?.getData('text/plain') ?? ''
+    if (!text.trim() || pendingDraft.value || file.value || textFile.value?.type === '文档' || importChosen.value)
+      return
+    e.preventDefault()
+    if (hasPost.value) {
+      toast('已有正文，请在正文框内粘贴。')
+      openPost()
+      return
+    }
+    if (!readingPost.value) cancelImport()
+    postBody.value = text
+    return
+  }
   e.preventDefault()
   accept(
     files.map((f, i) =>
@@ -470,7 +543,10 @@ function removeImage(i: number) {
   URL.revokeObjectURL(images.value[i].url)
   images.value.splice(i, 1)
   job.value = null
-  if (!images.value.length) resetModeChoice()
+  if (!images.value.length) {
+    if (hasPost.value) chooseImportMode('文字', defaultMode('文字', postBody.value.length))
+    else closeEmptyPost()
+  }
 }
 
 function resetModeChoice() {
@@ -493,6 +569,7 @@ function clearFile() {
   file.value = null
   fileType.value = null
   textFile.value = null
+  postOpen.value = false
   duration.value = null
   job.value = null
   longOk = false
@@ -568,6 +645,13 @@ async function finishClose() {
 
 function modeHelp(m: Mode) {
   if (kind.value === '图片') {
+    if (hasPost.value)
+      return {
+        要点提炼: '合并正文和配图里的要点，保留关键数据和例外。',
+        原文精修: '保留正文的原话和顺序，补上配图中独有的信息。',
+        视觉收藏: '以画面为主，用正文核对名称和背景。',
+        提取内容: '只提取图片里的文字，不发送正文。',
+      }[m]
     return {
       要点提炼: '把图里的观点、步骤和关键数据整理成要点。',
       原文精修:
@@ -594,10 +678,15 @@ function modeHelp(m: Mode) {
 }
 const autoPicked = computed(
   () =>
-    kind.value && !importChosen.value && mode.value !== manualMode.value && mode.value === preselectMode(kind.value),
+    kind.value &&
+    !importChosen.value &&
+    mode.value !== manualMode.value &&
+    mode.value === preselectMode(kind.value, hasPost.value),
 )
 /** 提取内容只对截图/照片和视频有意义 */
-const isMarkdown = computed(() => !!textFile.value && /\.(md|markdown)$/i.test(textFile.value.name))
+const isMarkdown = computed(
+  () => !images.value.length && !!textFile.value && /\.(md|markdown)$/i.test(textFile.value.name),
+)
 /** 导入笔记时正文里引用的本机图片：点「开始处理」时提示这些本地图片不会一并导入 */
 const localImages = computed(() => (isMarkdown.value ? localImagePaths(textFile.value!.text).length : 0))
 const askImportImages = ref(false)
@@ -691,7 +780,11 @@ const now = ref(Date.now())
 let ticker: number | undefined
 
 const summary = computed(() => {
-  if (images.value.length) return { name: `${images.value.length} 张图片`, info: [modeLabel.value] }
+  if (images.value.length)
+    return {
+      name: `${images.value.length} 张图片`,
+      info: textLength.value ? [`${textLength.value.toLocaleString()} 字`, modeLabel.value] : [modeLabel.value],
+    }
   if (textFile.value)
     return { name: textFile.value.name, info: [`${textFile.value.text.length.toLocaleString()} 字`, modeLabel.value] }
   if (file.value)
@@ -704,14 +797,13 @@ const summary = computed(() => {
   return null
 })
 
-/** 选中的整理方式装不下这份文字时的说明（原文精修最多 2 万字），有的话不能开始 */
-const lengthNotice = computed(() =>
-  textFile.value ? lengthProblem(importChosen.value ? '提取内容' : mode.value, textFile.value.text.length) : null,
-)
+const postExcluded = computed(() => !!images.value.length && mode.value === '提取内容')
+const textLength = computed(() => (postExcluded.value ? 0 : (textFile.value?.text.length ?? 0)))
+const lengthNotice = computed(() => lengthProblem(importChosen.value ? '提取内容' : mode.value, textLength.value))
 
 /** 内容比较长时的等待时间提示（不挡着开始） */
 const waitNotice = computed(() =>
-  textFile.value && !importChosen.value ? estimateWait(mode.value, textFile.value.text.length) : null,
+  !images.value.length && !importChosen.value ? estimateWait(mode.value, textLength.value) : null,
 )
 
 /** 文字超过 8000 字时先问一句（方案 US7），确认过就不再问 */
@@ -724,7 +816,7 @@ async function start() {
     draftReadError.value ||
     pendingDraft.value ||
     starting.value ||
-    checkingImages.value ||
+    readingPost.value ||
     !hasContent.value ||
     missingService.value ||
     lengthNotice.value ||
@@ -732,7 +824,7 @@ async function start() {
   )
     return
   cancelImport()
-  if (textFile.value && !importChosen.value && textFile.value.text.length > LONG_TEXT_CHARS && !longOk) {
+  if (!importChosen.value && textLength.value > LONG_TEXT_CHARS && !longOk) {
     askLong.value = true
     return
   }
@@ -776,6 +868,7 @@ async function start() {
   if (file.value) current.mediaIdentity = { size: file.value.size, lastModified: file.value.lastModified }
   const input = {
     mode: importChosen.value ? current.mode : mode.value,
+    ...(current.images ? { transcript: hasPost.value ? postBody.value : '' } : {}),
     source: source.value.trim(),
     shareText: share.value?.raw ?? '',
     platform: share.value?.platform ?? '',
@@ -968,7 +1061,7 @@ async function resumeDraft(media?: File) {
   else chooseMode(j.mode)
   source.value = j.source ?? ''
   share.value =
-    j.platform || j.author
+    j.platform || j.author || j.shareText
       ? { url: j.source ?? '', platform: j.platform ?? '', author: j.author ?? '', raw: j.shareText ?? '' }
       : null
   request.value = j.request ?? ''
@@ -981,10 +1074,13 @@ async function resumeDraft(media?: File) {
       probeMedia(media, j.type, importController.signal)
     }
   }
-  if (j.images)
+  if (j.images) {
     images.value = j.images.map((i) => ({ file: i.file, url: URL.createObjectURL(i.file), region: i.region }))
-  else if (j.type === '文字' || j.type === '文档')
+    if (j.transcript) postBody.value = j.transcript
+  } else if (j.type === '文字' || j.type === '文档') {
     textFile.value = { name: j.fileName, text: j.transcript ?? '', type: j.type }
+    postOpen.value = j.fileName === PASTED_TEXT
+  }
   job.value = reactive(j) as Job
   // 老版本的完成稿没有原库记录，首次保存前需手动选择。
   j.collection ??= j.draft ? { root: '', domains: [] } : collectionSnapshot(props.config)
@@ -1206,7 +1302,7 @@ onBeforeUnmount(() => {
           <button v-press="'tactile'" class="primary small" @click="resumeDraft()">继续</button>
         </div>
         <div v-import-size="`${kind}:${images.length}`">
-          <template v-if="images.length">
+          <template v-if="images.length || postOpen">
             <div class="thumbs">
               <figure
                 v-for="(img, i) in images"
@@ -1244,14 +1340,22 @@ onBeforeUnmount(() => {
                 v-press="'ripple'"
                 class="thumb thumb-add"
                 :class="{ dragging }"
-                aria-label="继续添加图片"
+                :aria-label="images.length ? '继续添加图片' : '添加图片'"
                 @click="fileInput?.click()"
               >
                 <Plus :size="20" />
               </button>
             </div>
             <p class="hint">
-              {{ images.length > 1 ? '拖动图片调整阅读顺序，点击可框选范围。' : '点击图片可框选处理范围。' }}
+              {{
+                !images.length
+                  ? '可添加图片一起整理。'
+                  : images.length > 1
+                    ? '拖动图片调整阅读顺序，点击可框选范围。'
+                    : '点击图片可框选处理范围。'
+              }}
+              <button v-if="!showPost" v-press class="link" @click="openPost">添加正文</button>
+              <button v-else-if="!hasPost" v-press class="link" @click="closeEmptyPost">收起正文</button>
             </p>
           </template>
 
@@ -1273,6 +1377,9 @@ onBeforeUnmount(() => {
                 ><span v-for="part in itemInfo" :key="part">{{ part }}</span></span
               >
             </span>
+            <button v-if="textFile?.type === '文字' && !importChosen" v-press class="link" @click="fileInput?.click()">
+              添加图片
+            </button>
             <button
               v-press="'icon'"
               class="icon-x item-remove"
@@ -1298,10 +1405,35 @@ onBeforeUnmount(() => {
           ref="fileInput"
           type="file"
           multiple
-          accept=".mp4,.mov,.mp3,.m4a,.wav,.md,.txt,.pdf,.docx,image/*"
+          :accept="
+            hasPost
+              ? 'image/*'
+              : images.length
+                ? '.md,.txt,image/*'
+                : '.mp4,.mov,.mp3,.m4a,.wav,.md,.txt,.pdf,.docx,image/*'
+          "
           hidden
           @change="onPick"
         />
+        <label v-if="showPost" class="field">
+          <span class="field-label"
+            >正文
+            <span class="optional">{{
+              postExcluded ? '只提取图中文字，正文不会发送给 AI 或存入笔记。' : images.length ? '选填' : ''
+            }}</span></span
+          >
+          <span class="input textarea">
+            <textarea
+              ref="postInput"
+              v-model="postBody"
+              aria-label="正文"
+              rows="3"
+              placeholder="粘贴帖子或文章正文"
+              :disabled="starting || readingPost"
+            />
+            <span class="count">{{ postBody.length.toLocaleString() }} 字</span>
+          </span>
+        </label>
         <p v-for="e in errors" :key="e" class="notice">
           <CircleAlert :size="15" aria-hidden="true" /><span>{{ e }}</span>
           <button v-press="'icon'" class="icon-x" aria-label="关闭提示" @click="errors = errors.filter((x) => x !== e)">
@@ -1331,9 +1463,11 @@ onBeforeUnmount(() => {
 
         <div class="field">
           <span class="field-label"
-            >整理方式<span v-if="images.length > 1" class="image-guide"
-              >连成一篇选「原文精修」，逐张提取文字选「提取内容」。</span
-            ></span
+            >整理方式<span v-if="images.length > 1" class="image-guide">{{
+              hasPost
+                ? '保留原话选「原文精修」，只看重点选「要点提炼」。'
+                : '连成一篇选「原文精修」，逐张提取文字选「提取内容」。'
+            }}</span></span
           >
           <div class="modes">
             <button
@@ -1366,7 +1500,9 @@ onBeforeUnmount(() => {
             >
               <FileText :size="17" aria-hidden="true" />导入笔记
             </button>
-            <span v-if="autoPicked && images.length < 2" class="hint">已按文件类型选择</span>
+            <span v-if="autoPicked && images.length < 2" class="hint">{{
+              showPost ? '已按内容选择' : '已按文件类型选择'
+            }}</span>
           </div>
           <label
             v-if="supportsFrames"
@@ -1406,7 +1542,7 @@ onBeforeUnmount(() => {
               draftReadError ||
               !!pendingDraft ||
               starting ||
-              checkingImages ||
+              readingPost ||
               !hasContent ||
               (!missingService && !!lengthNotice)
             "
@@ -1439,7 +1575,7 @@ onBeforeUnmount(() => {
     @cancel="askLong = false"
     @ok="((askLong = false), (longOk = true), start())"
   >
-    <p>共 {{ textFile?.text.length.toLocaleString() }} 字，整理耗时和费用可能增加。{{ waitNotice }}</p>
+    <p>共 {{ textLength.toLocaleString() }} 字，整理耗时和费用可能增加。{{ waitNotice }}</p>
   </NoticeDialog>
   <CropDialog
     v-if="regionEditing !== null"
