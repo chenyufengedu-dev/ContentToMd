@@ -127,7 +127,7 @@ const PAGES: { id: Page; label: string }[] = [
 .titlebar.mac-titlebar {
   justify-content: flex-end;
   padding-left: 76px;
-  padding-right: var(--sp-4);
+  padding-right: var(--sp-6);
 }
 .brand-name-svg {
   height: 14px;
