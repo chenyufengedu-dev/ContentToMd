@@ -127,19 +127,29 @@ describe('runJob', () => {
     expect(calls.chat).toBe(1)
   })
 
-  it('短口播转写完成后换模式，只重新判断能否整理', async () => {
-    const { fetch, calls } = fakeServices([chatOk(AI_RESULT)], '简短口播')
+  it('短口播整理失败后改为提取，保留原话且不重复转写', async () => {
+    const { fetch, calls } = fakeServices([chatStatus(500)], '周五见。')
     const context = ctx(fetch)
     const job = jobAfterExtract()
-    await expect(runJob(job, context)).rejects.toMatchObject({ code: 'no_speech' })
+    await expect(runJob(job, context)).rejects.toMatchObject({ code: 'unavailable' })
     expect(job.steps[1].status).toBe('done')
     job.mode = '提取内容'
-    await expect(runJob(job, context)).rejects.toMatchObject({ code: 'no_speech' })
-    expect(calls.chat).toBe(0)
-    job.mode = '视觉收藏'
-    context.config.services.text.apiKey = 'test'
+    context.config.services.text.apiKey = ''
     await runJob(job, context)
+    expect(job.draft?.body).toBe('周五见。\n周五见。')
     expect([calls.asr, calls.chat]).toEqual([2, 1])
+  })
+
+  it('只有标点和音乐标记时，有画面也不把噪声当口播', async () => {
+    const { fetch, calls } = fakeServices([chatOk(AI_RESULT)], '🎼？！')
+    const context = ctx(fetch)
+    context.config.services.vision.apiKey = 'test'
+    context.config.services.asr.apiKey = 'test'
+    context.readVideoFrames = async () => [{ time: 2, url: 'data:image/jpeg;base64,TEST' }]
+    const job = jobAfterExtract()
+    await runJob(job, context)
+    expect(job.transcript).toBe('')
+    expect(JSON.stringify(calls.bodies)).toContain('无口播')
   })
 
   it('没有识别到语音时停下，不调用文字整理（方案第 8 节）', async () => {
@@ -549,7 +559,34 @@ it('默认要点提炼去掉重复总标题，开场反问不单独占一节，�
   expect(calls.chat).toBe(2)
 })
 
+it('非教程的标题只去重，保留实质问答和分歧', async () => {
+  const title = '社区讨论'
+  const content = '### 周末开放吗？\n\n有人建议开放，也有人担心人手不足。尚未决定。'
+  const { fetch } = fakeServices([
+    chatOk({ ...AI_RESULT, title, body: '# ' + title + '\n\n### ' + title + '\n\n' + content }),
+  ])
+  const job = newTextJob('讨论.txt', content, '要点提炼')
+  await runJob(job, ctx(fetch))
+  expect(job.draft?.body).toBe(content)
+})
+
 describe('视频画面', () => {
+  it('纯静音视频无需转写配置就能按画面提炼，有声音时仍要求配置', async () => {
+    const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
+    const context = ctx(fetch)
+    context.config.services.vision.apiKey = 'test'
+    context.readVideoFrames = async () => [{ time: 1, url: 'data:image/jpeg;base64,TEST' }]
+    const { toWav } = await import('./audio')
+    const samples = new Int16Array(40000)
+    context.systemAudio = { read: async () => toWav(samples), preferred: true }
+    const run = () => runJob(newJob('录屏.mp4', '视频', '要点提炼'), context)
+    await run()
+    expect(JSON.stringify(calls.bodies)).toContain('无口播')
+    samples[samples.length - 1] = 500
+    await expect(run()).rejects.toMatchObject({ code: 'auth' })
+    expect([calls.asr, calls.chat]).toEqual([0, 1])
+  })
+
   it('视频视觉收藏将参数并入主题，省去图片文字框', async () => {
     const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
     const context = ctx(fetch)
@@ -567,12 +604,18 @@ describe('视频画面', () => {
     const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
     const context = ctx(fetch)
     context.config.services.vision.apiKey = 'test'
-    context.readVideoFrames = async () => [{ time: 1.11, url: 'data:image/jpeg;base64,TEST' }]
+    context.config.services.asr.apiKey = 'test'
+    context.readVideoFrames = async (_, mode) => {
+      expect(mode).toBe('要点提炼')
+      return [{ time: 1.11, url: 'data:image/jpeg;base64,TEST' }]
+    }
     const job = jobAfterExtract()
     await runJob(job, context)
     expect(calls.chat).toBe(1)
     const body = JSON.stringify(calls.bodies[0])
     expect(body).toContain(CLEANED)
+    expect(body).toContain('第 600 秒起')
+    expect(job.transcript).toBe(CLEANED + '\n' + CLEANED)
     expect(body).toContain('1.11 秒')
     expect(body).toContain('data:image/jpeg;base64,TEST')
     expect(job.frameTimes).toEqual([1.11])
@@ -585,6 +628,7 @@ describe('视频画面', () => {
     context.config.services.vision.apiKey = 'test'
     const controller = new AbortController()
     context.cancel = controller.signal
+    context.config.services.asr.apiKey = 'test'
     context.readVideoFrames = async () => {
       controller.abort()
       return []

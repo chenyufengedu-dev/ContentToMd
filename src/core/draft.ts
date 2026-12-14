@@ -97,7 +97,7 @@ export function fromDraft(
   const media = job.type === '音频' || job.type === '视频'
   const transcribed = job.steps.find((s) => s.id === 'transcribe')?.status === 'done'
   if (media && !transcribed) job.steps.forEach((s) => (s.status = 'pending'))
-  // 短口播单靠文字无法整理。恢复时保留转写并让用户重新选择画面处理方式。
+  // 没有可用口播时，恢复后允许重新选择画面处理方式。
   const needsPicture = job.mode !== '视觉收藏' && !hasSpeech(job.transcript ?? '')
   const needsVideo =
     job.type === '视频' &&

@@ -3,13 +3,14 @@
 
 import { isServiceConfigured, OTHER_DOMAIN_ID, type Config, type collectionSnapshot, type ServiceKind } from './config'
 import {
+  CHUNK_SECONDS,
   decodeTo16kMono,
   windowsPcm,
   splitChunks,
   toWav,
   cleanTranscript,
-  effectiveLength,
   hasSpeech,
+  hasSound,
   wavSeconds,
 } from './audio'
 import { transcribe, chatJson, type Fetch } from './services'
@@ -20,7 +21,7 @@ import { estimateAsrCost, estimateCost, keyId, type Usage, type UsageRecord } fr
 import { autoCrop, type Pixels, type Rect } from './image'
 import refineRetry from '../prompts/_精修重试.md?raw'
 import frameRules from '../prompts/_视频画面.md?raw'
-import type { VideoFrame } from './videoFrames'
+import type { VideoFrame, FrameMode } from './videoFrames'
 import visualFrames from '../prompts/_视频视觉收藏.md?raw'
 import visualSpeech from '../prompts/_视频口播.md?raw'
 import { usesDefaultPrompt } from './defaultPrompts'
@@ -105,6 +106,8 @@ export interface Job {
   frameTimes?: number[]
   duration?: number
   transcript?: string
+  /** 各音频段在完整转写中的起始位置，不重复保存原文。 */
+  transcriptOffsets?: number[]
   transcribedChunks?: string[]
   draft?: NoteDraft
   domainFallback?: boolean
@@ -167,7 +170,7 @@ export interface RunContext {
   readFile: () => Promise<ArrayBuffer>
   systemAudio?: { read: () => Promise<ArrayBuffer | Blob>; preferred: boolean }
   /** 仅本次主动启用时传入，恢复草稿不能凭时间标记授权上传。 */
-  readVideoFrames?: (cancel: AbortSignal) => Promise<VideoFrame[]>
+  readVideoFrames?: (cancel: AbortSignal, mode: FrameMode) => Promise<VideoFrame[]>
   videoHasPicture?: Promise<boolean>
   /** 图片压缩成发给看图服务的 data URL（可只取一个识别范围）、读出像素：要用 WebView 的画布，由界面注入（见 image.ts） */
   toAiUrl: (b: Blob, crop?: Rect | null) => Promise<string>
@@ -180,7 +183,7 @@ export interface RunContext {
   sleep?: (ms: number) => Promise<void>
 }
 
-export function supportsVideoFrames(type: SourceType | null, mode: NoteMode): mode is '要点提炼' | '视觉收藏' {
+export function supportsVideoFrames(type: SourceType | null, mode: NoteMode): mode is FrameMode {
   return type === '视频' && (mode === '要点提炼' || mode === '视觉收藏')
 }
 
@@ -309,22 +312,21 @@ async function decodeAudio(ctx: RunContext) {
 }
 
 const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system: string) => Promise<void>> = {
-  async extract(job, ctx) {
+  async extract(job, ctx, step) {
     try {
       const { samples, duration } = await decodeAudio(ctx)
       if (ctx.cancel.aborted) throw new AppError('cancelled', '已取消')
       const chunks: Blob[] = []
-      let audible = !isVisualVideo(job) && !frameReader(job, ctx)
+      let audible = false
       for (const chunk of splitChunks(samples)) {
         if (chunks.length) await new Promise((resolve) => setTimeout(resolve, 0))
         if (ctx.cancel.aborted) throw new AppError('cancelled', '已取消')
-        if (!audible) {
-          const part = chunk instanceof Blob ? new Int16Array(await chunk.arrayBuffer()) : chunk
-          audible = part.some((sample) => Math.abs(sample) >= 1 / 32768)
-        }
+        if (!audible) audible = await hasSound(chunk, ctx.cancel)
         // 已存入草稿的段不再生成 WAV，占位保留原始段号。
         chunks.push(chunks.length < (job.transcribedChunks?.length ?? 0) ? new Blob() : toWav(chunk))
       }
+      if (ctx.cancel.aborted) throw new AppError('cancelled', '已取消')
+      if (!audible) step.note = '音轨静音'
       job.wavChunks = audible ? chunks : []
       job.duration = duration
     } catch (error) {
@@ -334,14 +336,14 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
         !(await ctx.videoHasPicture)
       )
         throw error
-      // A playable video can have no readable audio track.
+      step.note = '没有可读取的音轨'
       job.wavChunks = []
     }
   },
 
   async transcribe(job, ctx, step) {
     const chunks = job.wavChunks!
-    if (isVisualVideo(job) && chunks.length && !isServiceConfigured(ctx.config.services.asr))
+    if ((isVisualVideo(job) || frameReader(job, ctx)) && chunks.length && !isServiceConfigured(ctx.config.services.asr))
       throw new AppError('auth', '请先在设置中配置语音转写服务。')
     const texts = (job.transcribedChunks ??= [])
     for (let i = texts.length; i < chunks.length; i++) {
@@ -356,7 +358,16 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
       await recordUsage(job, ctx, 'asr', undefined, seconds)
     }
     const text = texts.join('\n')
-    job.transcript = isVisualVideo(job) && effectiveLength(text) === 0 ? '' : text
+    job.transcript = hasSpeech(text) ? text : ''
+    step.note = !chunks.length ? '已跳过' : !job.transcript ? '未识别到语音' : undefined
+    if (job.type === '视频' && job.transcript && texts.length > 1) {
+      let offset = 0
+      job.transcriptOffsets = texts.map((part) => {
+        const start = offset
+        offset += part.length + 1
+        return start
+      })
+    }
     job.transcribedChunks = undefined
     job.wavChunks = undefined // 音频用完就丢掉，不长期保存（方案第 10.5 节）
   },
@@ -376,7 +387,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
       step.note = '正在选取关键画面'
       ctx.onUpdate()
       try {
-        frames = await reader(ctx.cancel)
+        frames = await reader(ctx.cancel, job.mode)
       } finally {
         step.note = undefined
       }
@@ -400,7 +411,11 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
     )
       throw new AppError(
         'no_speech',
-        job.type === '视频' ? '未识别到语音。如需收藏视频画面，请返回选择「视觉收藏」。' : '未识别到语音。',
+        reader
+          ? '未识别到语音，也未选到可用画面。可返回选择「视觉收藏」，手动截取画面。'
+          : job.type === '视频'
+            ? '未识别到语音。如需收藏视频画面，请返回选择「视觉收藏」。'
+            : '未识别到语音。',
       )
     if (isVisualVideo(job) && !frames.length) {
       if (job.transcript === '') {
@@ -462,7 +477,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
     }
     const user = frames.length
       ? [
-          { type: 'text', text: buildUserMessage('视频', modelText(job.transcript ?? '') || '无口播', extra) },
+          { type: 'text', text: buildUserMessage('视频', videoSpeech(job), extra) },
           ...frames.flatMap((f) => [
             { type: 'text', text: `视频截图，时间 ${f.time} 秒` },
             { type: 'image_url', image_url: { url: f.url } },
@@ -519,6 +534,21 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
   },
 }
 
+// 只有分段音频才有可靠的粗略时间。标记只给看图服务，原文对照与导出不受影响。
+function videoSpeech(job: Job) {
+  const text = job.transcript ?? ''
+  if (!text) return '无口播'
+  const starts = job.transcriptOffsets
+  if (!starts) return modelText(text)
+  return starts
+    .map((start, i) => {
+      const part = text.slice(start, starts[i + 1]).trim()
+      return part ? `[音频段，第 ${i * CHUNK_SECONDS} 秒起]\n${modelText(part)}` : ''
+    })
+    .filter(Boolean)
+    .join('\n')
+}
+
 /** 发给 AI 的“来源”一行：文字文件、文档、音视频的语音转写 */
 const sourceDesc = (job: Job) =>
   job.type === '文字' ? '文字文件' : job.type === '文档' ? `文档（${job.fileName}）` : `${job.type}（语音转写）`
@@ -566,8 +596,12 @@ async function askOnce(
 
 // 只处理正文开头。问题下面有内容、下一节也是问题或存在层级关系时，保留原结构。
 function normalizeOutline({ title, body }: NoteDraft): string {
-  const first = /^#{1,3}[ \t]+([^\r\n]+)\r?\n/.exec(body)
-  const rest = first?.[1].trim() === title ? body.slice(first[0].length).trimStart() : body
+  let rest = body
+  for (;;) {
+    const first = /^#{1,3}[ \t]+([^\r\n]+)\r?\n/.exec(rest)
+    if (!first || first[1].trim() !== title) break
+    rest = rest.slice(first[0].length).trimStart()
+  }
   const opening = /^(#{2,3})[ \t]+([^\r\n]+[？?])[ \t]*\r?\n(?:[ \t]*\r?\n)*\1[ \t]+([^\r\n]+)/.exec(rest)
   if (!opening || /[？?]$/.test(opening[3].trim())) return rest || body
   return rest.replace(/^#{2,3}[ \t]+/, '')
@@ -638,7 +672,7 @@ async function organizeInChunks(
       if (results[i]) return
       let instruction = chunkSystem
       const user = buildUserMessage(
-        `${sourceDesc(job)}，长文的第 ${i + 1}/${chunks.length} 段，只整理这一段（标题、摘要按这一段写，小标题接着前文）`,
+        `${sourceDesc(job)}，长文的第 ${i + 1}/${chunks.length} 段，只精修这一段。保留材料中的称呼和术语，不猜前文，不补开场或结尾。标题、摘要按本段写`,
         chunk,
         extra,
       )

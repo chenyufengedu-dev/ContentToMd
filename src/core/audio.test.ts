@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { windowsPcm, cleanTranscript, effectiveLength, SAMPLE_RATE, splitChunks, toWav, wavSeconds } from './audio'
+import { windowsPcm, cleanTranscript, hasSpeech, SAMPLE_RATE, splitChunks, toWav, wavSeconds } from './audio'
 
 describe('toWav', () => {
   it('生成 16kHz 单声道 16 位的 WAV 文件头和数据', async () => {
@@ -32,9 +32,8 @@ describe('转写清理', () => {
     )
   })
 
-  it('有效字数不算空白和标点', () => {
-    expect(effectiveLength('嗯。。 ！ \n 啊？')).toBe(2)
-    expect(effectiveLength('摘录原句要记出处页码')).toBe(10)
+  it('短回答、外文和数字也可整理，纯标点和犹豫声不单独整理', () => {
+    expect(['好', 'OK', '42', '嗯。啊？', '🎼！'].map(hasSpeech)).toEqual([true, true, true, false, false])
   })
 })
 

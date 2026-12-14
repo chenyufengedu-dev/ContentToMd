@@ -59,16 +59,16 @@ export function buildMetaPrompt(prompts: Prompts, domains: Domain[], existingTag
   ]
   if (spoken)
     lines.push(
-      '材料是语音转写，已按句编号（[1]、[2]……）。另返回 paragraphs：按意思分段后每段第一句的编号（升序的数字数组，第一项是 1）；话题转换处分段，一段一般 2～6 句。不要在正文里添加小标题。',
+      '本次要求只用于标题、分类和分段，不删选原句，无需摘要。材料是语音转写，已按句编号（[1]、[2]……）。另返回 paragraphs：按意思分段后每段第一句的编号（升序的数字数组，第一项是 1）；话题转换处分段，一段一般 2～6 句。不要在正文里添加小标题。',
     )
-  return commonPrompt(prompts, domains, existingTags, 'meta') + '\n\n' + lines.join('\n')
+  return commonPrompt(prompts, domains, existingTags, spoken ? 'transcript' : 'meta') + '\n\n' + lines.join('\n')
 }
 
 function commonPrompt(
   prompts: Prompts,
   domains: Domain[],
   existingTags: string[],
-  output: 'note' | 'images' | 'meta',
+  output: 'note' | 'images' | 'meta' | 'transcript',
 ): string {
   const domainList = domains
     .filter(aiDomain)
@@ -83,7 +83,7 @@ function commonPrompt(
       .split(/\r?\n/)
       .filter((line) => {
         if (line.startsWith('- body：') || line.startsWith('  - ') || line.startsWith('- image_')) return false
-        return output !== 'images' || !line.startsWith('- summary：')
+        return output === 'meta' || !line.startsWith('- summary：')
       })
       .join('\n')
   }

@@ -2,7 +2,7 @@
 
 export const SAMPLE_RATE = 16000
 /** 超过服务商的大小限制时按约 10 分钟切段（方案第 12.2 节） */
-const CHUNK_SECONDS = 600
+export const CHUNK_SECONDS = 600
 
 import { AppError } from './errors'
 
@@ -165,9 +165,16 @@ export function cleanTranscript(text: string): string {
   return text.replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/gu, '').trim()
 }
 
-/** 有效字数：去掉空白和标点，用来判断“没有识别到语音”（少于 20 字，方案第 8 节） */
-export function effectiveLength(text: string): number {
-  return text.replace(/[\s\p{P}\p{S}]/gu, '').length
+// 不用时长或字数推断静音。系统转换后的 PCM 按块读，避免复制整段。
+export async function hasSound(chunk: Samples | Blob, cancel: AbortSignal) {
+  if (!(chunk instanceof Blob)) return chunk.some((sample) => Math.abs(sample) >= 1 / 32767)
+  const block = 64 * 1024
+  for (let offset = 0; offset < chunk.size; offset += block) {
+    if (cancel.aborted) throw new AppError('cancelled', '已取消')
+    if (new Uint8Array(await chunk.slice(offset, offset + block).arrayBuffer()).some(Boolean)) return true
+  }
+  return false
 }
 
-export const hasSpeech = (text: string) => effectiveLength(text) >= 20
+/** 单字或数字也可能是有效回答。只排除符号和纯犹豫声。 */
+export const hasSpeech = (text: string) => /[\p{L}\p{N}]/u.test(text) && !/^[嗯呃啊\s\p{P}\p{S}]+$/u.test(text)

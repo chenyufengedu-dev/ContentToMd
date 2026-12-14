@@ -1,12 +1,15 @@
 import { AI_LONG_EDGE, encodeAiImage, MAX_IMAGES } from './image'
 import { AppError } from './errors'
 
+export type FrameMode = '要点提炼' | '视觉收藏'
+
 export interface VideoFrame {
   time: number
   url: string
 }
 const W = 96,
   H = 64
+const SCENE_CHANGE = 23
 const MAX_URL_BYTES = 4 * 1024 * 1024
 
 function feature(time: number, rgba: Uint8ClampedArray) {
@@ -23,7 +26,7 @@ function feature(time: number, rgba: Uint8ClampedArray) {
 type Sample = ReturnType<typeof feature>
 
 // 8×8 分块，兼顾局部界面变化和整屏切换，底部字幕降权。
-function difference(a: Sample, b: Sample) {
+function difference(a: Sample, b: Sample, detail = false) {
   let sum = 0,
     local = 0,
     changed = 0
@@ -40,34 +43,43 @@ function difference(a: Sample, b: Sample) {
       sum += m
       local = Math.max(local, m)
     }
-  return sum / ((W * H) / 64) + Math.min(50, local) * 0.06 + changed * 0.12
+  const mean = sum / ((W * H) / 64)
+  // 整屏基本静止、仅少数块显著改变时，提炼模式保留这种局部变化。
+  if (detail && mean < 3 && changed <= 8 && local >= 36) return Math.max(SCENE_CHANGE, local / 2)
+  return mean + Math.min(50, local) * 0.06 + changed * 0.12
 }
 
-function choose(samples: Sample[], duration: number) {
+function choose(samples: Sample[], duration: number, mode: FrameMode) {
+  const detail = mode === '要点提炼'
   const middle = samples[Math.floor(samples.length / 2)]
-  const still = samples.filter((a) => difference(a, middle) < 23).length / samples.length
+  const still = samples.filter((a) => difference(a, middle) < SCENE_CHANGE).length / samples.length
   const short = duration < 40
-  const limit = short ? Math.min(6, MAX_IMAGES) : still > 0.85 ? 1 : MAX_IMAGES
+  // 静态长视频仍以一张为主，允许明显不同的片段及结尾入选。
+  const mostlyStill = !short && still > 0.85
+  const limit = short ? Math.min(6, MAX_IMAGES) : MAX_IMAGES
   let choices = samples
     .map((a, i) => {
       const neighbor = samples[i - 1] ?? samples[1] ?? a
       return { ...a, stable: Math.min(1, a.edge / 12) * 6 - Math.min(8, difference(a, neighbor) / 6) }
     })
-    .filter((a) => a.edge > 1 && a.time < duration * 0.975)
+    .filter((a) => a.edge > 1)
   const times: number[] = []
   const gap = (a: Sample) => Math.min(...times.map((t) => Math.abs(a.time - t)))
   // 先取清晰稳定的一帧，再同时考虑与已选画面的区别及时间覆盖。
   while (choices.length && times.length < limit) {
     const score = (a: (typeof choices)[number]) =>
       a.stable + (times.length ? Math.min(30, a.dist) + Math.min(34, (gap(a) / duration) * 300) : 0)
-    const best = choices.reduce((a, b) => (score(a) >= score(b) ? a : b))
-    if (best.dist < (short ? 3 : 14) && (short || gap(best) < duration * 0.09)) {
+    // 片尾可能是成果，也可能是片尾广告。只用剩余名额，避免抢占正文中的关键内容。
+    const main = choices.filter((a) => a.time < duration * 0.975)
+    const best = (main.length ? main : choices).reduce((a, b) => (score(a) >= score(b) ? a : b))
+    if (!short && best.dist < 14 && gap(best) < duration * 0.09) {
       choices = choices.filter((a) => a !== best)
       continue
     }
     times.push(best.time)
     choices = choices.filter((a) => Math.abs(a.time - best.time) > Math.max(0.75, duration / 16))
-    for (const a of choices) a.dist = Math.min(a.dist, difference(a, best))
+    for (const a of choices) a.dist = Math.min(a.dist, difference(a, best, detail))
+    choices = choices.filter((a) => a.dist >= (mostlyStill ? SCENE_CHANGE : 3))
   }
   return times.sort((a, b) => a - b)
 }
@@ -160,7 +172,7 @@ export async function previewVideoFrames(
 }
 
 /** 只保留最多 160 张灰度小图（960 KiB），选定时间后逐帧压缩。无法解码时返回空数组。 */
-export async function readVideoFrames(file: File, cancel: AbortSignal): Promise<VideoFrame[]> {
+export async function readVideoFrames(file: File, cancel: AbortSignal, mode: FrameMode): Promise<VideoFrame[]> {
   check(cancel)
   const url = URL.createObjectURL(file)
   try {
@@ -178,7 +190,7 @@ export async function readVideoFrames(file: File, cancel: AbortSignal): Promise<
         g.drawImage(video, 0, 0, W, H)
         samples.push(feature(t, g.getImageData(0, 0, W, H).data))
       }
-      const times = choose(samples, d)
+      const times = choose(samples, d, mode)
       const result: VideoFrame[] = []
       let remaining = MAX_URL_BYTES
       for (const time of times) {

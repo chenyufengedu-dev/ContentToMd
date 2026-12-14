@@ -167,7 +167,15 @@ const form = reactive({
 const created = props.edit?.meta.created || today()
 /** 内容来自语音转写（只有音频、视频）；文字、文档、图片不是 */
 const mediaSource = computed(() =>
-  props.job.frameTimes?.length ? (props.job.transcript?.trim() ? '语音与画面' : '视频画面') : '语音转写',
+  props.job.frameTimes?.length
+    ? props.job.transcript?.trim()
+      ? '语音与画面'
+      : '视频画面'
+    : props.job.frameTimes?.length === 0 && props.job.transcript
+      ? '仅语音（未选到画面）'
+      : props.job.type === '视频' && props.job.transcript === ''
+        ? '手动收藏'
+        : '语音转写',
 )
 const fromSpeech = props.job.type === '音频' || props.job.type === '视频'
 const attachmentPicker = ref<HTMLInputElement>()

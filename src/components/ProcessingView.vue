@@ -85,6 +85,7 @@ function stepText(step: Job['steps'][number]) {
   if (step.status === 'failed') return '失败'
   if (step.status !== 'running' && step.status !== 'done') return ''
   const seconds = step.startedAt ? Math.max(0, Math.round(((step.endedAt ?? props.now) - step.startedAt) / 1000)) : 0
+  if (step.status === 'done' && (step.id === 'extract' || step.id === 'transcribe') && step.note) return step.note
   if (step.status === 'done') return `用时 ${seconds} 秒`
   return [step.startedAt ? `已用时 ${seconds} 秒` : '', step.note].filter(Boolean).join('，')
 }

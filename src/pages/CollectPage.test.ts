@@ -547,6 +547,22 @@ it('选了导入笔记后再换放非 Markdown 文件，自动取消导入笔记
   expect(prepareImportNote).not.toHaveBeenCalled()
 })
 
+it('视频提取只接受标题和分段要求，切回提炼仍保留原要求', async () => {
+  const { root, pick } = await mount()
+  pick('录屏.mp4')
+  await flush()
+  const input = root.querySelector('textarea')!
+  input.value = '只写结论'
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  clickButton(root, '提取内容')
+  await flush()
+  expect(root.querySelector('textarea')!.placeholder).toContain('保留完整转写')
+  expect(root.querySelector('textarea')!.value).toBe('')
+  clickButton(root, '要点提炼')
+  await flush()
+  expect(root.querySelector('textarea')!.value).toBe('只写结论')
+})
+
 it('视频选提取内容时，只配了语音转写服务就能开始处理，不强制要求文字服务', async () => {
   const { root, pick, config } = await mount()
   config.services.text.apiKey = ''
@@ -559,6 +575,7 @@ it('视频选提取内容时，只配了语音转写服务就能开始处理，�
   if (!extractBtn) throw new Error('视频缺少提取内容按钮')
   extractBtn.click()
   await flush()
+  expect(root.querySelector('textarea')).toBeNull()
   const button = root.querySelector<HTMLButtonElement>('.actions .primary')!
   expect(button.textContent).toContain('开始处理')
   expect(button.disabled).toBe(false)
@@ -673,7 +690,7 @@ it('视频画面默认关闭，只在支持的方式下出现，换文件后重�
   expect(root.querySelector('.actions .primary')?.textContent).toContain('开始处理')
   config.services.asr.apiKey = ''
   await flush()
-  expect(root.textContent).toContain('尚未配置语音转写服务')
+  expect(root.querySelector('.actions .primary')?.textContent).toContain('开始处理')
   config.services.asr.apiKey = 'test'
   expect([...root.querySelectorAll('.mode')].every((button) => button.hasAttribute('title'))).toBe(true)
   clickButton(root, '视觉收藏')
@@ -848,11 +865,12 @@ it('立即开始时等待同一视频的元数据，再选系统解码', async (
   }
 })
 
-it('短口播整理失败后重开，补回视频可换模式且保留已有转写', async () => {
+it('短口播画面整理失败后重开，补回视频可换模式且保留已有转写', async () => {
   const old = newJob('短片.mp4', '视频', '要点提炼')
   old.steps[0].status = old.steps[1].status = 'done'
   old.steps[2].status = 'failed'
   old.transcript = '看这里'
+  old.frameTimes = []
   vi.mocked(loadDraft).mockResolvedValueOnce({ data: toDraft(old).data, files: {} })
   const { root, pick } = await mount()
   clickButton(root, '继续')

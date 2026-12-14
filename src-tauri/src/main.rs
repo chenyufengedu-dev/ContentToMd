@@ -288,7 +288,14 @@ fn is_legacy_default_prompt(name: &str, current: &str) -> bool {
         _ => "",
     };
     let hash = format!("{:x}", Sha256::digest(current.as_bytes()));
-    if hash == old_hash || hash == previous {
+    let v120 = match name {
+        "原文精修" => "a933185bcefd4524e7dec4f50b4d0861540503dfbe071e0d88eed18a6e585195",
+        "视觉收藏" => "88ef332fc85ffeb8422cc6b1c2c6fbf477249e03fc7af121a7ff726ebab7d4e0",
+        "要点提炼" => "052d7381ad1175c6020539a6256af3999b87806e98998e71db050e5a26b964e9",
+        "提取内容" => "b13bbe7d34d2397bef2051b3096f364f55b41868542a75c8cfb738bcc7b6fc16",
+        _ => "",
+    };
+    if hash == old_hash || hash == previous || hash == v120 {
         return true;
     }
     match name {

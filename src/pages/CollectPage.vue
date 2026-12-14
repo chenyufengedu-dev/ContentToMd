@@ -128,7 +128,7 @@ const images = ref<{ file: File; url: string; region?: Rect | null }[]>([])
 const source = ref('')
 /** 认出的分享文字：原文、平台、作者。“改回原文”时清掉 */
 const share = ref<(ShareInfo & { raw: string }) | null>(null)
-const request = ref('')
+const requests = ref<Partial<Record<Job['mode'], string>>>({})
 const REQUEST_MAX = 500
 const errors = ref<string[]>([])
 const mode = ref<Mode>('要点提炼')
@@ -476,7 +476,7 @@ function clearContent(keepDraftFile = false) {
   images.value = []
   source.value = ''
   share.value = null
-  request.value = ''
+  requests.value = {}
   errors.value = []
   if (!keepDraftFile) {
     resetModeChoice()
@@ -538,7 +538,9 @@ function modeHelp(m: Mode) {
   const video = kind.value === '视频'
   switch (m) {
     case '视觉收藏':
-      return video ? '手动截取想收藏的画面。可结合画面和语音整理笔记。' : '保留图片，描述画面细节，方便以后查找。'
+      return video
+        ? '手动截取喜欢的画面。开启画面分析后，AI 也会参考视频截图。'
+        : '保留图片，描述画面细节，方便以后查找。'
     case '提取内容':
       return kind.value === '图片'
         ? '按图片顺序提取文字，可先框选范围。'
@@ -568,6 +570,31 @@ function confirmImportWithoutImages() {
   void start()
 }
 const modeLabel = computed(() => (importChosen.value ? '导入笔记' : mode.value))
+// 切换整理方式时保留各自的输入，避免把摘要要求带到原文或提取任务。
+const request = computed({
+  get: () => requests.value[modeLabel.value] ?? '',
+  set: (value: string) => {
+    requests.value[modeLabel.value] = value
+  },
+})
+const transcriptOnly = computed(() => modeLabel.value === '提取内容' && kind.value !== '图片')
+const requestHint = computed(() => {
+  switch (modeLabel.value) {
+    case '导入笔记':
+      return isServiceConfigured(props.config.services.text) ? '保留笔记正文。例如：用项目名称作为标签' : ''
+    case '提取内容':
+      if (!transcriptOnly.value) return '例如：只提取表格中的文字，保留换行'
+      return isServiceConfigured(props.config.services.text) ? '保留完整转写。例如：按话题分段' : ''
+    case '原文精修':
+      return '例如：保留说话语气，按话题分段'
+    case '视觉收藏':
+      return kind.value === '视频' && !useFrames.value
+        ? '仅整理语音。例如：保留讲解中的具体步骤'
+        : '例如：重点描述画面中值得借鉴的细节'
+    default:
+      return '例如：重点整理可借鉴的方法，或用三句话总结'
+  }
+})
 const visibleModes = computed(() =>
   MODES.filter((m) => m !== '提取内容' || kind.value === '图片' || kind.value === '视频'),
 )
@@ -597,11 +624,8 @@ const hasTranscriptProgress = computed(
 
 // 开始前检查需要的服务（方案第 8 节“没有配置所需服务”）
 const missingService = computed<ServiceKind | null>(() => {
-  if (useFrames.value) {
-    if (!isServiceConfigured(props.config.services.vision)) return 'vision'
-    if (mode.value === '要点提炼' && !transcribed.value && !isServiceConfigured(props.config.services.asr)) return 'asr'
-    return null
-  }
+  // 只有读到声音后才知道是否需要转写，纯画面视频只需看图服务。
+  if (useFrames.value) return isServiceConfigured(props.config.services.vision) ? null : 'vision'
   if (kind.value === '视频' && mode.value === '视觉收藏') return null
   if (transcribed.value)
     return mode.value === '提取内容' || isServiceConfigured(props.config.services.text) ? null : 'text'
@@ -716,7 +740,7 @@ async function start() {
     shareText: share.value?.raw ?? '',
     platform: share.value?.platform ?? '',
     author: share.value?.author || (importChosen.value ? (current.author ?? '') : ''),
-    request: request.value.trim(),
+    request: requestHint.value ? request.value.trim() : '',
   }
   if (Object.entries(input).some(([key, value]) => (current[key as keyof typeof input] ?? '') !== value)) {
     const index = current.steps.findIndex((step) => step.id === 'organize')
@@ -802,7 +826,7 @@ async function run(useDefault = false) {
                 })),
             }
           : undefined,
-      readVideoFrames: useFrames.value && f ? (signal) => readVideoFrames(f, signal) : undefined,
+      readVideoFrames: useFrames.value && f ? (signal, mode) => readVideoFrames(f, signal, mode) : undefined,
       videoHasPicture: job.value.type === '视频' ? videoHasPicture : undefined,
       toAiUrl: toAiDataUrl,
       readPixels,
@@ -1291,15 +1315,12 @@ onBeforeUnmount(() => {
           </label>
         </div>
 
-        <label class="field">
-          <span class="field-label">本次要求<span class="optional"> 选填</span></span>
+        <label v-if="requestHint" class="field">
+          <span class="field-label"
+            >{{ transcriptOnly ? '标题与分段要求' : '本次要求' }}<span class="optional"> 选填</span></span
+          >
           <span class="input textarea">
-            <textarea
-              v-model="request"
-              rows="2"
-              :maxlength="REQUEST_MAX"
-              placeholder="例如：重点整理可借鉴的方法，或用三句话总结"
-            />
+            <textarea v-model="request" rows="2" :maxlength="REQUEST_MAX" :placeholder="requestHint" />
             <span class="count">{{ request.length }}/{{ REQUEST_MAX }}</span>
           </span>
         </label>
