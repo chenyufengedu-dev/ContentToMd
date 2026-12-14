@@ -62,7 +62,9 @@ import ProcessingView from '../components/ProcessingView.vue'
 import {
   CircleAlert,
   Clock,
+  FilePen,
   FilePlus2,
+  FileUp,
   FileText,
   Link2,
   ModeExtract,
@@ -71,6 +73,7 @@ import {
   ModeVisual,
   Pencil,
   Plus,
+  Upload,
   X,
 } from '../components/icons'
 import ImageAddButton from '../components/ImageAddButton.vue'
@@ -1467,13 +1470,17 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
-          <div v-else-if="!postOpen" class="drop" :class="{ dragging }">
-            <FilePlus2 class="drop-icon" :size="48" aria-hidden="true" />
+          <div v-else-if="!postOpen" class="drop" :class="{ dragging }" @click="fileInput?.click()">
+            <span class="drop-icon" aria-hidden="true">
+              <FilePlus2 class="idle-icon" :size="40" />
+              <FileUp class="upload-icon" :size="40" />
+              <FilePen class="text-icon" :size="40" />
+            </span>
             <span class="big">{{ dragging ? '松开以导入' : '拖入文件或粘贴内容' }}</span>
             <div class="drop-actions">
-              <button v-press="'ripple'" class="small upload" @click="fileInput?.click()">上传文件</button>
-              <button ref="postTrigger" v-press class="small" @click="openPost">
-                <Pencil :size="14" aria-hidden="true" />输入文字
+              <button v-press class="upload" @click.stop="fileInput?.click()"><Upload :size="17" />上传文件</button>
+              <button ref="postTrigger" v-press class="enter-text" @click.stop="openPost">
+                <Pencil :size="17" />输入文字
               </button>
             </div>
             <span class="kinds" aria-label="支持音视频、截图、md / txt、pdf / docx">
@@ -1774,7 +1781,7 @@ onBeforeUnmount(() => {
 
 /* ---- 空白时的投放区：悬停浅靛蓝，拖入时显示细虚线 ---- */
 .drop {
-  position: relative;
+  cursor: pointer;
   min-height: 136px;
   padding: var(--sp-6) var(--sp-4);
   display: flex;
@@ -1788,25 +1795,54 @@ onBeforeUnmount(() => {
   color: var(--muted);
   transition: background var(--ease);
 }
-.drop-actions,
+.drop-actions {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+}
 .drop-actions button,
 .supplement {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
 }
-.drop-actions {
-  margin-top: var(--sp-2);
+.drop-actions button {
+  justify-content: center;
+  border: 0;
+  background: var(--accent-soft);
+  color: color-mix(in srgb, var(--accent) 88%, var(--fg-strong));
+  font-weight: var(--fw-label);
 }
-/* 让上传按钮同时覆盖空白投放区，文字按钮独立响应。 */
-.drop-actions .upload {
-  position: static;
+.drop-actions button:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--accent-soft), var(--accent) 10%);
 }
-.upload::after {
-  content: '';
-  position: absolute;
-  inset: 0;
-  border-radius: var(--radius-md);
+.drop-icon {
+  display: grid;
+}
+.drop-icon svg {
+  grid-area: 1 / 1;
+  opacity: 0;
+  transform: translateY(var(--sp-1));
+}
+.drop:not(.dragging):not(:has(.drop-actions button:is(:hover, :focus-visible))) .idle-icon,
+.drop.dragging .upload-icon,
+.drop:has(.upload:hover) .upload-icon,
+.drop:not(.dragging):has(.enter-text:hover) .text-icon,
+.drop:not(.dragging):not(:has(button:hover)):has(.upload:focus-visible) .upload-icon,
+.drop:not(.dragging):not(:has(button:hover)):has(.enter-text:focus-visible) .text-icon {
+  opacity: 1;
+  transform: none;
+}
+.drop-icon :is(.upload-icon, .text-icon) {
+  color: var(--accent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .drop-icon svg {
+    transition:
+      opacity var(--ease),
+      transform var(--ease);
+  }
 }
 .supplement {
   margin-top: var(--sp-3);
@@ -1817,17 +1853,10 @@ onBeforeUnmount(() => {
 .supplement:hover:enabled {
   background: var(--accent-soft);
 }
-.drop:has(.upload:hover),
 .drop.dragging {
   background: var(--accent-soft);
-}
-.drop.dragging {
   outline: 1px dashed var(--accent);
   outline-offset: -1px;
-}
-.drop:has(.upload:hover) .drop-icon,
-.drop.dragging .drop-icon {
-  color: var(--accent);
 }
 .drop .big {
   margin-top: var(--sp-2);
