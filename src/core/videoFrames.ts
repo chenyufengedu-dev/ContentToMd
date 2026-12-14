@@ -9,6 +9,7 @@ export interface VideoFrame {
 }
 const W = 96,
   H = 64
+const SIMILAR = 14
 const SCENE_CHANGE = 23
 const MAX_URL_BYTES = 4 * 1024 * 1024
 
@@ -21,7 +22,7 @@ function feature(time: number, rgba: Uint8ClampedArray) {
     y[j] = (rgba[4 * j] * 3 + rgba[4 * j + 1] * 6 + rgba[4 * j + 2]) / 10
     if (j % W && j < area) edge += Math.abs(y[j] - y[j - 1])
   }
-  return { time, y, edge: edge / area, dist: Infinity }
+  return { time, y, edge: edge / area }
 }
 type Sample = ReturnType<typeof feature>
 
@@ -49,7 +50,7 @@ function difference(a: Sample, b: Sample, detail = false) {
   return mean + Math.min(50, local) * 0.06 + changed * 0.12
 }
 
-function choose(samples: Sample[], duration: number, mode: FrameMode) {
+export function selectFrameTimes(samples: Sample[], duration: number, mode: FrameMode) {
   const detail = mode === '要点提炼'
   const middle = samples[Math.floor(samples.length / 2)]
   const still = samples.filter((a) => difference(a, middle) < SCENE_CHANGE).length / samples.length
@@ -57,29 +58,42 @@ function choose(samples: Sample[], duration: number, mode: FrameMode) {
   // 静态长视频仍以一张为主，允许明显不同的片段及结尾入选。
   const mostlyStill = !short && still > 0.85
   const limit = short ? Math.min(6, MAX_IMAGES) : MAX_IMAGES
+  const changes = samples.map((a, i) => (i === 0 ? 0 : difference(a, samples[i - 1])))
   let choices = samples
     .map((a, i) => {
-      const neighbor = samples[i - 1] ?? samples[1] ?? a
-      return { ...a, stable: Math.min(1, a.edge / 12) * 6 - Math.min(8, difference(a, neighbor) / 6) }
+      const change = i === 0 ? (changes[1] ?? 0) : changes[i]
+      // 前后都突变的单帧可能是转场，降权但不直接排除。
+      const transition = changes[i] > SCENE_CHANGE && (changes[i + 1] ?? 0) > SCENE_CHANGE
+      const stable = Math.min(1, a.edge / 12) * 6 - Math.min(8, change / 6) - (transition ? 8 : 0)
+      return { ...a, stable, settled: change < SIMILAR, dist: Infinity, gap: Infinity }
     })
     .filter((a) => a.edge > 1)
   const times: number[] = []
-  const gap = (a: Sample) => Math.min(...times.map((t) => Math.abs(a.time - t)))
+  type Candidate = (typeof choices)[number]
+  const isNewScene = (a: Candidate) => a.settled && a.dist >= SCENE_CHANGE
+  const score = (a: Candidate) => {
+    if (!times.length) return a.stable
+    // 稳定且内容不同的连续页面，只需一半时间间隔就能获得相同的覆盖分。
+    const coverage = (a.gap / duration) * 300 * (isNewScene(a) ? 2 : 1)
+    return a.stable + Math.min(30, a.dist) + Math.min(34, coverage)
+  }
   // 先取清晰稳定的一帧，再同时考虑与已选画面的区别及时间覆盖。
-  while (choices.length && times.length < limit) {
-    const score = (a: (typeof choices)[number]) =>
-      a.stable + (times.length ? Math.min(30, a.dist) + Math.min(34, (gap(a) / duration) * 300) : 0)
+  while (choices.length) {
     // 片尾可能是成果，也可能是片尾广告。只用剩余名额，避免抢占正文中的关键内容。
     const main = choices.filter((a) => a.time < duration * 0.975)
     const best = (main.length ? main : choices).reduce((a, b) => (score(a) >= score(b) ? a : b))
-    if (!short && best.dist < 14 && gap(best) < duration * 0.09) {
+    if (!short && best.dist < SIMILAR && best.gap < duration * 0.09) {
       choices = choices.filter((a) => a !== best)
       continue
     }
     times.push(best.time)
-    choices = choices.filter((a) => Math.abs(a.time - best.time) > Math.max(0.75, duration / 16))
-    for (const a of choices) a.dist = Math.min(a.dist, difference(a, best, detail))
-    choices = choices.filter((a) => a.dist >= (mostlyStill ? SCENE_CHANGE : 3))
+    if (times.length === limit) break
+    choices = choices.filter((a) => {
+      a.gap = Math.min(a.gap, Math.abs(a.time - best.time))
+      if (a.gap <= 0.75) return false
+      a.dist = Math.min(a.dist, difference(a, best, detail))
+      return a.dist >= (mostlyStill ? SCENE_CHANGE : 3) && (a.gap > duration / 16 || isNewScene(a))
+    })
   }
   return times.sort((a, b) => a - b)
 }
@@ -190,7 +204,7 @@ export async function readVideoFrames(file: File, cancel: AbortSignal, mode: Fra
         g.drawImage(video, 0, 0, W, H)
         samples.push(feature(t, g.getImageData(0, 0, W, H).data))
       }
-      const times = choose(samples, d, mode)
+      const times = selectFrameTimes(samples, d, mode)
       const result: VideoFrame[] = []
       let remaining = MAX_URL_BYTES
       for (const time of times) {
