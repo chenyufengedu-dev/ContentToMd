@@ -11,6 +11,9 @@ const W = 96,
   H = 64
 const SIMILAR = 14
 const SCENE_CHANGE = 23
+const MIN_DIFFERENCE = 3
+// 局部加权比通常的去重更严格，给压缩噪点留出半个去重阈值。
+const STILL_CHANGE = MIN_DIFFERENCE / 2
 const MAX_URL_BYTES = 4 * 1024 * 1024
 
 function feature(time: number, rgba: Uint8ClampedArray) {
@@ -30,6 +33,8 @@ type Sample = ReturnType<typeof feature>
 function difference(a: Sample, b: Sample, detail = false) {
   let sum = 0,
     local = 0,
+    bodyPeak = 0,
+    detailBlocks = 0,
     changed = 0
   for (let r = 0; r < H; r += 8)
     for (let x = 0; x < W; x += 8) {
@@ -39,14 +44,22 @@ function difference(a: Sample, b: Sample, detail = false) {
           const j = (r + z) * W + x + u
           m += Math.abs(a.y[j] - b.y[j])
         }
-      m = (m / 64) * (r >= H * 0.75 ? 0.25 : 1)
+      m /= 64
+      if (r >= H * 0.75) m *= 0.25
+      else if (detail) {
+        bodyPeak = Math.max(bodyPeak, m)
+        // 细字可能只占块高的八分之一，分散在几个块里。
+        if (m >= 8) detailBlocks++
+      }
       if (m > 16) changed++
       sum += m
       local = Math.max(local, m)
     }
   const mean = sum / ((W * H) / 64)
-  // 整屏基本静止、仅少数块显著改变时，提炼模式保留这种局部变化。
-  if (detail && mean < 3 && changed <= 8 && local >= 36) return Math.max(SCENE_CHANGE, local / 2)
+  // 正文里一处强变化或多处细小变化都值得保留，底部字幕不参与额外加权。
+  if (detail && mean < 3 && changed <= 8 && (bodyPeak >= 36 || (bodyPeak >= 12 && detailBlocks >= 2))) {
+    return Math.max(SCENE_CHANGE, bodyPeak / 2)
+  }
   return mean + Math.min(50, local) * 0.06 + changed * 0.12
 }
 
@@ -59,15 +72,27 @@ export function selectFrameTimes(samples: Sample[], duration: number, mode: Fram
   const mostlyStill = !short && still > 0.85
   const limit = short ? Math.min(6, MAX_IMAGES) : MAX_IMAGES
   const changes = samples.map((a, i) => (i === 0 ? 0 : difference(a, samples[i - 1])))
-  let choices = samples
-    .map((a, i) => {
-      const change = i === 0 ? (changes[1] ?? 0) : changes[i]
-      // 前后都突变的单帧可能是转场，降权但不直接排除。
-      const transition = changes[i] > SCENE_CHANGE && (changes[i + 1] ?? 0) > SCENE_CHANGE
-      const stable = Math.min(1, a.edge / 12) * 6 - Math.min(8, change / 6) - (transition ? 8 : 0)
-      return { ...a, stable, settled: change < SIMILAR, dist: Infinity, gap: Infinity }
-    })
-    .filter((a) => a.edge > 1)
+  let choices = samples.flatMap((a, i) => {
+    if (a.edge <= 1) return []
+    const next = changes[i + 1] ?? 0
+    const change = i === 0 ? next : changes[i]
+    const stillNeighbor = change < STILL_CHANGE || (i + 1 < samples.length && next < STILL_CHANGE)
+    // 小范围闪动后立即恢复原画面，短片的宽松去重容易把这类光标当作新内容。
+    if (detail && !stillNeighbor && i > 0 && i + 1 < samples.length && Math.max(change, next) < SIMILAR) {
+      if (difference(samples[i - 1], samples[i + 1]) < STILL_CHANGE) return []
+    }
+    // 前后都突变的单帧可能是转场，降权但不直接排除。
+    const transition = changes[i] > SCENE_CHANGE && next > SCENE_CHANGE
+    const stable = Math.min(1, a.edge / 12) * 6 - Math.min(8, change / 6) - (transition ? 8 : 0)
+    return {
+      ...a,
+      stable,
+      settled: change < SIMILAR,
+      inspectDetail: detail && stillNeighbor,
+      dist: Infinity,
+      gap: Infinity,
+    }
+  })
   const times: number[] = []
   type Candidate = (typeof choices)[number]
   const isNewScene = (a: Candidate) => a.settled && a.dist >= SCENE_CHANGE
@@ -91,8 +116,8 @@ export function selectFrameTimes(samples: Sample[], duration: number, mode: Fram
     choices = choices.filter((a) => {
       a.gap = Math.min(a.gap, Math.abs(a.time - best.time))
       if (a.gap <= 0.75) return false
-      a.dist = Math.min(a.dist, difference(a, best, detail))
-      return a.dist >= (mostlyStill ? SCENE_CHANGE : 3) && (a.gap > duration / 16 || isNewScene(a))
+      a.dist = Math.min(a.dist, difference(a, best, a.inspectDetail))
+      return a.dist >= (mostlyStill ? SCENE_CHANGE : MIN_DIFFERENCE) && (a.gap > duration / 16 || isNewScene(a))
     })
   }
   return times.sort((a, b) => a - b)
