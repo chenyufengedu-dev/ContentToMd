@@ -3270,10 +3270,12 @@ fn collection_refreshes_when_a_domain_is_moved_outside() {
     })
     .unwrap();
     fs::rename(domain, &moved).unwrap();
-    assert_eq!(
-        recv.recv_timeout(std::time::Duration::from_secs(5)),
-        Ok(true)
-    );
+    // macOS 可能先单独报告笔记变化，仍须在同一超时内收到目录变化。
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !recv
+        .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+        .expect("未收到目录变化通知")
+    {}
     assert!(list_notes(root_name.clone()).unwrap().notes.is_empty());
     assert!(list_subfolders(root_name).is_empty());
     assert_eq!(fs::read_to_string(moved.join("样本.md")).unwrap(), note);
