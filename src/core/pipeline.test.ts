@@ -176,6 +176,8 @@ describe('runJob：图片', () => {
     const { messages } = calls.bodies[0] as { messages: { content: unknown }[] }
     expect(messages[0].content).toContain('跨图')
     expect(messages[0].content).toContain('重叠')
+    expect(messages[0].content).toContain('跨图引语')
+    expect(messages[0].content).toContain('谁做了什么')
     expect(messages[1].content).toEqual([
       { type: 'text', text: expect.stringContaining('分享标题') },
       { type: 'text', text: '第 1 张' },

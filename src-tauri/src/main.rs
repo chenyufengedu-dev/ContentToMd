@@ -299,6 +299,9 @@ fn is_legacy_default_prompt(name: &str, current: &str) -> bool {
         return true;
     }
     match name {
+        "提取内容" => {
+            hash == "a2871aab5630ac7c71a7f04f44149737ed6a024f869e8cc54d07f4d6df597e83"
+        }
         "_通用" => {
             let old = include_str!("legacy-_通用.md").replace("\r\n", "\n");
             let domain = include_str!("../../src/prompts/_领域建议.md").replace("\r\n", "\n");

@@ -595,6 +595,8 @@ describe('只补信息：语音转写分段', () => {
   it('图片提取只要求逐图返回文字，不同时要求写正文和摘要', () => {
     const prompt = buildSystemPrompt(DEFAULT_PROMPTS, '提取内容', domains, [])
     expect(prompt).toContain('image_texts')
+    expect(prompt).toContain('逐字符')
+    expect(prompt).toContain('半角连字符')
     expect(prompt).toContain('body 返回空字符串')
     expect(prompt).not.toMatch(/Markdown 格式|body 只放|- summary：|口播转写/)
     expect(prompt).not.toContain('image_regions')
