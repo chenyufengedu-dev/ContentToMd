@@ -3,6 +3,7 @@
 // 图片、视频和音频可附一份文字。补充文字不替换音视频转写。
 import { retryImages } from '../shell/noteImages'
 import { vPageFade } from '../components/pageFade'
+import { vDropMark } from '../components/dropMark'
 import { vImportSize } from '../components/importSize'
 import { vPress } from '../components/pressFeedback'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 'vue'
@@ -62,9 +63,7 @@ import ProcessingView from '../components/ProcessingView.vue'
 import {
   CircleAlert,
   Clock,
-  FilePen,
-  FilePlus2,
-  FileUp,
+  DropFile,
   FileText,
   Link2,
   ModeExtract,
@@ -1470,16 +1469,20 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
-          <div v-else-if="!postOpen" class="drop" :class="{ dragging }" @click="fileInput?.click()">
-            <span class="drop-icon" aria-hidden="true">
-              <FilePlus2 class="idle-icon" :size="40" />
-              <FileUp class="upload-icon" :size="40" />
-              <FilePen class="text-icon" :size="40" />
-            </span>
+          <div
+            v-else-if="!postOpen"
+            v-drop-mark="dragging"
+            class="drop"
+            :class="{ dragging }"
+            @click="fileInput?.click()"
+          >
+            <DropFile class="drop-icon" :size="40" />
             <span class="big">{{ dragging ? '松开以导入' : '拖入文件或粘贴内容' }}</span>
             <div class="drop-actions">
-              <button v-press class="upload" @click.stop="fileInput?.click()"><Upload :size="17" />上传文件</button>
-              <button ref="postTrigger" v-press class="enter-text" @click.stop="openPost">
+              <button v-press class="upload" data-action="upload" @click.stop="fileInput?.click()">
+                <Upload :size="17" />上传文件
+              </button>
+              <button ref="postTrigger" v-press class="enter-text" data-action="text" @click.stop="openPost">
                 <Pencil :size="17" />输入文字
               </button>
             </div>
@@ -1810,38 +1813,28 @@ onBeforeUnmount(() => {
 .drop-actions button {
   justify-content: center;
   border: 0;
-  background: var(--accent-soft);
-  color: color-mix(in srgb, var(--accent) 88%, var(--fg-strong));
   font-weight: var(--fw-label);
 }
+.drop-actions button:not(:hover, :focus-visible) svg {
+  color: var(--muted);
+}
 .drop-actions button:is(:hover, :focus-visible) {
-  background: color-mix(in srgb, var(--accent-soft), var(--accent) 10%);
+  background: var(--accent-soft);
+  color: color-mix(in srgb, var(--accent) 88%, var(--fg-strong));
 }
-.drop-icon {
-  display: grid;
-}
-.drop-icon svg {
-  grid-area: 1 / 1;
-  opacity: 0;
-  transform: translateY(var(--sp-1));
-}
-.drop:not(.dragging):not(:has(.drop-actions button:is(:hover, :focus-visible))) .idle-icon,
-.drop.dragging .upload-icon,
-.drop:has(.upload:hover) .upload-icon,
-.drop:not(.dragging):has(.enter-text:hover) .text-icon,
-.drop:not(.dragging):not(:has(button:hover)):has(.upload:focus-visible) .upload-icon,
-.drop:not(.dragging):not(:has(button:hover)):has(.enter-text:focus-visible) .text-icon {
-  opacity: 1;
-  transform: none;
-}
-.drop-icon :is(.upload-icon, .text-icon) {
+.drop:has(.drop-actions button:is(:hover, :focus-visible)) .drop-icon,
+.drop.dragging .drop-icon {
   color: var(--accent);
 }
 @media (prefers-reduced-motion: no-preference) {
-  .drop-icon svg {
+  .drop-icon,
+  .drop-actions button svg {
+    transition: color var(--ease);
+  }
+  .drop-actions button {
     transition:
-      opacity var(--ease),
-      transform var(--ease);
+      background var(--ease),
+      color var(--ease);
   }
 }
 .supplement {
