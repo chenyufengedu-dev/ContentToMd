@@ -109,6 +109,8 @@ export interface Job {
   frameTimes?: number[]
   duration?: number
   transcript?: string
+  /** 图片整理未使用的原帖文字和开关状态，仅供恢复输入，不进入模型或成品。 */
+  postDraft?: { text: string; enabled: boolean }
   /** 各音频段在完整转写中的起始位置，不重复保存原文。 */
   transcriptOffsets?: number[]
   transcribedChunks?: string[]

@@ -152,7 +152,7 @@ function chooseImport() {
   importImagesConfirmed.value = false
   job.value = null
 }
-function chooseImportMode(type: SourceType, suggested = preselectMode(type, hasPost.value)) {
+function chooseImportMode(type: SourceType, suggested = preselectMode(type, usePost.value)) {
   const preferred = manualMode.value
   mode.value =
     preferred && (preferred !== '提取内容' || type === '图片' || type === '视频') && modeAvailable(preferred, type)
@@ -166,7 +166,12 @@ const kind = computed<SourceType | null>(() =>
   images.value.length ? '图片' : textFile.value ? textFile.value.type : fileType.value,
 )
 const hasPost = computed(() => textFile.value?.type === '文字' && !!textFile.value.text.trim())
-const showPost = computed(() => postOpen.value || (images.value.length > 0 && hasPost.value))
+const supportsPost = computed(() => images.value.length > 0 && mode.value !== '提取内容')
+const usePost = computed(() => supportsPost.value && postOpen.value && hasPost.value)
+function togglePost() {
+  postOpen.value = !postOpen.value
+  chooseImportMode('图片')
+}
 const postBody = computed({
   get: () => textFile.value?.text ?? '',
   set: (text: string) => {
@@ -179,7 +184,8 @@ const postBody = computed({
   },
 })
 function openPost() {
-  postOpen.value = true
+  if (!postOpen.value && supportsPost.value) togglePost()
+  else if (!images.value.length) postOpen.value = true
   void nextTick(() => postInput.value?.focus({ preventScroll: true }))
 }
 
@@ -268,6 +274,7 @@ async function acceptPost(signal: AbortSignal) {
         const bitmap = await createImageBitmap(file)
         bitmap.close()
         if (signal.aborted) return
+        if (!images.value.length && hasPost.value) postOpen.value = true
         images.value.push({ file, url: URL.createObjectURL(file) })
         job.value = null
         chooseImportMode('图片')
@@ -382,8 +389,10 @@ async function acceptText(f: File, signal: AbortSignal) {
   }
   clearFile()
   textFile.value = { name: f.name, text: decoded.text, type: '文字', encoding: decoded.encoding }
-  if (images.value.length) chooseImportMode('图片')
-  else chooseImportMode('文字', defaultMode('文字', decoded.text.length))
+  if (images.value.length) {
+    postOpen.value = true
+    chooseImportMode('图片')
+  } else chooseImportMode('文字', defaultMode('文字', decoded.text.length))
 }
 
 /** 超过要点提炼的上限（8 万字）的内容哪种方式都装不下，不加入 */
@@ -544,8 +553,10 @@ function removeImage(i: number) {
   images.value.splice(i, 1)
   job.value = null
   if (!images.value.length) {
-    if (hasPost.value) chooseImportMode('文字', defaultMode('文字', postBody.value.length))
-    else closeEmptyPost()
+    if (hasPost.value) {
+      postOpen.value = textFile.value?.name === PASTED_TEXT
+      chooseImportMode('文字', defaultMode('文字', postBody.value.length))
+    } else closeEmptyPost()
   }
 }
 
@@ -645,7 +656,7 @@ async function finishClose() {
 
 function modeHelp(m: Mode) {
   if (kind.value === '图片') {
-    if (hasPost.value)
+    if (usePost.value)
       return {
         要点提炼: '合并正文和配图里的要点，保留关键数据和例外。',
         原文精修: '保留正文的原话和顺序，补上配图中独有的信息。',
@@ -681,7 +692,7 @@ const autoPicked = computed(
     kind.value &&
     !importChosen.value &&
     mode.value !== manualMode.value &&
-    mode.value === preselectMode(kind.value, hasPost.value),
+    mode.value === preselectMode(kind.value, usePost.value),
 )
 /** 提取内容只对截图/照片和视频有意义 */
 const isMarkdown = computed(
@@ -797,8 +808,7 @@ const summary = computed(() => {
   return null
 })
 
-const postExcluded = computed(() => !!images.value.length && mode.value === '提取内容')
-const textLength = computed(() => (postExcluded.value ? 0 : (textFile.value?.text.length ?? 0)))
+const textLength = computed(() => (images.value.length && !usePost.value ? 0 : (textFile.value?.text.length ?? 0)))
 const lengthNotice = computed(() => lengthProblem(importChosen.value ? '提取内容' : mode.value, textLength.value))
 
 /** 内容比较长时的等待时间提示（不挡着开始） */
@@ -866,9 +876,15 @@ async function start() {
   }
   const current = job.value!
   if (file.value) current.mediaIdentity = { size: file.value.size, lastModified: file.value.lastModified }
+  if (current.images) {
+    current.postDraft =
+      !usePost.value && (postOpen.value || hasPost.value)
+        ? { text: postBody.value, enabled: postOpen.value }
+        : undefined
+  }
   const input = {
     mode: importChosen.value ? current.mode : mode.value,
-    ...(current.images ? { transcript: hasPost.value ? postBody.value : '' } : {}),
+    ...(current.images ? { transcript: usePost.value ? postBody.value : '' } : {}),
     source: source.value.trim(),
     shareText: share.value?.raw ?? '',
     platform: share.value?.platform ?? '',
@@ -1076,7 +1092,10 @@ async function resumeDraft(media?: File) {
   }
   if (j.images) {
     images.value = j.images.map((i) => ({ file: i.file, url: URL.createObjectURL(i.file), region: i.region }))
-    if (j.transcript) postBody.value = j.transcript
+    if (j.postDraft) {
+      postBody.value = j.postDraft.text
+      postOpen.value = j.postDraft.enabled
+    } else if (j.transcript) postBody.value = j.transcript
   } else if (j.type === '文字' || j.type === '文档') {
     textFile.value = { name: j.fileName, text: j.transcript ?? '', type: j.type }
     postOpen.value = j.fileName === PASTED_TEXT
@@ -1354,8 +1373,7 @@ onBeforeUnmount(() => {
                     ? '拖动图片调整阅读顺序，点击可框选范围。'
                     : '点击图片可框选处理范围。'
               }}
-              <button v-if="!showPost" v-press class="link" @click="openPost">添加正文</button>
-              <button v-else-if="!hasPost" v-press class="link" @click="closeEmptyPost">收起正文</button>
+              <button v-if="!images.length && !hasPost" v-press class="link" @click="closeEmptyPost">收起正文</button>
             </p>
           </template>
 
@@ -1415,13 +1433,8 @@ onBeforeUnmount(() => {
           hidden
           @change="onPick"
         />
-        <label v-if="showPost" class="field">
-          <span class="field-label"
-            >正文
-            <span class="optional">{{
-              postExcluded ? '只提取图中文字，正文不会发送给 AI 或存入笔记。' : images.length ? '选填' : ''
-            }}</span></span
-          >
+        <label v-if="!images.length && postOpen" class="field">
+          <span class="field-label">正文</span>
           <span class="input textarea">
             <textarea
               ref="postInput"
@@ -1462,13 +1475,7 @@ onBeforeUnmount(() => {
         </p>
 
         <div class="field">
-          <span class="field-label"
-            >整理方式<span v-if="images.length > 1" class="image-guide">{{
-              hasPost
-                ? '保留原话选「原文精修」，只看重点选「要点提炼」。'
-                : '连成一篇选「原文精修」，逐张提取文字选「提取内容」。'
-            }}</span></span
-          >
+          <span class="field-label">整理方式</span>
           <div class="modes">
             <button
               v-for="m in visibleModes"
@@ -1501,7 +1508,7 @@ onBeforeUnmount(() => {
               <FileText :size="17" aria-hidden="true" />导入笔记
             </button>
             <span v-if="autoPicked && images.length < 2" class="hint">{{
-              showPost ? '已按内容选择' : '已按文件类型选择'
+              (images.length ? usePost : postOpen) ? '已按内容选择' : '已按文件类型选择'
             }}</span>
           </div>
           <label
@@ -1512,6 +1519,35 @@ onBeforeUnmount(() => {
             <input v-model="includeFrames" type="checkbox" role="switch" :disabled="starting" />
             结合视频画面分析
           </label>
+          <template v-else-if="supportsPost">
+            <label
+              class="frame-option"
+              title="如果图片来自小红书等图文帖子，可粘贴作者发布的文字，让 AI 结合图片和文字一起整理。"
+            >
+              <input
+                type="checkbox"
+                role="switch"
+                aria-controls="post-text"
+                :checked="postOpen"
+                :disabled="starting || readingPost"
+                @change="togglePost"
+              />
+              结合原帖文字整理
+            </label>
+            <div id="post-text" v-import-size="String(postOpen)" class="post-panel" :inert="!postOpen">
+              <div class="input textarea">
+                <textarea
+                  ref="postInput"
+                  v-model="postBody"
+                  aria-label="原帖文字"
+                  rows="3"
+                  placeholder="粘贴原帖中作者发布的文字"
+                  :disabled="!postOpen || starting || readingPost"
+                />
+                <span class="count">{{ postBody.length.toLocaleString() }} 字</span>
+              </div>
+            </div>
+          </template>
         </div>
 
         <label v-if="requestHint" class="field">
@@ -1826,10 +1862,6 @@ button.thumb-region {
   outline: 2px solid var(--accent);
   outline-offset: var(--sp-1);
 }
-.image-guide {
-  margin-inline-start: var(--sp-3);
-  font-size: var(--fs-xs);
-}
 .thumb-number,
 .region-mark {
   position: absolute;
@@ -1934,6 +1966,16 @@ button.thumb-region {
   .frame-option input::before {
     transition: transform 150ms ease;
   }
+}
+.post-panel {
+  display: flow-root;
+}
+.post-panel[inert] {
+  height: 0;
+  overflow: clip;
+}
+.post-panel .textarea {
+  margin-top: var(--sp-1);
 }
 .field-label {
   display: block;

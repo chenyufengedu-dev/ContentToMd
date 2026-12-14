@@ -397,7 +397,8 @@ it.each(['正文', '图片'])('先放%s都能合并为图文，改选模式后�
     place()
     await flush()
   }
-  const field = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="正文"]')!
+  const field = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="原帖文字"]')!
+  expect(root.querySelector<HTMLInputElement>('[role="switch"]')?.checked).toBe(true)
   expect(field.value).toBe('正文第一段\n第二段')
   expect(root.querySelector('.mode.on')?.textContent?.trim()).toBe('原文精修')
   clickButton(root, '要点提炼')
@@ -424,7 +425,7 @@ it('图文导入时迟到的文件不能覆盖刚粘贴的正文，图片仍加�
   pasteText('新稿')
   delayed.resolve(bytes('旧稿'))
   await vi.waitFor(() => expect(root.querySelector('.thumb-x')).not.toBeNull())
-  expect(root.querySelector<HTMLTextAreaElement>('textarea[aria-label="正文"]')?.value).toBe('新稿')
+  expect(root.querySelector<HTMLTextAreaElement>('textarea[aria-label="原帖文字"]')?.value).toBe('新稿')
   expect(root.querySelector('.notice')?.textContent).toContain('旧稿.md')
 })
 
@@ -434,7 +435,7 @@ it('一份文字文件和配图同时导入，移除最后一张图后可继续�
   Object.defineProperty(article, 'arrayBuffer', { value: async () => bytes('完整的来稿') })
   pickFiles([new File([], '图.png', { type: 'image/png' }), article])
   await vi.waitFor(() => expect(root.querySelector('.thumb-x')).not.toBeNull())
-  expect(root.querySelector<HTMLTextAreaElement>('textarea[aria-label="正文"]')?.value).toBe('完整的来稿')
+  expect(root.querySelector<HTMLTextAreaElement>('textarea[aria-label="原帖文字"]')?.value).toBe('完整的来稿')
   root.querySelector<HTMLButtonElement>('.thumb-x')!.click()
   await flush()
   root.querySelector<HTMLButtonElement>('.start')!.click()
@@ -442,13 +443,55 @@ it('一份文字文件和配图同时导入，移除最后一张图后可继续�
   expect(vi.mocked(runJob).mock.calls[0][0]).toMatchObject({ type: '文字', transcript: '完整的来稿' })
 })
 
-it('多图说明连读与逐张提取的区别，调整顺序后按画面上的顺序处理', async () => {
+it('关闭原帖文字后只处理图片，草稿恢复仍可重新开启并找回文字', async () => {
+  const { root, pick, config } = await mount()
+  config.services.vision.apiKey = 'isolated-vision'
+  pick('配图.png')
+  await flush()
+  const toggle = (view: HTMLElement) => view.querySelector<HTMLInputElement>('[role="switch"]')!
+  expect(toggle(root).checked).toBe(false)
+  expect(toggle(root).parentElement?.title).toContain('作者发布的文字')
+  toggle(root).click()
+  await flush()
+  const field = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="原帖文字"]')!
+  field.value = '作者补充的活动时间'
+  field.dispatchEvent(new Event('input', { bubbles: true }))
+  await flush()
+  toggle(root).click()
+  await flush()
+  pick('配图2.png')
+  await flush()
+  expect(toggle(root).checked).toBe(false)
+  expect(root.querySelector('.mode.on')?.textContent?.trim()).toBe('视觉收藏')
+  root.querySelector<HTMLButtonElement>('.start')!.click()
+  await flush()
+  const job = vi.mocked(runJob).mock.calls[0][0]
+  expect(job.transcript).toBeFalsy()
+  const { data, files } = toDraft(job)
+  app?.unmount()
+  document.body.replaceChildren()
+  vi.mocked(loadDraft).mockResolvedValueOnce({ data, files: Object.fromEntries(files.map((f) => [f.name, f.blob])) })
+  const { root: restored } = await mount()
+  clickButton(restored, '继续')
+  await vi.waitFor(() => expect(restored.textContent).toContain('返回修改'))
+  clickButton(restored, '返回修改')
+  await flush()
+  expect(toggle(restored).checked).toBe(false)
+  toggle(restored).click()
+  await flush()
+  expect(restored.querySelector<HTMLTextAreaElement>('textarea[aria-label="原帖文字"]')?.value).toBe(
+    '作者补充的活动时间',
+  )
+})
+
+it('多图不常驻推荐语，调整顺序后按画面上的顺序处理', async () => {
   const { root, pickFiles, config } = await mount()
   config.services.vision.apiKey = 'isolated-vision'
   pickFiles(['下.png', '上.png'].map((name) => new File([], name, { type: 'image/png' })))
   await flush()
-  expect(root.textContent).toContain('连成一篇')
-  expect(root.textContent).toContain('逐张')
+  expect(root.textContent).not.toContain('连成一篇')
+  expect(root.textContent).not.toContain('添加正文')
+  expect(root.textContent).toContain('结合原帖文字整理')
   clickButton(root, '原文精修')
   const thumbs = () => [...root.querySelectorAll<HTMLButtonElement>('.thumb-region')]
   thumbs()[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, bubbles: true }))
@@ -567,7 +610,11 @@ it('草稿恢复后返回修改仍保留图片框选范围', async () => {
   click('返回修改')
   await flush()
   expect(root.querySelector('.region-mark')?.textContent).toBe('已框选')
-  expect(root.querySelector<HTMLTextAreaElement>('textarea[aria-label="正文"]')?.value).toBe('原帖子正文')
+  expect(root.querySelector('[role="switch"]')).toBeNull()
+  clickButton(root, '原文精修')
+  await flush()
+  expect(root.querySelector<HTMLInputElement>('[role="switch"]')?.checked).toBe(true)
+  expect(root.querySelector<HTMLTextAreaElement>('textarea[aria-label="原帖文字"]')?.value).toBe('原帖子正文')
 })
 
 it('导入笔记保留原笔记作者和导入笔记方式，取消后再次开始沿用同一任务', async () => {
