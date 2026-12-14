@@ -13,15 +13,15 @@ export interface Stroke {
   rhythm: number[]
 }
 
-/** 时间表（毫秒）：落笔 → 写 M → M 写到 85% 时开始写软件名 → 介绍和作者信息浮现 */
-export const TIMELINE = (() => {
-  const land = 260
-  const mStart = land + 90 // 笔尖碰到纸后停一下再出墨
-  const mDur = 1100
-  const textStart = mStart + mDur * 0.85
-  const textDur = 2100
-  return { land, mStart, mDur, mEnd: mStart + mDur, textStart, textDur, textEnd: textStart + textDur, total: 3800 }
-})()
+/** 笔尖落地就出墨，图标收笔后留出短暂的换笔时间。 */
+function timeline(mStart: number, mDur: number, pause: number, textDur: number) {
+  const mEnd = mStart + mDur
+  const textStart = mEnd + pause
+  return { mStart, mDur, mEnd, textStart, textDur, total: textStart + textDur }
+}
+
+export const TIMELINE = timeline(220, 750, 40, 1490)
+export const GUIDE_TIMELINE = timeline(300, 1000, 60, 1850)
 
 const lerp = (a: Pt, b: Pt, t: number): Pt => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
 export const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x))
@@ -122,8 +122,8 @@ const GRIP = 700
  * 最后一笔的后 20% 里逐渐归零，墨迹写完时笔正好在原图标的位置。
  * nibAt 的参数是从开始写 M 算起的毫秒数；返回“从页面时间到角度（弧度）”的函数。查表，不在每帧重算。
  */
-export function tiltCurve(nibAt: (msIntoM: number) => Pt): (t: number) => number {
-  const { mStart, mDur, mEnd } = TIMELINE
+export function tiltCurve(nibAt: (msIntoM: number) => Pt, timing = TIMELINE): (t: number) => number {
+  const { mStart, mDur, mEnd } = timing
   const step = 4
   const omega = 5
   const smooth: number[] = []

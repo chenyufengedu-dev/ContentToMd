@@ -1,38 +1,19 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import art from '../assets/about-art.json'
-import { TIMELINE } from './aboutWriting'
-import { createWriting, LETTER_STROKES, reduceMotion } from './writingStage'
+import { GUIDE_TIMELINE } from './aboutWriting'
+import { writingPlayer, LETTER_STROKES } from './writingStage'
 const stage = ref<HTMLElement>()
-let render: ((t: number) => void) | null = null
-
-let raf = 0
-/** 点击品牌可重播，减少动态效果时直接显示完成态。 */
-function play() {
-  cancelAnimationFrame(raf)
-  if (reduceMotion()) {
-    render?.(TIMELINE.total)
-    return
-  }
-  const t0 = performance.now()
-  const step = (now: number) => {
-    const t = Math.min(TIMELINE.total, now - t0)
-    render?.(t)
-    if (t < TIMELINE.total) raf = requestAnimationFrame(step)
-  }
-  raf = requestAnimationFrame(step)
-}
-
+let player: ReturnType<typeof writingPlayer> | undefined
 onMounted(() => {
   if (!stage.value) return
-  render = createWriting(stage.value, 'guide-l')
-  render(reduceMotion() ? TIMELINE.total : 0)
-  play()
+  player = writingPlayer(stage.value, 'guide-l', GUIDE_TIMELINE)
+  player.play()
 })
-onBeforeUnmount(() => cancelAnimationFrame(raf))
+onBeforeUnmount(() => player?.stop())
 </script>
 <template>
-  <button ref="stage" class="brand-writing" type="button" aria-label="重播品牌书写动画" @click="play">
+  <button ref="stage" class="brand-writing" type="button" aria-label="重播品牌书写动画" @click="player?.play(true)">
     <span class="pair">
       <svg class="mark" viewBox="150 100 815 1050" aria-hidden="true">
         <defs>

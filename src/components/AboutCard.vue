@@ -12,8 +12,8 @@ import { toast } from './useToast'
 import { ChevronRight, Github, Link2, MessageCircleMore, User } from './icons'
 import FeedbackDialog from './FeedbackDialog.vue'
 import { GITHUB_URL } from '../core/projectInfo'
-import { clamp, easeOut, TIMELINE } from './aboutWriting'
-import { createWriting, LETTER_STROKES, reduceMotion } from './writingStage'
+import { TIMELINE } from './aboutWriting'
+import { writingPlayer, LETTER_STROKES, reduceMotion } from './writingStage'
 
 const props = defineProps<{ open: boolean }>()
 
@@ -102,37 +102,7 @@ async function visit(url: string) {
 
 // ---- 书写动画 ----
 const stage = ref<HTMLElement>()
-let writing: ((t: number) => void) | null = null
-let fades: HTMLElement[] = []
-
-/** 画出第 t 毫秒的样子；withInfo 为 false 时右栏保持完成的样子（只重播左边） */
-function render(t: number, withInfo = true) {
-  if (!writing) return
-  writing(t)
-  // 右栏的介绍、链接、版本不等左边写完：一开始就依次轻轻上浮出现
-  fades.forEach((el, i) => {
-    const p = withInfo ? easeOut(clamp((t - (100 + i * 90)) / 320, 0, 1)) : 1
-    el.style.opacity = String(p)
-    el.style.transform = p < 1 ? `translateY(${((1 - p) * 6).toFixed(2)}px)` : ''
-  })
-}
-
-let raf = 0
-/** withInfo：展开卡片时连同右栏一起出现；点左边的图标或软件名重播时只重写左边 */
-function play(withInfo = true) {
-  cancelAnimationFrame(raf)
-  if (reduceMotion()) {
-    render(TIMELINE.total)
-    return
-  }
-  const t0 = performance.now()
-  const step = (now: number) => {
-    const t = Math.min(TIMELINE.total, now - t0)
-    render(t, withInfo)
-    if (t < TIMELINE.total) raf = requestAnimationFrame(step)
-  }
-  raf = requestAnimationFrame(step)
-}
+let player: ReturnType<typeof writingPlayer> | undefined
 
 let run = 0
 /** 展开时：先停在起笔帧，等卡片展开动画结束再写；收起时停下 */
@@ -143,15 +113,28 @@ watch(
     const focusKey =
       focused instanceof HTMLAnchorElement && focused.closest('.brief') ? focused.dataset.aboutLink : undefined
     const id = ++run
-    cancelAnimationFrame(raf)
-    writing = null
+    player?.stop()
+    player = undefined
     resetCredits()
     if (!open) return
     await nextTick()
     if (id !== run || !stage.value) return
-    writing = createWriting(stage.value, 'about-l')
-    fades = [...stage.value.querySelectorAll<HTMLElement>('[data-fade]')]
-    render(reduceMotion() ? TIMELINE.total : 0, !focusKey)
+    player = writingPlayer(stage.value, 'about-l', TIMELINE)
+    const card = stage.value.closest('[data-card]')
+    const entering = card?.getAnimations({ subtree: true }) ?? []
+    // 介绍随卡片入场，重播时不影响右侧内容。
+    stage.value.querySelectorAll<HTMLElement>('[data-fade]').forEach((el, i) => {
+      el.style.opacity = '1'
+      if (!focusKey && !reduceMotion()) {
+        el.animate(
+          [
+            { opacity: 0, transform: 'translateY(6px)' },
+            { opacity: 1, transform: 'none' },
+          ],
+          { duration: 320, delay: 100 + i * 90, easing: 'cubic-bezier(0.2, 0, 0, 1)', fill: 'backwards' },
+        )
+      }
+    })
     if (focusKey) {
       // 两态节点会替换，把键盘焦点交还同名入口，右栏保持可见。
       const link = [...stage.value.querySelectorAll<HTMLAnchorElement>('[data-about-link]')].find(
@@ -159,16 +142,15 @@ watch(
       )
       link?.focus({ preventScroll: true })
     }
-    const card = stage.value.closest('[data-card]')
-    if (card) await Promise.allSettled(card.getAnimations({ subtree: true }).map((a) => a.finished))
-    if (id === run) play(!focusKey)
+    if (entering.length) await Promise.allSettled(entering.map((a) => a.finished))
+    if (id === run) player.play()
   },
   { immediate: true },
 )
 onBeforeUnmount(() => {
   run++
   resetCredits()
-  cancelAnimationFrame(raf)
+  player?.stop()
 })
 </script>
 
@@ -203,7 +185,12 @@ onBeforeUnmount(() => {
 
   <!-- 展开：左边图标和软件名书写，右边信息 -->
   <div v-else ref="stage" class="full">
-    <button class="lockup big" type="button" aria-label="ContentToMd，点击重播书写动画" @click.stop="play(false)">
+    <button
+      class="lockup big"
+      type="button"
+      aria-label="ContentToMd，点击重播书写动画"
+      @click.stop="player?.play(true)"
+    >
       <span class="pair">
         <svg class="mark" viewBox="150 100 815 1050" aria-hidden="true">
           <defs>

@@ -968,6 +968,16 @@ h1 {
 .welcome .eyebrow {
   margin-bottom: 0;
 }
+@media (prefers-reduced-motion: no-preference) {
+  .intro {
+    animation: intro-in 320ms var(--motion-ease-out) 300ms backwards;
+  }
+}
+@keyframes intro-in {
+  from {
+    opacity: 0;
+  }
+}
 .intro {
   position: relative;
   left: var(--sp-6);
