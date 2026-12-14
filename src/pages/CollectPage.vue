@@ -69,9 +69,9 @@ import {
   ModeKeyPoints,
   ModeRefine,
   ModeVisual,
-  Plus,
   X,
 } from '../components/icons'
+import ImageAddButton from '../components/ImageAddButton.vue'
 import CropDialog from '../components/CropDialog.vue'
 
 const props = withDefaults(defineProps<{ config: Config; prompts: Prompts; active?: boolean }>(), { active: true })
@@ -124,6 +124,7 @@ const textFile = shallowRef<{
 } | null>(null)
 const PASTED_TEXT = '粘贴的正文'
 const postInput = ref<HTMLTextAreaElement>()
+const addButton = ref<InstanceType<typeof ImageAddButton>>()
 const postOpen = ref(false)
 /** 放入的图片；url 是缩略图用的本地地址，移除时释放；region 是提取内容时的识别范围 */
 const images = ref<{ file: File; url: string; region?: Rect | null }[]>([])
@@ -168,9 +169,10 @@ const kind = computed<SourceType | null>(() =>
 const hasPost = computed(() => textFile.value?.type === '文字' && !!textFile.value.text.trim())
 const supportsPost = computed(() => images.value.length > 0 && mode.value !== '提取内容')
 const usePost = computed(() => supportsPost.value && postOpen.value && hasPost.value)
-function togglePost() {
-  postOpen.value = !postOpen.value
+function hidePost() {
+  postOpen.value = false
   chooseImportMode('图片')
+  addButton.value?.focusTrigger()
 }
 const postBody = computed({
   get: () => textFile.value?.text ?? '',
@@ -184,8 +186,9 @@ const postBody = computed({
   },
 })
 function openPost() {
-  if (!postOpen.value && supportsPost.value) togglePost()
-  else if (!images.value.length) postOpen.value = true
+  if (images.value.length && !supportsPost.value) return
+  postOpen.value = true
+  if (images.value.length) chooseImportMode('图片')
   void nextTick(() => postInput.value?.focus({ preventScroll: true }))
 }
 
@@ -1354,16 +1357,20 @@ onBeforeUnmount(() => {
                   <X :size="12" />
                 </button>
               </figure>
-              <button
-                v-if="images.length < MAX_IMAGES"
-                v-press="'ripple'"
+              <ImageAddButton
+                v-if="images.length < MAX_IMAGES || supportsPost"
+                ref="addButton"
                 class="thumb thumb-add"
-                :class="{ dragging }"
-                :aria-label="images.length ? '继续添加图片' : '添加图片'"
-                @click="fileInput?.click()"
-              >
-                <Plus :size="20" />
-              </button>
+                :full="images.length >= MAX_IMAGES"
+                :disabled="starting || readingPost"
+                :dragging="dragging"
+                :image-label="images.length ? '继续添加图片' : '添加图片'"
+                :post-action="
+                  supportsPost ? (postOpen ? '编辑原帖文字' : hasPost ? '恢复原帖文字' : '添加原帖文字') : undefined
+                "
+                @image="fileInput?.click()"
+                @post="openPost"
+              />
             </div>
             <p class="hint">
               {{
@@ -1433,20 +1440,42 @@ onBeforeUnmount(() => {
           hidden
           @change="onPick"
         />
-        <label v-if="!images.length && postOpen" class="field">
-          <span class="field-label">正文</span>
-          <span class="input textarea">
-            <textarea
-              ref="postInput"
-              v-model="postBody"
-              aria-label="正文"
-              rows="3"
-              placeholder="粘贴帖子或文章正文"
-              :disabled="starting || readingPost"
-            />
-            <span class="count">{{ postBody.length.toLocaleString() }} 字</span>
-          </span>
-        </label>
+        <div
+          v-if="supportsPost || (!images.length && postOpen)"
+          id="post-text"
+          v-import-size="String(postOpen)"
+          class="post-panel"
+          :inert="postOpen ? undefined : true"
+        >
+          <div class="field">
+            <div class="field-label post-label">
+              <label for="post-input">{{ images.length ? '原帖文字' : '正文' }}</label>
+              <button
+                v-if="images.length"
+                v-press="'icon'"
+                class="icon-x"
+                aria-label="收起原帖文字"
+                title="收起后保留文字，本次只整理图片。"
+                :disabled="starting || readingPost"
+                @click="hidePost"
+              >
+                <X :size="14" aria-hidden="true" />
+              </button>
+            </div>
+            <div class="input textarea">
+              <textarea
+                id="post-input"
+                ref="postInput"
+                v-model="postBody"
+                :aria-label="images.length ? '原帖文字' : '正文'"
+                rows="3"
+                :placeholder="images.length ? '粘贴原帖中作者发布的文字' : '粘贴帖子或文章正文'"
+                :disabled="!postOpen || starting || readingPost"
+              />
+              <span class="count">{{ postBody.length.toLocaleString() }} 字</span>
+            </div>
+          </div>
+        </div>
         <p v-for="e in errors" :key="e" class="notice">
           <CircleAlert :size="15" aria-hidden="true" /><span>{{ e }}</span>
           <button v-press="'icon'" class="icon-x" aria-label="关闭提示" @click="errors = errors.filter((x) => x !== e)">
@@ -1519,35 +1548,6 @@ onBeforeUnmount(() => {
             <input v-model="includeFrames" type="checkbox" role="switch" :disabled="starting" />
             结合视频画面分析
           </label>
-          <template v-else-if="supportsPost">
-            <label
-              class="frame-option"
-              title="如果图片来自小红书等图文帖子，可粘贴作者发布的文字，让 AI 结合图片和文字一起整理。"
-            >
-              <input
-                type="checkbox"
-                role="switch"
-                aria-controls="post-text"
-                :checked="postOpen"
-                :disabled="starting || readingPost"
-                @change="togglePost"
-              />
-              结合原帖文字整理
-            </label>
-            <div id="post-text" v-import-size="String(postOpen)" class="post-panel" :inert="!postOpen">
-              <div class="input textarea">
-                <textarea
-                  ref="postInput"
-                  v-model="postBody"
-                  aria-label="原帖文字"
-                  rows="3"
-                  placeholder="粘贴原帖中作者发布的文字"
-                  :disabled="!postOpen || starting || readingPost"
-                />
-                <span class="count">{{ postBody.length.toLocaleString() }} 字</span>
-              </div>
-            </div>
-          </template>
         </div>
 
         <label v-if="requestHint" class="field">
@@ -1884,16 +1884,7 @@ button.thumb-region {
   color: var(--fg);
 }
 .thumb-add {
-  padding: 0;
-  border: 0;
-  display: grid;
-  place-items: center;
-  color: var(--faint);
-}
-.thumb-add:hover:not(:disabled),
-.thumb-add.dragging {
-  background: var(--hover);
-  color: var(--fg);
+  overflow: visible;
 }
 .thumbs + .hint {
   margin-top: var(--sp-3);
@@ -1974,8 +1965,13 @@ button.thumb-region {
   height: 0;
   overflow: clip;
 }
-.post-panel .textarea {
-  margin-top: var(--sp-1);
+.post-panel .post-label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.post-label .icon-x {
+  margin-block: calc(-1 * var(--sp-1));
 }
 .field-label {
   display: block;

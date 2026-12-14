@@ -398,7 +398,7 @@ it.each(['正文', '图片'])('先放%s都能合并为图文，改选模式后�
     await flush()
   }
   const field = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="原帖文字"]')!
-  expect(root.querySelector<HTMLInputElement>('[role="switch"]')?.checked).toBe(true)
+  expect(root.querySelector('#post-text')?.hasAttribute('inert')).toBe(false)
   expect(field.value).toBe('正文第一段\n第二段')
   expect(root.querySelector('.mode.on')?.textContent?.trim()).toBe('原文精修')
   clickButton(root, '要点提炼')
@@ -443,25 +443,62 @@ it('一份文字文件和配图同时导入，移除最后一张图后可继续�
   expect(vi.mocked(runJob).mock.calls[0][0]).toMatchObject({ type: '文字', transcript: '完整的来稿' })
 })
 
+it('加号直接选图，箭头菜单支持键盘取消，满 12 张仍可补充原帖文字', async () => {
+  const { root, pick, pickFiles } = await mount()
+  pick('配图.png')
+  await flush()
+  const chooser = vi.spyOn(root.querySelector<HTMLInputElement>('input[type=file]')!, 'click')
+  root.querySelector<HTMLButtonElement>('[aria-label="继续添加图片"]')!.click()
+  expect(chooser).toHaveBeenCalledOnce()
+  const more = () => root.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!
+  more().click()
+  await flush()
+  clickButton(root, '添加图片')
+  expect(chooser).toHaveBeenCalledTimes(2)
+  await flush()
+  more().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }))
+  await flush()
+  expect(document.activeElement?.textContent?.trim()).toBe('添加图片')
+  document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  await flush()
+  expect(more().getAttribute('aria-expanded')).toBe('false')
+  expect(document.activeElement).toBe(more())
+  pickFiles(Array.from({ length: 11 }, (_, i) => new File([], i + '.png', { type: 'image/png' })))
+  await vi.waitFor(() => expect(root.querySelectorAll('.thumb-region')).toHaveLength(12))
+  more().click()
+  await flush()
+  expect(root.querySelector<HTMLButtonElement>('[role="menuitem"]')?.disabled).toBe(true)
+  clickButton(root, '添加原帖文字')
+  await flush()
+  expect(document.activeElement?.getAttribute('aria-label')).toBe('原帖文字')
+})
+
 it('关闭原帖文字后只处理图片，草稿恢复仍可重新开启并找回文字', async () => {
   const { root, pick, config } = await mount()
   config.services.vision.apiKey = 'isolated-vision'
   pick('配图.png')
   await flush()
-  const toggle = (view: HTMLElement) => view.querySelector<HTMLInputElement>('[role="switch"]')!
-  expect(toggle(root).checked).toBe(false)
-  expect(toggle(root).parentElement?.title).toContain('作者发布的文字')
-  toggle(root).click()
+  const menu = (view: HTMLElement) => view.querySelector<HTMLButtonElement>('[aria-haspopup="menu"]')!
+  expect(root.querySelector('[role="switch"]')).toBeNull()
+  expect(root.querySelector('#post-text')?.hasAttribute('inert')).toBe(true)
+  menu(root).click()
+  await flush()
+  const post = root.querySelector<HTMLButtonElement>('[role="menuitem"]:last-child')!
+  expect(post.title).toContain('图片之外')
+  expect(post.textContent?.trim()).toBe('添加原帖文字')
+  post.click()
   await flush()
   const field = root.querySelector<HTMLTextAreaElement>('textarea[aria-label="原帖文字"]')!
+  expect(document.activeElement).toBe(field)
+  expect(root.querySelector('[role="menu"]')).toBeNull()
   field.value = '作者补充的活动时间'
   field.dispatchEvent(new Event('input', { bubbles: true }))
   await flush()
-  toggle(root).click()
+  root.querySelector<HTMLButtonElement>('[aria-label="收起原帖文字"]')!.click()
   await flush()
   pick('配图2.png')
   await flush()
-  expect(toggle(root).checked).toBe(false)
+  expect(field.disabled).toBe(true)
   expect(root.querySelector('.mode.on')?.textContent?.trim()).toBe('视觉收藏')
   root.querySelector<HTMLButtonElement>('.start')!.click()
   await flush()
@@ -476,8 +513,10 @@ it('关闭原帖文字后只处理图片，草稿恢复仍可重新开启并找�
   await vi.waitFor(() => expect(restored.textContent).toContain('返回修改'))
   clickButton(restored, '返回修改')
   await flush()
-  expect(toggle(restored).checked).toBe(false)
-  toggle(restored).click()
+  expect(restored.querySelector('#post-text')?.hasAttribute('inert')).toBe(true)
+  menu(restored).click()
+  await flush()
+  clickButton(restored, '恢复原帖文字')
   await flush()
   expect(restored.querySelector<HTMLTextAreaElement>('textarea[aria-label="原帖文字"]')?.value).toBe(
     '作者补充的活动时间',
@@ -491,7 +530,7 @@ it('多图不常驻推荐语，调整顺序后按画面上的顺序处理', asyn
   await flush()
   expect(root.textContent).not.toContain('连成一篇')
   expect(root.textContent).not.toContain('添加正文')
-  expect(root.textContent).toContain('结合原帖文字整理')
+  expect(root.textContent).not.toContain('结合原帖文字整理')
   clickButton(root, '原文精修')
   const thumbs = () => [...root.querySelectorAll<HTMLButtonElement>('.thumb-region')]
   thumbs()[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, bubbles: true }))
@@ -610,10 +649,11 @@ it('草稿恢复后返回修改仍保留图片框选范围', async () => {
   click('返回修改')
   await flush()
   expect(root.querySelector('.region-mark')?.textContent).toBe('已框选')
-  expect(root.querySelector('[role="switch"]')).toBeNull()
+  expect(root.querySelector('[aria-haspopup="menu"]')).toBeNull()
+  expect(root.querySelector('#post-text')).toBeNull()
   clickButton(root, '原文精修')
   await flush()
-  expect(root.querySelector<HTMLInputElement>('[role="switch"]')?.checked).toBe(true)
+  expect(root.querySelector('#post-text')?.hasAttribute('inert')).toBe(false)
   expect(root.querySelector<HTMLTextAreaElement>('textarea[aria-label="原帖文字"]')?.value).toBe('原帖子正文')
 })
 
