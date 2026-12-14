@@ -53,7 +53,7 @@ function ctx(fetch: Fetch): RunContext {
     fetch,
     readFile: async () => new ArrayBuffer(0),
     // 图片工具要用 WebView 的画布，测试里换成假的：AI 版本就是文件名，像素是 100×100 的白图
-    toAiUrl: async (b) => `data:fake,${(b as File).name}`,
+    toAiUrls: async (b) => [`data:fake,${(b as File).name}`],
     readPixels: async () => ({ data: new Uint8ClampedArray(100 * 100 * 4).fill(255), width: 100, height: 100 }),
     cancel: new AbortController().signal,
     onUpdate: () => {},
@@ -166,6 +166,61 @@ describe('runJob：图片', () => {
     new File(['1'], 'a.png', { type: 'image/png' }),
     new File(['2'], 'b.png', { type: 'image/png' }),
   ]
+
+  it('多图精修按原图标序，衔接断句并保留不同条目的差异', async () => {
+    const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
+    const job = newImageJob(images(), '原文精修')
+    job.shareText = '分享标题'
+    job.request = '保留编号'
+    await runJob(job, ctx(fetch))
+    const { messages } = calls.bodies[0] as { messages: { content: unknown }[] }
+    expect(messages[0].content).toContain('跨图')
+    expect(messages[0].content).toContain('重叠')
+    expect(messages[1].content).toEqual([
+      { type: 'text', text: expect.stringContaining('分享标题') },
+      { type: 'text', text: '第 1 张' },
+      { type: 'image_url', image_url: { url: 'data:fake,a.png' } },
+      { type: 'text', text: '第 2 张' },
+      { type: 'image_url', image_url: { url: 'data:fake,b.png' } },
+    ])
+    expect(JSON.stringify(messages[1])).toContain('保留编号')
+    expect(calls.chat).toBe(1)
+  })
+
+  it('长图分段共用原图序号，提取后仍按原图核对，给后面的图片留出名额', async () => {
+    const { fetch, calls } = fakeServices([chatOk({ image_texts: ['上文接下文', '尾页'] })])
+    const job = newImageJob(images(), '提取内容')
+    const budgets: number[] = []
+    await runJob(job, {
+      ...ctx(fetch),
+      toAiUrls: async (file, _region, limit) => {
+        budgets.push(limit)
+        return file === job.images?.[0].file ? ['上', '下'] : ['末']
+      },
+    })
+    expect(budgets).toEqual([8, 7])
+    expect(calls.chat).toBe(1)
+    expect(JSON.stringify(calls.bodies)).toContain('第 1 张，第 2/2 段')
+    expect(job.draft?.body).toBe('### 第 1 张\n\n上文接下文\n\n### 第 2 张\n\n尾页')
+    expect(job.draft?.image_texts).toEqual(['上文接下文', '尾页'])
+  })
+
+  it('长图按段返回的说明和裁剪框不能错配到下一张原图', async () => {
+    const { fetch } = fakeServices([
+      chatOk({
+        ...AI_RESULT,
+        image_captions: ['上半段', '下半段', '另一张图'],
+        image_regions: Array(3).fill([0, 0, 1, 0.7]),
+      }),
+    ])
+    const job = newImageJob(images(), '原文精修')
+    await runJob(job, {
+      ...ctx(fetch),
+      toAiUrls: async (file) => (file === job.images?.[0].file ? ['上', '下'] : ['末']),
+    })
+    expect(job.draft?.image_captions).toEqual([])
+    expect(job.images?.map((img) => img.crop)).toEqual([null, null])
+  })
 
   it('每张图都明确返回空文字时不把模型说明当成正文，也不重复请求', async () => {
     const { fetch, calls } = fakeServices([chatOk({ body: '没有文字', image_texts: ['', ''] })])
@@ -367,9 +422,9 @@ describe('runJob：图片', () => {
     const seen: unknown[] = []
     await runJob(job, {
       ...ctx(fetch),
-      toAiUrl: async (b, crop) => {
+      toAiUrls: async (b, crop) => {
         seen.push(crop ?? null)
-        return `data:fake,${(b as File).name}`
+        return [`data:fake,${(b as File).name}`]
       },
     })
     expect(seen).toEqual([area, null])

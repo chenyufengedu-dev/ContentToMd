@@ -18,7 +18,8 @@ import { AppError, isAppError } from './errors'
 import { retryOnRateLimit } from './retry'
 import { CONCURRENCY, isCondensed, lengthProblem, mapPool, REFINE_SINGLE_MAX, splitTextChunks } from './longText'
 import { estimateAsrCost, estimateCost, keyId, type Usage, type UsageRecord } from './cost'
-import { autoCrop, type Pixels, type Rect } from './image'
+import { autoCrop, MAX_IMAGES, type Pixels, type Rect, type toAiDataUrls } from './image'
+import imageReading from '../prompts/_多图阅读.md?raw'
 import refineRetry from '../prompts/_精修重试.md?raw'
 import wording from '../prompts/_表述规则.md?raw'
 import frameRules from '../prompts/_视频画面.md?raw'
@@ -76,10 +77,10 @@ export interface JobImage {
   /** 正文显示宽度，不参与裁剪或发给模型。 */
   width?: number
   zoom?: number
-  aiUrl?: string
+  aiUrls?: string[]
   autoCrop?: Rect | null
   crop?: Rect | null
-  /** 提取内容：用户框选的识别范围（只影响发给看图服务的图，保存和对照仍用完整原图） */
+  /** 用户在导入时框选的识别范围，跟随原图移动。 */
   region?: Rect | null
 }
 
@@ -174,7 +175,7 @@ export interface RunContext {
   readVideoFrames?: (cancel: AbortSignal, mode: FrameMode) => Promise<VideoFrame[]>
   videoHasPicture?: Promise<boolean>
   /** 图片压缩成发给看图服务的 data URL（可只取一个识别范围）、读出像素：要用 WebView 的画布，由界面注入（见 image.ts） */
-  toAiUrl: (b: Blob, crop?: Rect | null) => Promise<string>
+  toAiUrls: typeof toAiDataUrls
   readPixels: (b: Blob) => Promise<Pixels>
   cancel: AbortSignal
   onUpdate: () => void
@@ -374,7 +375,15 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
   },
 
   async read(job, ctx) {
-    for (const img of job.images!) img.aiUrl ??= await ctx.toAiUrl(img.file, img.region ?? null)
+    const images = job.images!
+    // 每张原图至少占一个名额。视觉收藏需要完整构图，自定义指令可能依赖一图一项。
+    const split = job.mode !== '视觉收藏' && job.mode !== '导入笔记' && usesDefaultPrompt(ctx.prompts, job.mode)
+    let spare = split ? MAX_IMAGES - images.length : 0
+    for (const img of images) {
+      if (ctx.cancel.aborted) throw new AppError('cancelled', '已取消')
+      img.aiUrls ??= await ctx.toAiUrls(img.file, img.region ?? null, spare + 1, ctx.cancel)
+      spare -= img.aiUrls.length - 1
+    }
   },
 
   async organize(job, ctx, step, system) {
@@ -463,6 +472,18 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
       return
     }
     const mode: Mode = job.mode === '导入笔记' ? '提取内容' : job.mode
+    if (
+      images &&
+      images.length > 1 &&
+      (mode === '原文精修' || mode === '要点提炼') &&
+      usesDefaultPrompt(ctx.prompts, mode)
+    ) {
+      system += '\n\n' + imageReading.trim()
+    }
+    const sliced = images?.some(isSliced)
+    if (images && sliced) {
+      system += `\n\n共 ${images.length} 张原图。同一张图的各段从上到下连续，接好断句，交界处重叠的文字只保留一次。所有图片相关的数组按原图返回，每张一项，不按段计数。`
+    }
     const kind = images || reader ? 'vision' : 'text'
     const extra = { shareText: job.shareText, request: job.request }
     const onText = (soFar: string) => {
@@ -485,22 +506,14 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
           ]),
         ]
       : images
-        ? [
-            {
-              type: 'text',
-              text: buildUserMessage(
-                `${images.length} 张图片`,
-                `材料是下面的 ${images.length} 张图片，按顺序是第 1～${images.length} 张。`,
-                extra,
-              ),
-            },
-            ...images.map((i) => ({ type: 'image_url', image_url: { url: i.aiUrl! } })),
-          ]
+        ? imageMessage(images, extra)
         : buildUserMessage(sourceDesc(job), modelText(job.transcript!), extra)
     // 返回格式不对时自动重试 1 次（方案第 8 节）
     for (let attempt = 0; ; attempt++) {
       try {
         const parsed = await askOnce(job, ctx, step, kind, system, user, onText)
+        // 部分模型会为每个分段返回图注，数量不符时不猜测归属。
+        if (images && sliced && parsed.draft.image_captions.length !== images.length) parsed.draft.image_captions = []
         if (images && job.mode === '提取内容') {
           const imageTexts = parsed.draft.image_texts ?? []
           const body = imageTexts.length ? buildImageExtractionBody(imageTexts) : parsed.draft.body
@@ -533,6 +546,25 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
       }
     }
   },
+}
+
+function isSliced(img: JobImage) {
+  return (img.aiUrls?.length ?? 0) > 1
+}
+
+function imageMessage(images: JobImage[], extra: { shareText?: string; request?: string }) {
+  const intro = images.length === 1 ? '以下是同一张原图。' : `以下按顺序排列了 ${images.length} 张原图。`
+  const parts: unknown[] = [{ type: 'text', text: buildUserMessage(`${images.length} 张图片`, intro, extra) }]
+  for (const [i, img] of images.entries()) {
+    const urls = img.aiUrls
+    if (!urls?.length) throw new AppError('no_text', `第 ${i + 1} 张图片未能读取，请重新导入。`)
+    for (const [j, url] of urls.entries()) {
+      const segment = urls.length > 1 ? `，第 ${j + 1}/${urls.length} 段` : ''
+      if (images.length > 1 || segment) parts.push({ type: 'text', text: `第 ${i + 1} 张${segment}` })
+      parts.push({ type: 'image_url', image_url: { url } })
+    }
+  }
+  return parts
 }
 
 // 只有分段音频才有可靠的粗略时间。标记只给看图服务，原文对照与导出不受影响。
@@ -748,9 +780,15 @@ async function organizeInChunks(
 
 /** 自动裁剪（F29）：读不出像素时那张图就不裁，不让整条失败 */
 async function cropAll(images: JobImage[], regions: unknown[], ctx: RunContext) {
+  // 分段的坐标可能只对应一小段。数量不符时也不能把偏移后的裁剪框套在其余原图上。
+  const mismatched = regions.length !== images.length && images.some(isSliced)
   for (const [i, img] of images.entries()) {
     if (img.region) {
       img.crop = img.region
+      continue
+    }
+    if (mismatched || isSliced(img)) {
+      img.crop = img.autoCrop = null
       continue
     }
     try {

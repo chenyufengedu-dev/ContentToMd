@@ -65,7 +65,7 @@ describe('草稿（F10）', () => {
     job.images![0].crop = { x: 1, y: 2, w: 3, h: 4 }
     job.images![0].autoCrop = null
     job.images![0].width = 330
-    job.images![0].aiUrl = 'data:很长'
+    job.images![0].aiUrls = ['data:很长']
     const { data, files } = toDraft(job)
     expect(files.map((f) => f.name)).toEqual(['image-0'])
     const back = fromDraft(JSON.parse(JSON.stringify(data)), { 'image-0': new Blob(['x'], { type: 'image/png' }) })
@@ -74,7 +74,7 @@ describe('草稿（F10）', () => {
     expect(img.width).toBe(330)
     expect(img.crop).toEqual({ x: 1, y: 2, w: 3, h: 4 })
     expect(img.autoCrop).toBeNull()
-    expect(img.aiUrl).toBeUndefined() // 压缩版很大，不存，需要时重新生成
+    expect(img.aiUrls).toBeUndefined() // 压缩版很大，不存，需要时重新生成
   })
 
   it('旧版草稿 JSON 里若残留 bodyImages 字段，恢复时会清掉而不污染任务对象', () => {

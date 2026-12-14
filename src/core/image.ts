@@ -1,6 +1,8 @@
 // 截图和照片：检查张数大小、自动裁剪（F29）、压缩后发给看图服务（方案第 9.4、11、12 节）
 // 纯计算的部分（裁剪框）不依赖浏览器，可以单独测试；读图、压缩要用 WebView 的画布
 
+import { AppError } from './errors'
+
 export const MAX_IMAGES = 9
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024
 /** 发给看图服务前压缩到长边不超过这个值（方案第 13 节隐私说明） */
@@ -108,11 +110,37 @@ export async function readPixels(blob: Blob, crop?: Rect | null): Promise<Pixels
   return { data, width: canvas.width, height: canvas.height }
 }
 
-/** 发给看图服务的版本：长边不超过 1568，JPEG，返回 data URL；crop 只用于识别范围，不影响原图 */
-export async function toAiDataUrl(blob: Blob, crop?: Rect | null): Promise<string> {
+/** 过长截图整张缩小后宽度不足长边的三分之一，分段保留小字。最多三段，交界处重叠约两行。 */
+export function readingSlices(width: number, height: number, limit: number): Rect[] {
+  const count = Math.min(limit, 3, Math.ceil(height / Math.max(AI_LONG_EDGE, width * 3)))
+  const margin = Math.ceil(width * 0.05)
+  return Array.from({ length: count }, (_, index) => {
+    const y = Math.max(0, Math.floor((height * index) / count) - margin)
+    const end = Math.min(height, Math.ceil((height * (index + 1)) / count) + margin)
+    return { x: 0, y, w: width, h: end - y }
+  })
+}
+
+/** 先取识别范围，再从同一张位图依次编码，不改变原图与附件数量。 */
+export async function toAiDataUrls(
+  blob: Blob,
+  crop: Rect | null,
+  limit: number,
+  cancel: AbortSignal,
+): Promise<string[]> {
+  if (cancel.aborted) throw new AppError('cancelled', '已取消')
   const bmp = crop ? await createImageBitmap(blob, crop.x, crop.y, crop.w, crop.h) : await createImageBitmap(blob)
   try {
-    return encodeAiImage(bmp, bmp.width, bmp.height)
+    const parts = readingSlices(bmp.width, bmp.height, limit)
+    if (cancel.aborted) throw new AppError('cancelled', '已取消')
+    // 普通图绘制后即可关闭原位图，无需等 JPEG 编码完成。
+    if (parts.length === 1) return encodeAiImage(bmp, bmp.width, bmp.height).then((url) => [url])
+    const urls: string[] = []
+    for (const part of parts) {
+      if (cancel.aborted) throw new AppError('cancelled', '已取消')
+      urls.push(await encodeAiImage(bmp, part.w, part.h, AI_LONG_EDGE, part.y))
+    }
+    return urls
   } finally {
     bmp.close()
   }
@@ -124,6 +152,7 @@ export async function encodeAiImage(
   width: number,
   height: number,
   edge = AI_LONG_EDGE,
+  sourceY?: number,
 ): Promise<string> {
   const scale = Math.min(1, edge / Math.max(width, height))
   const canvas = new OffscreenCanvas(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)))
@@ -132,7 +161,8 @@ export async function encodeAiImage(
     const g = canvas.getContext('2d')!
     g.fillStyle = '#fff'
     g.fillRect(0, 0, canvas.width, canvas.height)
-    g.drawImage(source, 0, 0, canvas.width, canvas.height)
+    if (sourceY === undefined) g.drawImage(source, 0, 0, canvas.width, canvas.height)
+    else g.drawImage(source, 0, sourceY, width, height, 0, 0, canvas.width, canvas.height)
     out = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.85 })
   } finally {
     canvas.width = canvas.height = 0

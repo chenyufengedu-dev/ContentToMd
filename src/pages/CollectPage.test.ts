@@ -382,6 +382,25 @@ it('图片导入先解码，坏图提示文件名，后续正常图仍可导入'
   expect(bitmap.close).toHaveBeenCalledOnce()
 })
 
+it('多图说明连读与逐张提取的区别，调整顺序后按画面上的顺序处理', async () => {
+  const { root, pickFiles, config } = await mount()
+  config.services.vision.apiKey = 'isolated-vision'
+  pickFiles(['下.png', '上.png'].map((name) => new File([], name, { type: 'image/png' })))
+  await flush()
+  expect(root.textContent).toContain('连成一篇')
+  expect(root.textContent).toContain('逐张')
+  clickButton(root, '原文精修')
+  const thumbs = () => [...root.querySelectorAll<HTMLButtonElement>('.thumb-region')]
+  thumbs()[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', altKey: true, bubbles: true }))
+  await flush()
+  expect(thumbs().map((b) => b.querySelector('img')?.alt)).toEqual(['上.png', '下.png'])
+  window.dispatchEvent(new KeyboardEvent('keydown', { ctrlKey: true, key: 'Enter' }))
+  await flush()
+  const job = vi.mocked(runJob).mock.calls[0][0]
+  expect(job.images?.map((img) => img.file.name)).toEqual(['上.png', '下.png'])
+  expect(job.mode).toBe('原文精修')
+})
+
 it('图片的提取内容可框选识别范围，开始处理时随任务带上选区', async () => {
   const { root, pickFiles, config } = await mount()
   config.services.vision.apiKey = 'isolated-vision'

@@ -22,7 +22,7 @@ function ctx(fetch: Fetch): RunContext {
     existingTags: [],
     fetch,
     readFile: async () => new ArrayBuffer(0),
-    toAiUrl: async () => '',
+    toAiUrls: async () => [],
     readPixels: async () => ({ data: new Uint8ClampedArray(4), width: 1, height: 1 }),
     cancel: new AbortController().signal,
     onUpdate: () => {},

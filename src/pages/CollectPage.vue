@@ -38,7 +38,7 @@ import { localImagePaths } from '../core/importNote'
 import pdfWorker from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'
 import { AppError, describeError, isAppError, type ErrorCode } from '../core/errors'
 import { readVideoFrames } from '../core/videoFrames'
-import { checkImages, MAX_IMAGES, readPixels, toAiDataUrl, type Rect } from '../core/image'
+import { checkImages, MAX_IMAGES, readPixels, toAiDataUrls, type Rect } from '../core/image'
 import {
   appendUsage,
   clearDraft,
@@ -51,7 +51,7 @@ import {
   readMovieAudio,
   saveDraft,
 } from '../shell/tauri'
-import { collectShortcut, hasPrimaryModifier, isMac, isWindows } from '../shell/platform'
+import { collectShortcut, hasPrimaryModifier, isMac, isWindows, shortcutLabel } from '../shell/platform'
 import { fromDraft, toDraft, type DraftData } from '../core/draft'
 import NoticeDialog from '../components/NoticeDialog.vue'
 import { toast } from '../components/useToast'
@@ -408,7 +408,39 @@ function onSourceInput() {
 
 function onDrop(e: DragEvent) {
   dragging.value = false
+  if (dragIndex.value !== null) {
+    if (dropIndex.value !== null) moveImage(dragIndex.value, dropIndex.value)
+    endSort()
+    return
+  }
   if (phase.value === 'drop' && e.dataTransfer) accept([...e.dataTransfer.files])
+}
+
+const dragIndex = ref<number | null>(null)
+const dropIndex = ref<number | null>(null)
+function startSort(e: DragEvent, index: number) {
+  if (!e.dataTransfer) return
+  e.dataTransfer.effectAllowed = 'move'
+  e.dataTransfer.setData('application/x-contenttomd-image', String(index))
+  dragIndex.value = index
+}
+function dragOver(e: DragEvent) {
+  if (dragIndex.value === null) {
+    dragging.value = true
+    return
+  }
+  const target = (e.target as HTMLElement).closest<HTMLElement>('[data-image-index]')
+  dropIndex.value = target ? Number(target.dataset.imageIndex) : null
+}
+function endSort() {
+  dragIndex.value = dropIndex.value = null
+}
+function moveImage(from: number, to: number, button?: EventTarget | null) {
+  const list = images.value
+  if (starting.value || from === to || !list[from] || !list[to]) return
+  list.splice(to, 0, ...list.splice(from, 1))
+  job.value = null
+  if (button instanceof HTMLElement) void nextTick(() => button.focus({ preventScroll: true }))
 }
 function onPick(e: Event) {
   const input = e.target as HTMLInputElement
@@ -535,6 +567,17 @@ async function finishClose() {
 }
 
 function modeHelp(m: Mode) {
+  if (kind.value === '图片') {
+    return {
+      要点提炼: '把图里的观点、步骤和关键数据整理成要点。',
+      原文精修:
+        images.value.length > 1
+          ? '接好跨图的句子，去掉截图重叠的文字，保留原话。'
+          : '保留图中原话，补标点、分段，整理成文章。',
+      视觉收藏: '保留图片，记录配色、布局等画面细节。',
+      提取内容: '逐张提取图中文字，保留原有段落，方便对照原图。',
+    }[m]
+  }
   const video = kind.value === '视频'
   switch (m) {
     case '视觉收藏':
@@ -542,11 +585,7 @@ function modeHelp(m: Mode) {
         ? '手动截取喜欢的画面。开启画面分析后，AI 也会参考视频截图。'
         : '保留图片，描述画面细节，方便以后查找。'
     case '提取内容':
-      return kind.value === '图片'
-        ? '按图片顺序提取文字，可先框选范围。'
-        : video || kind.value === '音频'
-          ? '把语音转成文字并分段，不做总结。'
-          : '保留原文，不写摘要。'
+      return video || kind.value === '音频' ? '把语音转成文字并分段，不做总结。' : '保留原文，不写摘要。'
     case '原文精修':
       return (video ? '只处理语音。' : '') + '按原有顺序去掉重复、补标点，保留原话和例子。'
     default:
@@ -586,6 +625,7 @@ const requestHint = computed(() => {
       if (!transcriptOnly.value) return '例如：只提取表格中的文字，保留换行'
       return isServiceConfigured(props.config.services.text) ? '保留完整转写。例如：按话题分段' : ''
     case '原文精修':
+      if (kind.value === '图片') return '例如：保留原来的小标题和段落'
       return '例如：保留说话语气，按话题分段'
     case '视觉收藏':
       return kind.value === '视频' && !useFrames.value
@@ -828,7 +868,7 @@ async function run(useDefault = false) {
           : undefined,
       readVideoFrames: useFrames.value && f ? (signal, mode) => readVideoFrames(f, signal, mode) : undefined,
       videoHasPicture: job.value.type === '视频' ? videoHasPicture : undefined,
-      toAiUrl: toAiDataUrl,
+      toAiUrls: toAiDataUrls,
       readPixels,
       cancel,
       // 费用记录写不进去不打断处理
@@ -1150,7 +1190,7 @@ onBeforeUnmount(() => {
 
     <!-- 投放（设计稿 设计稿/投放页/基准-已放视频.webp 和 状态-*.webp）：只有一张白卡片，里面不套卡片、输入框不带边框 -->
     <main v-else class="page import-page">
-      <div class="card" @dragover.prevent="dragging = true" @dragleave.self="dragging = false" @drop.prevent="onDrop">
+      <div class="card" @dragover.prevent="dragOver" @dragleave.self="dragging = false" @drop.prevent="onDrop">
         <p v-if="draftReadError" class="notice">无法读取草稿。为避免覆盖原有内容，请检查文件权限后重新打开软件。</p>
         <div v-if="pendingDraft" class="draft-line">
           <Clock :size="16" aria-hidden="true" />
@@ -1168,14 +1208,31 @@ onBeforeUnmount(() => {
         <div v-import-size="`${kind}:${images.length}`">
           <template v-if="images.length">
             <div class="thumbs">
-              <figure v-for="(img, i) in images" :key="img.url" class="thumb-item">
+              <figure
+                v-for="(img, i) in images"
+                :key="img.url"
+                class="thumb-item"
+                :data-image-index="i"
+                :class="{ 'drop-target': dropIndex === i && dragIndex !== i }"
+              >
                 <button
                   type="button"
                   class="thumb thumb-region zoom-thumb"
+                  :draggable="images.length > 1"
+                  :title="
+                    images.length > 1
+                      ? `拖动或按 ${shortcutLabel('Alt+←')} / ${shortcutLabel('Alt+→')} 调整顺序`
+                      : undefined
+                  "
                   :aria-label="`框选第 ${i + 1} 张的识别范围`"
+                  @dragstart="startSort($event, i)"
+                  @dragend="endSort"
+                  @keydown.alt.left.prevent="moveImage(i, i - 1, $event.currentTarget)"
+                  @keydown.alt.right.prevent="moveImage(i, i + 1, $event.currentTarget)"
                   @click="regionEditing = i"
                 >
-                  <img :src="img.url" :alt="img.file.name" />
+                  <img :src="img.url" :alt="img.file.name" draggable="false" />
+                  <span v-if="images.length > 1" class="thumb-number" aria-hidden="true">{{ i + 1 }}</span>
                   <span v-if="img.region" class="region-mark">已框选</span>
                 </button>
                 <button v-press="'icon'" class="thumb-x" :aria-label="`移除 ${img.file.name}`" @click="removeImage(i)">
@@ -1193,7 +1250,9 @@ onBeforeUnmount(() => {
                 <Plus :size="20" />
               </button>
             </div>
-            <p class="hint">点击图片可框选处理范围。</p>
+            <p class="hint">
+              {{ images.length > 1 ? '拖动图片调整阅读顺序，点击可框选范围。' : '点击图片可框选处理范围。' }}
+            </p>
           </template>
 
           <div v-else-if="file || textFile" class="item">
@@ -1271,7 +1330,11 @@ onBeforeUnmount(() => {
         </p>
 
         <div class="field">
-          <span class="field-label">整理方式</span>
+          <span class="field-label"
+            >整理方式<span v-if="images.length > 1" class="image-guide"
+              >连成一篇选「原文精修」，逐张提取文字选「提取内容」。</span
+            ></span
+          >
           <div class="modes">
             <button
               v-for="m in visibleModes"
@@ -1303,7 +1366,7 @@ onBeforeUnmount(() => {
             >
               <FileText :size="17" aria-hidden="true" />导入笔记
             </button>
-            <span v-if="autoPicked" class="hint">已按文件类型选择</span>
+            <span v-if="autoPicked && images.length < 2" class="hint">已按文件类型选择</span>
           </div>
           <label
             v-if="supportsFrames"
@@ -1623,6 +1686,15 @@ button.thumb-region {
   padding: 0;
   border: 0;
 }
+.thumb-item.drop-target .thumb-region {
+  outline: 2px solid var(--accent);
+  outline-offset: var(--sp-1);
+}
+.image-guide {
+  margin-inline-start: var(--sp-3);
+  font-size: var(--fs-xs);
+}
+.thumb-number,
 .region-mark {
   position: absolute;
   inset: auto auto var(--sp-1) var(--sp-1);
@@ -1631,6 +1703,17 @@ button.thumb-region {
   background: var(--card);
   color: var(--accent);
   font-size: var(--fs-xs);
+}
+.thumb-number {
+  right: var(--sp-1);
+  left: auto;
+  text-align: center;
+  border-radius: var(--radius-num);
+  padding: 0;
+  width: calc(2 * var(--sp-2));
+  line-height: calc(2 * var(--sp-2));
+  font-variant-numeric: tabular-nums;
+  color: var(--fg);
 }
 .thumb-add {
   padding: 0;

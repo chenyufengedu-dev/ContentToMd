@@ -1,5 +1,26 @@
 import { describe, expect, it } from 'vitest'
-import { autoCrop, checkImages, regionToRect, scaledSize, trimUniformEdges, MAX_IMAGES, MAX_IMAGE_BYTES } from './image'
+import {
+  autoCrop,
+  checkImages,
+  regionToRect,
+  scaledSize,
+  trimUniformEdges,
+  MAX_IMAGES,
+  MAX_IMAGE_BYTES,
+  readingSlices,
+} from './image'
+
+it('只拆压缩后难读的长图，覆盖首尾和交界处，受剩余张数限制', () => {
+  const parts = readingSlices(1080, 7200, 2)
+  expect(parts).toHaveLength(2)
+  expect(parts[0].y).toBe(0)
+  expect(parts[0].h).toBeGreaterThan(parts[1].y)
+  expect(parts[1].y + parts[1].h).toBe(7200)
+  expect(readingSlices(1080, 7200, 9)).toHaveLength(3)
+  expect(readingSlices(1080, 7200, 1)).toEqual([{ x: 0, y: 0, w: 1080, h: 7200 }])
+  expect(readingSlices(1080, 1920, 9)).toHaveLength(1)
+  expect(readingSlices(300, 1500, 9)).toHaveLength(1)
+})
 
 /** 造一张 RGBA 图：整张填 bg，再在 rect 里填 fg */
 function img(w: number, h: number, bg: number[], fg?: { x: number; y: number; w: number; h: number; c: number[] }) {
