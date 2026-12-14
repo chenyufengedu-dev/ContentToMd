@@ -312,6 +312,7 @@ fn is_legacy_default_prompt(name: &str, current: &str) -> bool {
         "要点提炼" => {
             hash == "3884cd8193714d21df9fa1014a6e8fe28397636670288bbb87a87f1417730467"
                 || hash == "762d3e44c5e4db25f7ab65a94c3d576f049c5d05840bab517cfb23ad61cdea9a"
+                || hash == "c65e15bc0a510b4ebe04ec4e8284d67d70303dfddfaa74ba55f8869b79446fb1"
                 || current == include_str!("legacy-要点提炼.md").replace("\r\n", "\n")
         }
         _ => false,

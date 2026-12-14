@@ -598,6 +598,7 @@ describe('视频画面', () => {
     await runJob(job, context)
     expect(JSON.stringify(calls.bodies)).not.toContain('[!info]- 图片中的文字')
     expect(JSON.stringify(calls.bodies)).toContain('融入对应主题')
+    expect(JSON.stringify(calls.bodies)).toContain('只写可见状态')
   })
 
   it('一次发送时间、画面和口播，任务只保留时间', async () => {
@@ -617,6 +618,8 @@ describe('视频画面', () => {
     expect(body).toContain('第 600 秒起')
     expect(job.transcript).toBe(CLEANED + '\n' + CLEANED)
     expect(body).toContain('1.11 秒')
+    expect(body).toContain('逐字符')
+    expect(body).toContain('只写可见状态')
     expect(body).toContain('data:image/jpeg;base64,TEST')
     expect(job.frameTimes).toEqual([1.11])
     expect(JSON.stringify(job)).not.toContain('base64')
@@ -644,6 +647,7 @@ describe('视频画面', () => {
     expect(job.frameTimes).toEqual([])
     expect(calls.urls[0]).toContain('https://vision.example.com/')
     expect(JSON.stringify(calls.bodies)).toContain(CLEANED)
+    expect(JSON.stringify(calls.bodies)).not.toContain('只写可见状态')
   })
 })
 
