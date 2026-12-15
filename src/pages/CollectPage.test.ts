@@ -56,7 +56,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   vi.stubGlobal('createImageBitmap', vi.fn().mockResolvedValue({ close: vi.fn() }))
   vi.stubGlobal('matchMedia', () => ({ matches: true }))
-  vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:test'), revokeObjectURL: vi.fn() })
+  let url = 0
+  vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:test-' + ++url), revokeObjectURL: vi.fn() })
 })
 afterEach(() => {
   app?.unmount()
@@ -303,12 +304,12 @@ it('导入 Markdown 保留本次手动选择，移除后下一份文件恢复推
   await flush()
   expect(root.querySelector('.item-name')?.textContent).toBe('测试.md')
   expect(points.getAttribute('aria-pressed')).toBe('true')
-  expect(root.textContent).not.toContain('已按文件类型选择')
+  expect(root.querySelector('.mode-summary')?.textContent).toBe('提炼关键信息')
   root.querySelector<HTMLButtonElement>('[aria-label=移除文件]')!.click()
   pick('下一份.md', Promise.resolve(bytes('下一份测试正文')))
   await flush()
   expect(root.querySelector('button.mode[aria-pressed=true]')?.textContent?.trim()).toBe('原文精修')
-  expect(root.textContent).toContain('已按文件类型选择')
+  expect(root.querySelector('.mode-summary')?.textContent).toBe('保留原文表达')
 })
 
 it('开始处理后丢弃尚未完成的导入，不替换正在处理的内容', async () => {
@@ -528,7 +529,9 @@ it('视频补充文字改动后保留转写和已选画面，提取内容排除�
     expect(read).toHaveBeenCalledOnce()
     clickButton(root, '提取内容')
     await flush()
-    expect(root.querySelector('#post-input')).toBeNull()
+    const preserved = root.querySelector<HTMLTextAreaElement>('#post-input')!
+    expect(preserved.readOnly).toBe(true)
+    expect(preserved.value).toBe('新的简介')
     await start()
     expect(job.supplement).toBeFalsy()
     expect(toDraft(job).data.job.postDraft?.text).toBe('新的简介')
@@ -578,6 +581,35 @@ it('关闭原帖文字后只处理图片，草稿恢复仍可重新开启并找�
   expect(restored.querySelector<HTMLTextAreaElement>('textarea[aria-label="补充文字"]')?.value).toBe(
     '作者补充的活动时间',
   )
+})
+
+it('多图切换提取内容时保留提示行和已展开的原帖文字，返回可继续编辑', async () => {
+  const { root, pickFiles } = await mount()
+  pickFiles(['一.png', '二.png'].map((name) => new File([], name, { type: 'image/png' })))
+  await flush()
+  const hint = root.querySelector('.material-tools .hint')
+  expect(hint?.textContent).toContain('拖动排序')
+  clickButton(root, '提取内容')
+  await flush()
+  expect(root.querySelector('.material-tools .hint')).toBe(hint)
+  expect(root.querySelector('.supplement')?.hasAttribute('inert')).toBe(true)
+  expect(root.querySelector('.mode-summary')?.textContent).toBe('逐张提取文字')
+  clickButton(root, '视觉收藏')
+  await flush()
+  clickButton(root, '补充文字')
+  await flush()
+  const input = root.querySelector<HTMLTextAreaElement>('#post-input')!
+  input.value = '原帖'
+  input.dispatchEvent(new Event('input'))
+  clickButton(root, '提取内容')
+  await flush()
+  expect(input.readOnly).toBe(true)
+  expect(root.querySelector('.post-label')?.textContent).toContain('本次提取不使用')
+  clickButton(root, '原文精修')
+  await flush()
+  expect(root.querySelector('#post-input')).toBe(input)
+  expect(input.readOnly).toBe(false)
+  expect(input.value).toBe('原帖')
 })
 
 it('多图不常驻推荐语，调整顺序后按画面上的顺序处理', async () => {
@@ -707,7 +739,8 @@ it('草稿恢复后返回修改仍保留图片框选范围', async () => {
   await flush()
   expect(root.querySelector('.region-mark')?.textContent).toBe('已框选')
   expect(root.querySelector('[aria-haspopup="menu"]')).toBeNull()
-  expect(root.querySelector('#post-text')).toBeNull()
+  expect(root.querySelector<HTMLTextAreaElement>('#post-input')?.readOnly).toBe(true)
+  expect(root.querySelector('.post-label')?.textContent).toContain('本次提取不使用')
   clickButton(root, '原文精修')
   await flush()
   expect(root.querySelector('#post-text')?.hasAttribute('inert')).toBe(false)
@@ -758,8 +791,8 @@ it('选了导入笔记后再换放非 Markdown 文件，自动取消导入笔记
 
   pick('纯文本.txt', Promise.resolve(bytes('一段普通文字')))
   await flush()
-  expect(findImport().disabled).toBe(true)
-  expect(findImport().classList.contains('on')).toBe(false)
+  expect(findImport()).toBeUndefined()
+  expect(root.querySelector('.mode.on')?.textContent?.trim()).toBe('原文精修')
 
   vi.mocked(runJob).mockImplementationOnce(async (job) => {
     expect(job.imported).toBeUndefined()
@@ -775,16 +808,16 @@ it('视频提取只接受标题和分段要求，切回提炼仍保留原要求'
   const { root, pick } = await mount()
   pick('录屏.mp4')
   await flush()
-  const input = root.querySelector('textarea')!
+  const input = root.querySelector<HTMLTextAreaElement>('textarea[maxlength]')!
   input.value = '只写结论'
   input.dispatchEvent(new Event('input', { bubbles: true }))
   clickButton(root, '提取内容')
   await flush()
-  expect(root.querySelector('textarea')!.placeholder).toContain('保留完整转写')
-  expect(root.querySelector('textarea')!.value).toBe('')
+  expect(root.querySelector<HTMLTextAreaElement>('textarea[maxlength]')!.placeholder).toContain('保留完整转写')
+  expect(root.querySelector<HTMLTextAreaElement>('textarea[maxlength]')!.value).toBe('')
   clickButton(root, '要点提炼')
   await flush()
-  expect(root.querySelector('textarea')!.value).toBe('只写结论')
+  expect(root.querySelector<HTMLTextAreaElement>('textarea[maxlength]')!.value).toBe('只写结论')
 })
 
 it('视频选提取内容时，只配了语音转写服务就能开始处理，不强制要求文字服务', async () => {

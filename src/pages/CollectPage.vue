@@ -3,6 +3,7 @@
 // 图片、视频和音频可附一份文字。补充文字不替换音视频转写。
 import { retryImages } from '../shell/noteImages'
 import { vPageFade } from '../components/pageFade'
+import { useImageSort } from '../components/useImageSort'
 import { vImportSize } from '../components/importSize'
 import { vPress } from '../components/pressFeedback'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 'vue'
@@ -70,7 +71,6 @@ import {
   ModeRefine,
   ModeVisual,
   Pencil,
-  Plus,
   Upload,
   X,
 } from '../components/icons'
@@ -128,6 +128,7 @@ const textFile = shallowRef<{
 const PASTED_TEXT = '粘贴的正文'
 const postInput = ref<HTMLTextAreaElement>()
 const postTrigger = ref<HTMLButtonElement>()
+const modeGroup = ref<HTMLElement>()
 const mediaText = ref('')
 // 仅本次同一文件、同一模式失败或取消后复用。成功后立即释放，不写入草稿。
 let selectedFrames: { file: File; mode: FrameMode; frames: VideoFrame[] } | undefined
@@ -196,7 +197,12 @@ const usePost = computed(() => supportsPost.value && postOpen.value && hasPost.v
 function hidePost() {
   postOpen.value = false
   if (images.value.length) chooseImportMode('图片')
-  void nextTick(() => postTrigger.value?.focus({ preventScroll: true }))
+  void nextTick(() => {
+    const target = supportsPost.value
+      ? postTrigger.value
+      : modeGroup.value?.querySelector<HTMLButtonElement>('.mode.on')
+    target?.focus({ preventScroll: true })
+  })
 }
 const postBody = computed({
   get: () => (file.value ? mediaText.value : (textFile.value?.text ?? '')),
@@ -509,33 +515,10 @@ function onSourceInput() {
 
 function onDrop(e: DragEvent) {
   dragging.value = false
-  if (dragIndex.value !== null) {
-    if (dropIndex.value !== null) moveImage(dragIndex.value, dropIndex.value)
-    endSort()
-    return
-  }
   if (phase.value === 'drop' && e.dataTransfer) accept([...e.dataTransfer.files])
 }
 
-const dragIndex = ref<number | null>(null)
-const dropIndex = ref<number | null>(null)
-function startSort(e: DragEvent, index: number) {
-  if (!e.dataTransfer) return
-  e.dataTransfer.effectAllowed = 'move'
-  e.dataTransfer.setData('application/x-contenttomd-image', String(index))
-  dragIndex.value = index
-}
-function dragOver(e: DragEvent) {
-  if (dragIndex.value === null) {
-    dragging.value = true
-    return
-  }
-  const target = (e.target as HTMLElement).closest<HTMLElement>('[data-image-index]')
-  dropIndex.value = target ? Number(target.dataset.imageIndex) : null
-}
-function endSort() {
-  dragIndex.value = dropIndex.value = null
-}
+const { sorting, startSort, afterDrag } = useImageSort(moveImage)
 function moveImage(from: number, to: number, button?: EventTarget | null) {
   const list = images.value
   if (starting.value || from === to || !list[from] || !list[to]) return
@@ -603,7 +586,12 @@ function onPaste(e: ClipboardEvent) {
 
 function removeImage(i: number) {
   URL.revokeObjectURL(images.value[i].url)
+  const rail = document.activeElement?.closest('.thumbs')
   images.value.splice(i, 1)
+  if (rail && images.value.length) {
+    const next = Math.min(i, images.value.length - 1)
+    void nextTick(() => rail.querySelectorAll<HTMLButtonElement>('.thumb-region')[next]?.focus({ preventScroll: true }))
+  }
   job.value = null
   if (!images.value.length) {
     if (hasPost.value) {
@@ -748,14 +736,6 @@ function modeHelp(m: Mode) {
       return '提炼结论和具体做法，保留关键条件和例外。' + (video ? '可结合视频画面补充细节。' : '')
   }
 }
-const autoPicked = computed(
-  () =>
-    kind.value &&
-    !importChosen.value &&
-    mode.value !== manualMode.value &&
-    mode.value === preselectMode(kind.value, usePost.value),
-)
-/** 提取内容只对截图/照片和视频有意义 */
 const isMarkdown = computed(
   () => !images.value.length && !!textFile.value && /\.(md|markdown)$/i.test(textFile.value.name),
 )
@@ -799,8 +779,36 @@ const requestHint = computed(() => {
   }
 })
 const visibleModes = computed(() =>
-  MODES.filter((m) => m !== '提取内容' || kind.value === '图片' || kind.value === '视频'),
+  MODES.filter((m) =>
+    m === '提取内容' ? kind.value === '图片' || kind.value === '视频' : !kind.value || modeAvailable(m, kind.value),
+  ),
 )
+const modeSummary = computed(() => {
+  const multiple = images.value.length > 1
+  switch (modeLabel.value) {
+    case '导入笔记':
+      return '保留笔记正文'
+    case '提取内容':
+      if (transcriptOnly.value) return '语音转文字'
+      return multiple ? '逐张提取文字' : '提取图中文字'
+    case '视觉收藏':
+      if (fileType.value === '视频') return useFrames.value ? '分析关键画面' : '手动收藏截图'
+      return '记录画面细节'
+    case '原文精修':
+      if (file.value) return '整理成讲稿'
+      if (images.value.length && !usePost.value) return multiple ? '连成一篇文章' : '整理图中文字'
+      return '保留原文表达'
+    case '要点提炼':
+      return images.value.length && usePost.value ? '合并图文要点' : '提炼关键信息'
+    default:
+      return modeLabel.value satisfies never
+  }
+})
+const postLabel = computed(() => {
+  if (!hasMaterial.value) return '正文'
+  if (images.value.length) return '原帖文字'
+  return fileType.value === '视频' ? '视频简介或原帖文字' : '节目简介或原帖文字'
+})
 
 /** 文件那一行的灰字：时长、大小，或者字数、编码（各占一格，用间距隔开，不用圆点） */
 const itemInfo = computed(() =>
@@ -1376,7 +1384,7 @@ onBeforeUnmount(() => {
     <main
       v-else
       class="import-page card"
-      @dragover.prevent="dragOver"
+      @dragover.prevent="dragging = true"
       @dragleave.self="dragging = false"
       @drop.prevent="onDrop"
     >
@@ -1397,49 +1405,63 @@ onBeforeUnmount(() => {
         </div>
         <div v-import-size="`${kind}:${images.length}:${postOpen}`">
           <template v-if="images.length">
-            <div class="thumbs">
-              <figure
-                v-for="(img, i) in images"
-                :key="img.url"
-                class="thumb-item"
-                :data-image-index="i"
-                :class="{ 'drop-target': dropIndex === i && dragIndex !== i }"
-              >
-                <button
-                  type="button"
-                  class="thumb thumb-region zoom-thumb"
-                  :draggable="images.length > 1"
-                  :title="
-                    images.length > 1
-                      ? `拖动或按 ${shortcutLabel('Alt+←')} / ${shortcutLabel('Alt+→')} 调整顺序`
-                      : undefined
-                  "
-                  :aria-label="`框选第 ${i + 1} 张的识别范围`"
-                  @dragstart="startSort($event, i)"
-                  @dragend="endSort"
-                  @keydown.alt.left.prevent="moveImage(i, i - 1, $event.currentTarget)"
-                  @keydown.alt.right.prevent="moveImage(i, i + 1, $event.currentTarget)"
-                  @click="regionEditing = i"
+            <div class="thumbs" :class="{ sorting: !!sorting }">
+              <TransitionGroup name="reorder" :css="false">
+                <figure
+                  v-for="(img, i) in images"
+                  :key="img.url"
+                  class="thumb-item"
+                  :class="{
+                    'sort-source': sorting?.from === i,
+                    'insert-before': sorting?.target?.index === i && !sorting.target.after,
+                    'insert-after': sorting?.target?.index === i && sorting.target.after,
+                  }"
                 >
-                  <img :src="img.url" :alt="img.file.name" draggable="false" />
-                  <span v-if="images.length > 1" class="thumb-number" aria-hidden="true">{{ i + 1 }}</span>
-                  <span v-if="img.region" class="region-mark">已框选</span>
-                </button>
-                <button v-press="'icon'" class="thumb-x" :aria-label="`移除 ${img.file.name}`" @click="removeImage(i)">
-                  <X :size="12" />
-                </button>
-              </figure>
-              <ImageAddButton
-                v-if="images.length < MAX_IMAGES"
-                class="thumb thumb-add"
-                :disabled="starting || readingPost"
-                :dragging="dragging"
-                @click="fileInput?.click()"
+                  <button
+                    type="button"
+                    class="thumb thumb-region zoom-thumb"
+                    draggable="false"
+                    :title="
+                      images.length > 1
+                        ? `拖动或按 ${shortcutLabel('Alt+←')} / ${shortcutLabel('Alt+→')} 调整顺序`
+                        : undefined
+                    "
+                    :aria-label="`框选第 ${i + 1} 张的识别范围`"
+                    @pointerdown="!starting && startSort($event, i)"
+                    @keydown.alt.left.prevent="moveImage(i, i - 1, $event.currentTarget)"
+                    @keydown.alt.right.prevent="moveImage(i, i + 1, $event.currentTarget)"
+                    @click="!afterDrag($event) && (regionEditing = i)"
+                  >
+                    <img :src="img.url" :alt="img.file.name" draggable="false" />
+                    <span v-if="images.length > 1" class="thumb-number" aria-hidden="true">{{ i + 1 }}</span>
+                    <span v-if="img.region" class="region-mark">已框选</span>
+                  </button>
+                  <button
+                    v-press="'icon'"
+                    class="thumb-x"
+                    :aria-label="`移除 ${img.file.name}`"
+                    @click="removeImage(i)"
+                  >
+                    <X :size="12" />
+                  </button>
+                </figure>
+                <ImageAddButton
+                  v-if="images.length < MAX_IMAGES"
+                  key="add"
+                  class="thumb thumb-add"
+                  :disabled="starting || readingPost"
+                  :dragging="dragging"
+                  @click="fileInput?.click()"
+                />
+              </TransitionGroup>
+              <img
+                v-if="sorting?.target"
+                class="sort-preview"
+                :src="images[sorting.from]?.url"
+                alt=""
+                draggable="false"
               />
             </div>
-            <p class="hint">
-              {{ images.length > 1 ? '拖动图片调整阅读顺序，点击可框选范围。' : '点击图片可框选处理范围。' }}
-            </p>
           </template>
 
           <div v-else-if="file || (textFile && !postOpen)" class="item">
@@ -1489,19 +1511,25 @@ onBeforeUnmount(() => {
               </span>
             </span>
           </div>
-          <button
-            v-if="supportsPost && !postOpen"
-            ref="postTrigger"
-            v-press
-            class="supplement small"
-            :disabled="starting || readingPost"
-            :title="postHint"
-            aria-controls="post-text"
-            aria-expanded="false"
-            @click="openPost"
-          >
-            <Plus :size="16" aria-hidden="true" />{{ hasPost ? '恢复补充文字' : '补充文字' }}
-          </button>
+          <div v-if="hasMaterial && (images.length || !postOpen)" class="material-tools">
+            <p v-if="images.length" class="hint">
+              {{ images.length > 1 ? '拖动排序，点击可框选范围。' : '点击图片可框选处理范围。' }}
+            </p>
+
+            <button
+              ref="postTrigger"
+              v-press
+              :inert="!supportsPost || postOpen ? true : undefined"
+              class="supplement small"
+              :disabled="starting || readingPost"
+              :title="postHint"
+              aria-controls="post-text"
+              aria-expanded="false"
+              @click="openPost"
+            >
+              <Pencil :size="16" aria-hidden="true" />{{ hasPost ? '恢复补充文字' : '补充文字' }}
+            </button>
+          </div>
         </div>
         <input
           ref="fileInput"
@@ -1522,15 +1550,21 @@ onBeforeUnmount(() => {
           @change="onPick"
         />
         <div
-          v-if="supportsPost || (!hasMaterial && postOpen)"
+          v-if="supportsPost || postOpen"
           id="post-text"
           v-import-size="String(postOpen)"
           class="post-panel"
+          :class="{ standalone: !hasMaterial }"
           :inert="postOpen ? undefined : true"
         >
           <div class="field">
             <div class="field-label post-label">
-              <label for="post-input">{{ hasMaterial ? '补充文字' : '正文' }}</label>
+              <label for="post-input"
+                >{{ postLabel
+                }}<span v-if="hasMaterial" class="optional" aria-live="polite">
+                  {{ supportsPost ? '选填' : '本次提取不使用' }}
+                </span></label
+              >
               <button
                 v-if="!hasMaterial"
                 v-press
@@ -1560,6 +1594,7 @@ onBeforeUnmount(() => {
                 :aria-label="hasMaterial ? '补充文字' : '正文'"
                 rows="3"
                 :placeholder="postHint"
+                :readonly="hasMaterial && !supportsPost"
                 :disabled="!postOpen || starting || readingPost"
               />
               <span class="count">{{ postBody.length.toLocaleString() }} 字</span>
@@ -1594,8 +1629,10 @@ onBeforeUnmount(() => {
         </p>
 
         <div class="field">
-          <span class="field-label">整理方式</span>
-          <div class="modes">
+          <span class="field-label"
+            >整理方式<span class="mode-summary" aria-live="polite">{{ modeSummary }}</span></span
+          >
+          <div ref="modeGroup" class="modes">
             <button
               v-for="m in visibleModes"
               :key="m"
@@ -1603,41 +1640,33 @@ onBeforeUnmount(() => {
               class="mode"
               :class="{ on: mode === m && !importChosen }"
               :aria-pressed="mode === m && !importChosen"
-              :disabled="!!kind && !modeAvailable(m, kind)"
-              :title="
-                kind && !modeAvailable(m, kind) ? '描述画面细节，方便以后查找。请先放入图片或视频。' : modeHelp(m)
-              "
+              :title="modeHelp(m)"
               @click="chooseMode(m)"
             >
               <component :is="MODE_ICONS[m]" :size="17" aria-hidden="true" />{{ m }}
             </button>
             <button
+              v-if="isMarkdown"
               v-press
               class="mode"
               :class="{ on: importChosen }"
               :aria-pressed="importChosen"
-              :disabled="!isMarkdown"
-              :title="
-                isMarkdown
-                  ? '导入你写好的笔记：正文不改，只补标签和摘要'
-                  : '保留笔记正文，补充标签和摘要。请先放入 .md 文件。'
-              "
+              title="导入你写好的笔记：正文不改，只补标签和摘要"
               @click="chooseImport"
             >
               <FileText :size="17" aria-hidden="true" />导入笔记
             </button>
-            <span v-if="autoPicked && images.length < 2" class="hint">{{
-              (images.length ? usePost : postOpen) ? '已按内容选择' : '已按文件类型选择'
-            }}</span>
           </div>
-          <label
-            v-if="supportsFrames"
-            class="frame-option"
-            title="自动选取视频中的关键画面，帮助 AI 理解视频内容，补充语音中没有提到的信息。"
-          >
-            <input v-model="includeFrames" type="checkbox" role="switch" :disabled="starting" />
-            结合视频画面分析
-          </label>
+          <div v-if="fileType === '视频'" class="frame-row">
+            <label
+              v-if="supportsFrames"
+              class="frame-option"
+              title="自动选取视频中的关键画面，帮助 AI 理解视频内容，补充语音中没有提到的信息。"
+            >
+              <input v-model="includeFrames" type="checkbox" role="switch" :disabled="starting" />
+              结合视频画面整理
+            </label>
+          </div>
         </div>
 
         <label v-if="requestHint" class="field">
@@ -1837,12 +1866,13 @@ onBeforeUnmount(() => {
   gap: var(--sp-2);
 }
 .drop-actions button {
+  min-width: calc(4 * var(--h-xs));
   justify-content: center;
   border: 0;
   font-weight: var(--fw-label);
 }
 .drop-actions button:not(:hover, :focus-visible) svg {
-  color: var(--muted);
+  color: var(--accent);
 }
 .drop-actions button:is(:hover, :focus-visible) {
   background: var(--accent-soft);
@@ -1863,8 +1893,33 @@ onBeforeUnmount(() => {
       color var(--ease);
   }
 }
+.material-tools {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+  min-height: var(--h-xs);
+}
+.hint + .supplement {
+  background: transparent;
+  padding-inline: var(--sp-2);
+  gap: var(--sp-1);
+}
+.supplement[inert] {
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .supplement {
+    transition:
+      opacity var(--ease),
+      visibility var(--ease),
+      background var(--ease);
+  }
+}
 .supplement {
-  margin-top: var(--sp-3);
+  flex: none;
   color: var(--accent);
   border: 0;
   background: var(--card-muted);
@@ -1878,7 +1933,7 @@ onBeforeUnmount(() => {
   outline-offset: -1px;
 }
 .drop .big {
-  font-size: var(--fs-md);
+  font-size: var(--fs-action);
   font-weight: var(--fw-heading);
   color: var(--fg-strong);
 }
@@ -1979,6 +2034,9 @@ onBeforeUnmount(() => {
 
 /* ---- 已放入的图片 ---- */
 .thumbs {
+  position: relative;
+  isolation: isolate;
+  user-select: none;
   display: flex;
   flex-wrap: wrap;
   gap: var(--sp-3);
@@ -2013,9 +2071,51 @@ button.thumb-region {
   padding: 0;
   border: 0;
 }
-.thumb-item.drop-target .thumb-region {
-  outline: 2px solid var(--accent);
-  outline-offset: var(--sp-1);
+.thumb-item:not(:only-of-type) .thumb-region {
+  cursor: grab;
+  touch-action: none;
+}
+.sorting .thumb-item .thumb-region {
+  cursor: grabbing;
+}
+.sort-source .thumb-region,
+.sort-source .thumb-x {
+  opacity: 0.32;
+}
+.insert-before::before,
+.insert-after::after {
+  content: '';
+  position: absolute;
+  inset-block: 2px;
+  width: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  pointer-events: none;
+  z-index: 2;
+}
+.insert-before::before {
+  right: calc(100% + var(--sp-3) / 2 - 1px);
+}
+.insert-after::after {
+  left: calc(100% + var(--sp-3) / 2 - 1px);
+}
+.sort-preview {
+  position: absolute;
+  inset: 0 auto auto 0;
+  transform: var(--sort-position);
+  width: calc(var(--h-md) + var(--sp-2));
+  aspect-ratio: 1;
+  object-fit: cover;
+  object-position: top;
+  border-radius: var(--radius-sm);
+  pointer-events: none;
+  box-shadow: var(--shadow-card);
+  z-index: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .reorder-move {
+    transition: transform var(--ease);
+  }
 }
 .thumb-number,
 .region-mark {
@@ -2037,9 +2137,6 @@ button.thumb-region {
   line-height: calc(2 * var(--sp-2));
   font-variant-numeric: tabular-nums;
   color: var(--fg);
-}
-.thumbs + .hint {
-  margin-top: var(--sp-3);
 }
 
 /* ---- 一行提示（没加入的文件、没配置的服务）：没有底色和边框 ---- */
@@ -2071,14 +2168,24 @@ button.thumb-region {
 /* ---- 表单：灰色小标题，输入框浅灰底无边框，获得焦点时一圈淡靛蓝 ---- */
 .field {
   display: block;
+  margin-top: var(--sp-5);
+}
+.post-panel .field {
   margin-top: var(--sp-4);
+}
+.post-panel.standalone .field {
+  margin-top: 0;
+}
+.frame-row {
+  margin-top: var(--sp-2);
+  min-height: var(--sp-6);
 }
 .frame-option {
   width: fit-content;
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  margin-block: var(--sp-2) var(--sp-1);
+  min-height: var(--sp-6);
   cursor: pointer;
 }
 .frame-option input {
@@ -2125,6 +2232,12 @@ button.thumb-region {
 .post-label label {
   flex: 1;
 }
+.post-label .optional {
+  margin-left: var(--sp-2);
+}
+.post-panel textarea:read-only {
+  color: var(--muted);
+}
 .post-label .icon-x {
   margin-block: calc(-1 * var(--sp-1));
 }
@@ -2132,9 +2245,11 @@ button.thumb-region {
   display: block;
   margin-bottom: var(--sp-2);
   font-size: var(--fs-sm);
-  color: var(--muted);
+  color: var(--fg-strong);
+  font-weight: var(--fw-heading);
 }
 .optional {
+  font-weight: 400;
   font-size: var(--fs-xs);
   color: var(--faint);
 }
@@ -2142,7 +2257,7 @@ button.thumb-region {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  padding: 0 var(--px-sm);
+  padding: 0 var(--px-md);
   border-radius: var(--radius-md);
   background: var(--card-muted);
   color: var(--faint);
@@ -2160,6 +2275,7 @@ button.thumb-region {
 .input textarea {
   flex: 1;
   min-width: 0;
+  padding: 0;
   border: 0;
   outline: none;
   background: none;
@@ -2176,7 +2292,7 @@ button.thumb-region {
 .textarea {
   position: relative;
   align-items: stretch;
-  padding: var(--sp-3) var(--px-sm) var(--sp-5);
+  padding: var(--sp-3) var(--px-md) var(--sp-5);
 }
 .textarea textarea {
   resize: none;
@@ -2184,7 +2300,7 @@ button.thumb-region {
 }
 .count {
   position: absolute;
-  right: var(--px-sm);
+  right: var(--px-md);
   bottom: var(--sp-2);
   font-size: var(--fs-xs);
   color: var(--faint);
@@ -2214,6 +2330,7 @@ button.thumb-region {
   gap: var(--sp-2);
 }
 .mode {
+  font-weight: var(--fw-label);
   display: inline-flex;
   align-items: center;
   gap: var(--sp-2);
@@ -2228,11 +2345,12 @@ button.thumb-region {
 .mode.on:hover:not(:disabled) {
   background: var(--accent-soft);
   color: var(--accent);
-  font-weight: var(--fw-label);
 }
-.modes .hint {
-  margin-left: var(--sp-4);
+.mode-summary {
+  margin-left: var(--sp-2);
+  color: var(--muted);
   font-size: var(--fs-xs);
+  font-weight: 400;
 }
 
 .actions {
@@ -2243,6 +2361,7 @@ button.thumb-region {
   margin-top: var(--sp-1);
 }
 .start {
+  min-width: calc(6 * var(--sp-5));
   flex: none;
 }
 .service-hint {
