@@ -6,7 +6,7 @@ import { vPageFade } from '../components/pageFade'
 import { useImageSort } from '../components/useImageSort'
 import { vImportSize } from '../components/importSize'
 import { vPress } from '../components/pressFeedback'
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import {
   type Config,
   collectionSnapshot,
@@ -28,7 +28,7 @@ import {
 import { resolvePrompts } from '../core/defaultPrompts'
 import { type Job, newImageJob, newJob, newTextJob, runJob, supportsVideoFrames } from '../core/pipeline'
 import { parseShareText, type ShareInfo } from '../core/shareText'
-import { readAudioInput } from '../core/audio'
+import { probeVideoSound, readAudioInput } from '../core/audio'
 import { decodeText } from '../core/textFile'
 import FileTypeIcon from '../components/FileTypeIcon.vue'
 import { kindOfName, type FileKind } from '../components/fileKind'
@@ -834,10 +834,43 @@ const hasTranscriptProgress = computed(
 )
 
 // 开始前检查需要的服务（方案第 8 节“没有配置所需服务”）
+const soundFile = shallowRef<File>()
+let soundCheck: Promise<void> | undefined
+const visualVideo = computed(() => kind.value === '视频' && mode.value === '视觉收藏')
+const needsProbe = computed(() => {
+  if (!props.active || phase.value !== 'drop' || transcribed.value || (!visualVideo.value && !useFrames.value))
+    return false
+  return (
+    !isServiceConfigured(props.config.services.asr) ||
+    (!useFrames.value && !isServiceConfigured(props.config.services.text))
+  )
+})
+watch(
+  file,
+  () => {
+    soundFile.value = undefined
+  },
+  { flush: 'sync' },
+)
+watch([needsProbe, file], ([needed, current], _, cleanup) => {
+  if (!needed || !current || soundFile.value === current || !fileUrl.value || job.value?.wavChunks) return
+  const controller = new AbortController()
+  cleanup(() => {
+    controller.abort()
+    soundCheck = undefined
+  })
+  soundCheck = probeVideoSound(fileUrl.value, controller.signal).then((found) => {
+    if (found && !controller.signal.aborted && current === file.value) soundFile.value = current
+  })
+})
 const requiredServices = computed<ServiceKind[]>(() => {
-  // 只有读到声音后才知道是否需要转写，纯画面视频只需看图服务。
-  if (useFrames.value) return ['vision']
-  if (kind.value === '视频' && mode.value === '视觉收藏') return []
+  if (useFrames.value || visualVideo.value) {
+    const required: ServiceKind[] = useFrames.value ? ['vision'] : []
+    const audible = job.value?.wavChunks?.length ?? (file.value && soundFile.value === file.value)
+    if (!transcribed.value && audible) required.push('asr')
+    if (!useFrames.value && (transcribed.value ? job.value?.transcript : audible)) required.push('text')
+    return required
+  }
   if (transcribed.value) return mode.value === '提取内容' ? [] : ['text']
   if ((kind.value === '视频' || kind.value === '音频') && mode.value === '提取内容') return ['asr']
   if (kind.value === '图片') return ['vision']
@@ -906,6 +939,17 @@ async function start() {
     phase.value !== 'drop'
   )
     return
+  // 用户刚打开画面分析就点开始时，复用正在进行的短检测，避免抢先进入整段解码。
+  if (soundCheck) {
+    const check = soundCheck
+    starting.value = true
+    try {
+      await check
+      if (disposed || !props.active || soundCheck !== check || missingService.value || phase.value !== 'drop') return
+    } finally {
+      starting.value = false
+    }
+  }
   cancelImport()
   if (!importChosen.value && textLength.value > LONG_TEXT_CHARS && !longOk) {
     askLong.value = true
@@ -1066,7 +1110,10 @@ async function run(useDefault = false) {
     selectedFrames = undefined
     phase.value = 'confirm'
   } catch (e) {
-    if (isAppError(e, 'cancelled')) {
+    if (isAppError(e, 'auth') && missingService.value && file.value && job.value.wavChunks?.length) {
+      // 开头安静或系统不允许预读：沿用已提取的声音，回到同一个配置入口。
+      phase.value = 'drop'
+    } else if (isAppError(e, 'cancelled')) {
       // 取消：已完成步骤的结果保留，回到投放区（方案第 8 节）
       job.value.steps.forEach((s) => s.status === 'failed' && (s.status = 'pending'))
       phase.value = 'drop'

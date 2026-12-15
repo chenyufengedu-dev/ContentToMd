@@ -543,6 +543,7 @@ async function markCelebrated() {
           v-if="!notePath || activeNote?.tags"
           v-show="!notePath"
           ref="library"
+          :hidden-for-note="!!notePath"
           :config="config"
           @go-home="page = 'home'"
           @go-settings="page = 'settings'"
