@@ -16,6 +16,10 @@ fn cancellation<T>(task: &async_runtime::JoinHandle<T>) -> Cancel {
     Cancel(Box::new(move || handle.abort()))
 }
 
+// 插件的时限从连接算到安装包下完。约 11 MB 的安装包需要约每秒 95 KB，
+// 更慢时提示失败并保留手动下载入口；等待期间用户可随时取消。
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+
 struct Package {
     update: Arc<Update>,
     bytes: Vec<u8>,
@@ -40,7 +44,7 @@ pub async fn download_update(
         .get::<Update>(rid)
         .map_err(|e| e.to_string())?;
     let mut request = (*update).clone();
-    request.timeout = Some(Duration::from_secs(60));
+    request.timeout = Some(DOWNLOAD_TIMEOUT);
     let chunks = progress.clone();
     let task = async_runtime::spawn(async move {
         request
