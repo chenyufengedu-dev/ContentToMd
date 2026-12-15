@@ -36,6 +36,7 @@ const MOVE = 0.27
 const card = ref<HTMLElement>()
 const clipEl = ref<HTMLElement>()
 const front = ref<HTMLElement>()
+const back = ref<HTMLElement>()
 const excerptEl = ref<HTMLElement>()
 const foot = ref<HTMLElement>()
 const tagsEl = ref<HTMLElement>()
@@ -51,7 +52,10 @@ const { thumbUrl, blurredUrl } = useCover(
 let move = 0
 let shift = 0
 function apply(p: number) {
-  if (front.value) front.value.style.transform = `translateY(${p * move}px)`
+  const offset = p * move
+  if (front.value) front.value.style.transform = `translateY(${offset}px)`
+  // 预览窗口随纸面移动，里面的封面反向平移，保持原来的取景位置。
+  if (back.value) back.value.style.transform = `translateY(${-offset}px)`
   if (excerptEl.value) excerptEl.value.style.opacity = String(clamp01(1 - p * 3))
   if (tagsEl.value) tagsEl.value.style.opacity = String(clamp01(1 - (p - 0.1) * 3))
   if (foot.value) foot.value.style.transform = `translateY(${p * shift}px)`
@@ -106,21 +110,23 @@ watch(() => [props.note.title, excerpt.value, tags.value.length], measure, { flu
     @click="emit('open')"
   >
     <span ref="clipEl" class="clip">
-      <span class="back">
-        <template v-if="thumbUrl">
-          <img class="cover is-blurred" :src="blurredUrl" alt="" />
-          <img ref="sharp" class="cover is-sharp" :src="thumbUrl" alt="" />
-        </template>
-        <template v-else>
-          <span class="back-text is-blurred" aria-hidden="true">
-            <span v-for="(l, i) in lines" :key="i">{{ l }}</span>
-          </span>
-          <span ref="sharp" class="back-text is-sharp" aria-hidden="true">
-            <span v-for="(l, i) in lines" :key="i">{{ l }}</span>
-          </span>
-        </template>
-      </span>
       <span ref="front" class="front" :style="{ '--tab-h': `${TAB_H}px` }">
+        <span class="back-window">
+          <span ref="back" class="back">
+            <template v-if="thumbUrl">
+              <img class="cover is-blurred" :src="blurredUrl" alt="" />
+              <img ref="sharp" class="cover is-sharp" :src="thumbUrl" alt="" />
+            </template>
+            <template v-else>
+              <span class="back-text is-blurred" aria-hidden="true">
+                <span v-for="(l, i) in lines" :key="i">{{ l }}</span>
+              </span>
+              <span ref="sharp" class="back-text is-sharp" aria-hidden="true">
+                <span v-for="(l, i) in lines" :key="i">{{ l }}</span>
+              </span>
+            </template>
+          </span>
+        </span>
         <svg class="front-tab" :width="tab.width" :height="tab.height" :viewBox="`0 0 ${tab.width} ${tab.height}`">
           <path :d="tab.d" />
         </svg>
@@ -175,13 +181,24 @@ watch(() => [props.note.title, excerpt.value, tags.value.length], measure, { flu
   height: 100%;
   overflow: hidden;
   border-radius: var(--panel-radius);
+  background: var(--card);
   isolation: isolate;
 }
 
 /* ---- 下层：封面图或正文；模糊的那层固定不动，清楚的那层叠在上面淡入 ---- */
+/* 只画到纸面右上圆角的下沿，避免缩放取整时底图从纸面两侧和底部露出来。 */
+.back-window {
+  position: absolute;
+  inset-inline: 0;
+  bottom: calc(100% - var(--tab-h) - var(--panel-radius));
+  height: 100%;
+  overflow: hidden;
+}
 .back {
   position: absolute;
-  inset: 0;
+  inset-inline: 0;
+  top: calc(100% - var(--front-top) - var(--panel-radius));
+  height: 100%;
   background: var(--card-muted);
 }
 .cover {
@@ -227,10 +244,11 @@ watch(() => [props.note.title, excerpt.value, tags.value.length], measure, { flu
 
 /* ---- 上层：从卡片 30% 处开始，比卡片还高，往下滑时下面被裁掉 ---- */
 .front {
+  --front-top: 30%;
   position: absolute;
   left: 0;
   right: 0;
-  top: calc(30% - var(--tab-h));
+  top: calc(var(--front-top) - var(--tab-h));
   height: 100%;
 }
 .front-tab {
@@ -340,6 +358,7 @@ watch(() => [props.note.title, excerpt.value, tags.value.length], measure, { flu
 
 /* 只有正在动的那张卡片把会动的几层交给显卡，停稳后还回去，平时不多占内存 */
 .is-live .front,
+.is-live .back,
 .is-live .foot,
 .is-live .is-sharp,
 .is-live .go {
