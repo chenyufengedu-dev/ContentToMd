@@ -1298,16 +1298,42 @@ fn io_msg(path: &std::path::Path, e: std::io::Error) -> String {
     format!("无法写入“{}”：{why}", path.display())
 }
 
+/// 复用笔记属性解析规则，普通笔记到结束标记就停止，不加载后面的正文。
+fn read_tag_header(mut reader: impl std::io::BufRead) -> std::io::Result<String> {
+    let mut header = String::new();
+    let prefix = reader.fill_buf()?;
+    if !prefix.starts_with(b"---") && !prefix.starts_with(b"\xef\xbb\xbf") {
+        return Ok(header);
+    }
+    reader.read_line(&mut header)?;
+    if !matches!(header.trim_start_matches('\u{feff}'), "---\n" | "---\r\n") {
+        return Ok(String::new());
+    }
+    loop {
+        let start = header.len();
+        if reader.read_line(&mut header)? == 0 {
+            return Ok(String::new());
+        }
+        if header[start..].trim_end() == "---" {
+            return Ok(header);
+        }
+    }
+}
+
 /// 收集收藏库里笔记已用过的标签，按使用次数从多到少（方案第 9.7 节）
-#[tauri::command]
+#[tauri::command(async)]
 fn list_vault_tags(vault: String) -> Vec<String> {
     let mut count: HashMap<String, usize> = HashMap::new();
-    let Ok(list) = list_notes(vault) else {
-        return vec![];
-    };
-    for tag in list.notes.into_iter().flat_map(|note| note.tags) {
-        *count.entry(tag).or_default() += 1;
-    }
+    let _ = visit_notes(Path::new(&vault), |path, rel, _| {
+        let file = fs::File::open(path).ok()?;
+        let text = read_tag_header(std::io::BufReader::with_capacity(2048, file)).ok()?;
+        if !text.is_empty() {
+            for tag in parse_note_snapshot(rel, text).ok()?.tags {
+                *count.entry(tag).or_default() += 1;
+            }
+        }
+        Some(())
+    });
     let mut tags: Vec<_> = count.into_iter().collect();
     tags.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     tags.into_iter().map(|(t, _)| t).collect()
@@ -1339,16 +1365,13 @@ struct NoteList {
     failed: Vec<String>,
 }
 
-/// 读取收藏库根目录和一级领域的笔记，跳过附件和隐藏目录。
-/// 领域按所在文件夹算，用户在 Obsidian 里挪过文件也对得上
-#[tauri::command]
-fn list_notes(root: String) -> Result<NoteList, String> {
-    let root = PathBuf::from(root);
-    let domains = fs::read_dir(&root).map_err(|e| io_msg(&root, e))?;
-    let mut list = NoteList {
-        notes: Vec::new(),
-        failed: Vec::new(),
-    };
+/// 列表与标签共用同一遍历范围和文件检查，返回无法读取的相对路径。
+fn visit_notes(
+    root: &Path,
+    mut visit: impl FnMut(&Path, &str, &str) -> Option<()>,
+) -> Result<Vec<String>, String> {
+    let domains = fs::read_dir(root).map_err(|e| io_msg(root, e))?;
+    let mut failed = Vec::new();
     let domain_dirs = domains
         .flatten()
         .filter(|d| d.path().is_dir())
@@ -1359,14 +1382,15 @@ fn list_notes(root: String) -> Result<NoteList, String> {
             }
             Some((domain, d.path()))
         });
-    for (domain, folder) in std::iter::once(("其他".to_string(), root.clone())).chain(domain_dirs)
+    for (domain, folder) in
+        std::iter::once(("其他".to_string(), root.to_owned())).chain(domain_dirs)
     {
-        if ensure_inside(&root, &folder).is_err() {
-            list.failed.push(domain);
+        if ensure_inside(root, &folder).is_err() {
+            failed.push(domain);
             continue;
         }
         let Ok(files) = fs::read_dir(&folder) else {
-            list.failed.push(domain);
+            failed.push(domain);
             continue;
         };
         for f in files.flatten() {
@@ -1376,42 +1400,45 @@ fn list_notes(root: String) -> Result<NoteList, String> {
             }
             let name = f.file_name().to_string_lossy().into_owned();
             let rel = if folder == root {
-                name.clone()
+                name
             } else {
                 format!("{domain}/{name}")
             };
-            if ensure_inside(&root, &p).is_err() {
-                list.failed.push(rel);
-                continue;
+            if ensure_inside(root, &p).is_err() || visit(&p, &rel, &domain).is_none() {
+                failed.push(rel);
             }
-            let Ok(text) = fs::read_to_string(&p) else {
-                list.failed.push(rel);
-                continue;
-            };
-            let Ok(note) = parse_note_snapshot(&rel, text) else {
-                list.failed.push(rel);
-                continue;
-            };
-            list.notes.push(NoteEntry {
-                path: rel,
-                title: note.title,
-                app_note: split_frontmatter(&note.original_text)
-                    .is_some_and(|fm| fm.lines().any(|line| line.trim_end() == "schema: 1")),
-                domain: domain.clone(),
-                created: note.created,
-                collected_at: note.collected_at,
-                tags: note.tags,
-                keywords: note.keywords,
-                cover: if note.cover.is_empty() {
-                    inferred_wiki_cover(&note.content)
-                } else {
-                    note.cover
-                },
-                body: note.content,
-            });
         }
     }
-    Ok(list)
+    Ok(failed)
+}
+
+/// 领域按所在文件夹算，用户在 Obsidian 里挪过文件也对得上
+#[tauri::command(async)]
+fn list_notes(root: String) -> Result<NoteList, String> {
+    let mut notes = Vec::new();
+    let failed = visit_notes(Path::new(&root), |path, rel, domain| {
+        let text = fs::read_to_string(path).ok()?;
+        let note = parse_note_snapshot(rel, text).ok()?;
+        notes.push(NoteEntry {
+            path: rel.to_owned(),
+            title: note.title,
+            app_note: split_frontmatter(&note.original_text)
+                .is_some_and(|fm| fm.lines().any(|line| line.trim_end() == "schema: 1")),
+            domain: domain.to_owned(),
+            created: note.created,
+            collected_at: note.collected_at,
+            tags: note.tags,
+            keywords: note.keywords,
+            cover: if note.cover.is_empty() {
+                inferred_wiki_cover(&note.content)
+            } else {
+                note.cover
+            },
+            body: note.content,
+        });
+        Some(())
+    })?;
+    Ok(NoteList { notes, failed })
 }
 
 /// 封面图只能从存放文件夹的“附件”里读，路径里不能有“..”
@@ -1538,7 +1565,7 @@ fn note_picture_path(
     Err("找不到这张图片。".into())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn read_cover(
     watcher: tauri::State<'_, std::sync::Mutex<Option<CollectionWatcher>>>,
     root: String,
@@ -4952,6 +4979,20 @@ cover: \"../附件/2026-10/a.png\"
             "c".into(),
         );
         assert!(err.unwrap_err().contains("找不到了"));
+    }
+
+    #[test]
+    fn tag_scan_stops_at_frontmatter_boundary() {
+        let header = "\u{feff}---\r\ntags: '#笔记，#设计'\r\n---\r\n";
+        let text = format!("{header}正文\n---\ntags: [正文中的示例]");
+        let mut reader = std::io::Cursor::new(text);
+        let properties = read_tag_header(&mut reader).unwrap();
+        assert_eq!(reader.position() as usize, header.len());
+        assert_eq!(
+            parse_note_snapshot("笔记.md", properties).unwrap().tags,
+            ["笔记", "设计"]
+        );
+        assert!(read_tag_header(&b"---\ntags: [a]"[..]).unwrap().is_empty());
     }
 
     #[test]

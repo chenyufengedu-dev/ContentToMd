@@ -11,6 +11,7 @@ import { parseNoteFile } from '../core/note'
 import {
   clearEditRecovery,
   listEditRecoveries,
+  listVaultTags,
   readNote,
   readCover,
   readEditRecoveryMedia,
@@ -40,10 +41,11 @@ const { overwriteFile, discardRecovery } = vi.hoisted(() => ({
 }))
 vi.mock('./ConfirmPage.vue', () => {
   const editor = {
-    props: ['config', 'job', 'edit', 'recovery', 'recoveryMedia', 'recoveryPaused'],
+    props: ['existingTags', 'config', 'job', 'edit', 'recovery', 'recoveryMedia', 'recoveryPaused'],
     emits: ['configChanged', 'back', 'dirty', 'remove', 'fileConflict', 'acceptVersion'],
     setup(
       props: {
+        existingTags: string[]
         config: Config
         job: Job
         edit: EditInfo
@@ -89,6 +91,7 @@ vi.mock('./ConfirmPage.vue', () => {
               'data-image-texts': JSON.stringify(props.job.draft?.image_texts ?? null),
               'data-paused': String(!!props.recoveryPaused),
               'data-body': props.job.draft?.body,
+              'data-tags': props.existingTags?.join(','),
               'data-title': props.job.draft?.title,
               'data-mode': props.job.mode,
               onClick: () =>
@@ -141,10 +144,11 @@ async function mountNote(
   onConfigChanged: (c: Config) => void = vi.fn(),
   onBack = vi.fn(),
   onDeleted = vi.fn(),
+  initialTags?: string[],
 ) {
   const root = document.createElement('div')
   document.body.append(root)
-  app = createApp(NotePage, { config: defaultConfig(), path, onConfigChanged, onBack, onDeleted })
+  app = createApp(NotePage, { initialTags, config: defaultConfig(), path, onConfigChanged, onBack, onDeleted })
   app.mount(root)
   for (let i = 0; i < 8; i++) await nextTick()
   return root
@@ -152,6 +156,13 @@ async function mountNote(
 
 const version = (content: string, fileId?: string) =>
   parseNoteFile({ originalText: content, content, title: '笔记', stem: '笔记', domain: '其他', fileId })
+
+it('从收藏库打开复用全部已有标签，不重复扫描', async () => {
+  vi.mocked(readNote).mockResolvedValueOnce(version('正文'))
+  const root = await mountNote('其他/笔记.md', undefined, undefined, undefined, ['其他领域标签'])
+  expect(listVaultTags).not.toHaveBeenCalled()
+  expect(root.querySelector('[data-tags]')?.getAttribute('data-tags')).toBe('其他领域标签')
+})
 
 async function returnFromAnotherApp() {
   window.dispatchEvent(new Event('focus'))

@@ -1,11 +1,34 @@
-// 收藏库方块卡片和列表行共用的封面图（成熟做法）：列表里只放缩略图，模糊图提前画好（后台线程里做，见 core/thumbs），
-// 图片在后台解码好再显示，快滚进屏幕（提前 300px）才开始读图。读不到就当没有图片
+// 收藏库方块卡片和列表行共用的封面图。靠近可视区域时预读，解码完再显示。
 import { onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { coverPath, type LibraryNote } from '../core/library'
 import { makeThumbs } from '../core/thumbs'
 import { readWikiImage } from '../core/imageMarkup'
 import { readCover, readNotePicture } from '../shell/tauri'
 
+// 让读盘、后台制图和预览解码能交叠，同时限制等待制图的原图数量。
+const MAX_ACTIVE = 3
+const pending = new Set<() => void>()
+let active = 0
+function enqueue(signal: AbortSignal, load: () => Promise<void>) {
+  const cancel = () => pending.delete(start)
+  function start() {
+    pending.delete(start)
+    signal.removeEventListener('abort', cancel)
+    active++
+    void load().finally(() => {
+      active--
+      pending.values().next().value?.()
+    })
+  }
+  if (active < MAX_ACTIVE) start()
+  else {
+    pending.add(start)
+    signal.addEventListener('abort', cancel, { once: true })
+  }
+}
+
+// 短暂滚出预读区时保留已完成的小图，来回滚动不用立刻重读原图。
+const KEEP_PREVIEW_MS = 1500
 export function useCover(el: Ref<HTMLElement | undefined>, note: () => LibraryNote, root: () => string) {
   const thumbUrl = ref('')
   const blurredUrl = ref('')
@@ -13,61 +36,76 @@ export function useCover(el: Ref<HTMLElement | undefined>, note: () => LibraryNo
   let visible = false
   let disposed = false
   let controller: AbortController | undefined
+  let releaseTimer: number | undefined
 
-  async function load() {
-    if (disposed) return
+  function clear() {
+    window.clearTimeout(releaseTimer)
     controller?.abort()
+    controller = undefined
     thumbUrl.value = ''
     blurredUrl.value = ''
+  }
+
+  function load() {
     const entry = note()
     const wiki = readWikiImage(entry.cover ?? '')
     const rel = wiki?.path ?? coverPath(entry)
     if (!rel) return
-    const current = new AbortController()
-    controller = current
-    const urls: string[] = []
-    const release = () => {
-      for (const u of urls) URL.revokeObjectURL(u)
-      urls.length = 0
-    }
-    current.signal.addEventListener('abort', release, { once: true })
-    try {
-      const blob =
-        !wiki && rel.startsWith('附件/')
-          ? await readCover(root(), rel)
-          : await readNotePicture(root(), entry.path, rel, !!wiki)
-      if (current.signal.aborted) return
-      const { thumb, blurred } = await makeThumbs(blob)
-      if (current.signal.aborted) return
-      urls.push(URL.createObjectURL(thumb))
-      urls.push(URL.createObjectURL(blurred))
-      await Promise.all(urls.map((u) => Object.assign(new Image(), { src: u }).decode()))
-      if (current.signal.aborted) return
-      ;[thumbUrl.value, blurredUrl.value] = urls
-    } catch {
-      release()
-      // 图片被删了、挪走了或解不开：退回显示正文，不算错误
-    }
+    controller = new AbortController()
+    const { signal } = controller
+    enqueue(signal, async () => {
+      const urls: string[] = []
+      const release = () => {
+        for (const u of urls) URL.revokeObjectURL(u)
+        urls.length = 0
+      }
+      try {
+        const blob =
+          !wiki && rel.startsWith('附件/')
+            ? await readCover(root(), rel)
+            : await readNotePicture(root(), entry.path, rel, !!wiki)
+        if (signal.aborted) return
+        const { thumb, blurred } = await makeThumbs(blob, signal)
+        if (signal.aborted) return
+        signal.addEventListener('abort', release, { once: true })
+        urls.push(URL.createObjectURL(thumb))
+        urls.push(URL.createObjectURL(blurred))
+        await Promise.all(urls.map((u) => Object.assign(new Image(), { src: u }).decode()))
+        if (signal.aborted) return
+        ;[thumbUrl.value, blurredUrl.value] = urls
+      } catch {
+        release()
+        // 图片被删了、挪走了或解不开：退回显示正文，不算错误
+      }
+    })
   }
-  watch([root, () => coverPath(note())], () => {
-    if (visible) void load()
+  watch([root, () => note().path, () => note().cover], () => {
+    clear()
+    if (visible) load()
   })
   onMounted(() => {
     seen = new IntersectionObserver(
-      (es) => {
-        if (disposed || visible || !es.some((e) => e.isIntersecting)) return
-        visible = true
-        seen?.disconnect()
-        void load()
+      (entries) => {
+        const next = entries.at(-1)?.isIntersecting
+        if (disposed || next === undefined || visible === next) return
+        visible = next
+        if (visible) {
+          window.clearTimeout(releaseTimer)
+          if (!thumbUrl.value) load()
+        } else if (thumbUrl.value) {
+          releaseTimer = window.setTimeout(clear, KEEP_PREVIEW_MS)
+        } else {
+          clear()
+        }
       },
-      { rootMargin: '300px' },
+      { root: el.value?.closest('.app-body'), rootMargin: '300px' },
     )
     if (el.value) seen.observe(el.value)
   })
   onBeforeUnmount(() => {
     disposed = true
     seen?.disconnect()
-    controller?.abort()
+    clear()
   })
   return { thumbUrl, blurredUrl }
 }

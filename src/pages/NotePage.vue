@@ -50,7 +50,7 @@ import ConfirmPage, { type EditInfo } from './ConfirmPage.vue'
 import NoticeDialog from '../components/NoticeDialog.vue'
 import SelectBox from '../components/SelectBox.vue'
 
-const props = defineProps<{ config: Config; path: string }>()
+const props = defineProps<{ config: Config; path: string; initialTags?: string[] }>()
 const emit = defineEmits<{
   /** deleted：笔记已经删了，收藏库页要重新读 */
   back: [changed: boolean]
@@ -336,7 +336,7 @@ const edit = ref<EditInfo>()
 /** 笔记所在的文件夹不是设置里的领域时，临时加进去，不然领域下拉里没有它，一保存就被改成“其他” */
 const cfg = ref(props.config)
 const changed = ref(false)
-const existingTags = ref<string[]>([])
+const existingTags = ref<string[]>(props.initialTags ?? [])
 const editorVersion = ref(0)
 type FileVersion = Awaited<ReturnType<typeof readNote>>
 const external = ref<{
@@ -948,11 +948,12 @@ async function confirmCopyDomain() {
 
 onMounted(async () => {
   window.addEventListener('focus', onFocus)
-  listVaultTags(root.value)
-    .then((t) => {
-      if (!loading.signal.aborted) existingTags.value = t
-    })
-    .catch(() => {})
+  if (!props.initialTags)
+    void listVaultTags(root.value)
+      .then((t) => {
+        if (!loading.signal.aborted) existingTags.value = [...new Set([...t, ...existingTags.value])]
+      })
+      .catch(() => {})
   try {
     try {
       await cancelRecoveryExpiry.get(JSON.stringify([root.value, path.value]))?.()

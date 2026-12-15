@@ -8,7 +8,7 @@ import type { LibraryNote } from '../core/library'
 vi.mock('../core/thumbs', () => ({ makeThumbs: vi.fn() }))
 vi.mock('../shell/tauri', () => ({ readCover: vi.fn() }))
 let app: App | undefined
-let intersect: () => void
+let intersect: (visible?: boolean) => void
 let decode: () => Promise<void>
 const revoked = vi.fn()
 const created = vi.fn()
@@ -21,7 +21,7 @@ beforeEach(() => {
     'IntersectionObserver',
     class {
       constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
-        intersect = () => callback([{ isIntersecting: true }])
+        intersect = (visible = true) => callback([{ isIntersecting: visible }])
       }
       observe() {}
       disconnect() {}
@@ -41,6 +41,7 @@ beforeEach(() => {
   vi.mocked(makeThumbs).mockResolvedValue({ thumb: new Blob(['thumb']), blurred: new Blob(['blur']) })
 })
 afterEach(() => {
+  vi.useRealTimers()
   app?.unmount()
   app = undefined
   document.body.replaceChildren()
@@ -75,7 +76,7 @@ function mount(visible = true) {
   })
   app.mount(root)
   if (visible) intersect()
-  return { note, root }
+  return { note, root, instance: app, setVisible: intersect }
 }
 it('解码失败时释放已创建的两张预览', async () => {
   decode = () => Promise.reject(new Error('坏图'))
@@ -150,4 +151,44 @@ it('未进入视野就卸载时，迟到的可见回调不能启动读取', asyn
   intersect()
   await flush()
   expect(readCover).not.toHaveBeenCalled()
+})
+
+it('滚远的封面释放两张预览，短暂离开再回来不重读', async () => {
+  vi.useFakeTimers()
+  const { root } = mount()
+  await flush()
+  intersect(false)
+  intersect()
+  await flush()
+  expect(readCover).toHaveBeenCalledOnce()
+  intersect(false)
+  await vi.runAllTimersAsync()
+  expect(revoked).toHaveBeenCalledTimes(2)
+  expect(root.textContent).toBe('')
+  intersect()
+  await flush()
+  expect(root.textContent).toBe('blob:3')
+})
+
+it('快速滚动只同时处理三张封面，跳过离开的排队项和迟到的原图', async () => {
+  let finish: (blob: Blob) => void = () => {}
+  vi.mocked(readCover).mockReturnValue(
+    new Promise((resolve) => {
+      finish = resolve
+    }),
+  )
+  const cards = Array.from({ length: 6 }, () => mount())
+  try {
+    expect(readCover).toHaveBeenCalledTimes(3)
+    for (const card of cards.slice(0, 5)) card.setVisible(false)
+    finish(new Blob())
+    await flush()
+    await flush()
+    expect(readCover).toHaveBeenCalledTimes(4)
+    expect(makeThumbs).toHaveBeenCalledOnce()
+    expect(cards[5].root.textContent).toBe('blob:1')
+  } finally {
+    for (const card of cards) card.instance.unmount()
+    app = undefined
+  }
 })

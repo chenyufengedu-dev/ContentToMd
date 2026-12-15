@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { Mode } from './core/note'
 import { UNSAVED_CHANGES, LEAVE_CHANGES_WARNING } from './core/editMessages'
-import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
 import { vPageFade } from './components/pageFade'
 import { type Config, parseConfig, notesRoot } from './core/config'
 import {
@@ -81,7 +81,9 @@ const loadError = ref<string | null>(null)
 const vaultMissing = ref(false)
 
 // ---- 收藏库里打开的笔记（F22）：笔记页盖在收藏库页上面，收藏库页留着，回来时筛选和滚动位置都在 ----
-const notePath = ref<string | null>(null)
+// 从列表打开时复用已读取的全库标签。直接打开草稿或刚保存的笔记时，等返回再加载列表。
+const activeNote = shallowRef<{ path: string; tags?: string[] }>()
+const notePath = computed(() => activeNote.value?.path)
 const noteDirty = ref(false)
 const library = ref<InstanceType<typeof LibraryPage>>()
 const notePage = ref<InstanceType<typeof NotePage>>()
@@ -358,7 +360,7 @@ watch(watchedRoot, (root, _old, cleanup) => {
 })
 
 function closeNote() {
-  notePath.value = null
+  activeNote.value = undefined
   noteDirty.value = false
   void library.value?.load(true)
 }
@@ -394,9 +396,9 @@ function onNoteDeleted(info: {
   })
 }
 /** 保存成功页的「打开文档」：进收藏库里这条笔记的笔记页 */
-function openSavedNote(path: string) {
+function openSavedNote(path: string, tags?: string[]) {
   page.value = 'library'
-  notePath.value = path
+  activeNote.value = { path, tags }
 }
 /** 标题栏点别的页：笔记有改动没保存时先问；点“收藏库”回到列表 */
 const pendingPage = ref<Page | null>(null)
@@ -531,12 +533,13 @@ async function markCelebrated() {
     <div v-else v-page-fade="`${page}:${notePath ?? ''}`" class="app-body">
       <div v-if="page === 'library' || closeOrigin === 'library'" v-show="page === 'library'">
         <LibraryPage
+          v-if="!notePath || activeNote?.tags"
           v-show="!notePath"
           ref="library"
           :config="config"
           @go-home="page = 'home'"
           @go-settings="page = 'settings'"
-          @open="(p) => (notePath = p)"
+          @open="openSavedNote"
         />
         <NotePage
           v-if="notePath"
@@ -544,6 +547,7 @@ async function markCelebrated() {
           :key="notePath"
           :config="config"
           :path="notePath"
+          :initial-tags="activeNote?.tags"
           @back="closeNote"
           @deleted="onNoteDeleted"
           @dirty="(v) => (noteDirty = v)"
