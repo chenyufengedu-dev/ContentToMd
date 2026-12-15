@@ -220,13 +220,12 @@ watch(vault, async (path) => {
   }
 })
 watch(step, resumeTests)
-watch(
-  saveError,
-  (message) => {
-    if (message && contentScroll.value) contentScroll.value.scrollTop = contentScroll.value.scrollHeight
-  },
-  { flush: 'post' },
-)
+// 转写配置和保存错误都出现在卡片末尾。只滚动引导内容，不转移键盘焦点。
+function revealEnd(value: boolean | string) {
+  if (value && contentScroll.value) contentScroll.value.scrollTop = contentScroll.value.scrollHeight
+}
+watch(audioOpen, revealEnd, { flush: 'post' })
+watch(saveError, revealEnd, { flush: 'post' })
 onBeforeUnmount(cancelTests)
 
 function go(next: number) {
@@ -591,7 +590,7 @@ function chooseVault(path: string) {
                     </p>
                     <div class="audio-section">
                       <button v-press class="audio-toggle" :aria-expanded="audioOpen" @click="audioOpen = !audioOpen">
-                        音视频转写<span class="optional">选填</span
+                        音视频转写<span class="optional">整理音视频时需要</span
                         ><Check v-if="recommendedServices.asr.status === 'ok'" :size="14" /><span
                           v-else-if="recommendedServices.asr.status === 'fail'"
                           class="audio-failed"
@@ -601,9 +600,7 @@ function chooseVault(path: string) {
                           :class="{ turned: audioOpen }"
                         />
                       </button>
-                      <p class="helper audio-description">
-                        如需整理视频或音频，请配置转写服务。推荐使用硅基流动的 SenseVoiceSmall 模型。
-                      </p>
+                      <p class="helper audio-description">推荐使用硅基流动的 SenseVoiceSmall 模型。</p>
                       <div v-if="audioOpen" class="audio-fields">
                         <div class="provider-heading">
                           <strong>硅基流动</strong>

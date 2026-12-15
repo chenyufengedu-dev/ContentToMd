@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 设置页的一张卡片。平时左右两栏：左边标题和说明，右边设置内容。
-// 点了卡片里的内容后“被抽出来”（像从文件柜里抽出一个文件夹）：卡片下移，左上角露出一个标签，标题在标签里；
+// 点标题或空白处展开：卡片下移，左上角露出一个标签，标题在标签里；
 // 说明收成一行放在卡片顶部，内容向左铺满整张卡片。
 // 标签用一条完整的矢量轮廓画（左右上角都是圆角、右边一条斜边、底部向外翻的弧线平滑接进卡片顶边）。
 // 标签垫在卡片内容下面、卡片底色上面，下端比卡片顶边多伸进去一个圆角的高度：
@@ -22,9 +22,10 @@ defineProps<{
 }>()
 const emit = defineEmits<{ activate: [] }>()
 
-/** 点完卡片里的东西再展开（先让按钮、输入框收到这次点击）；用键盘 Tab 进来时也展开 */
-function onFocusIn(e: FocusEvent) {
-  if ((e.target as HTMLElement).matches(':focus-visible')) emit('activate')
+/** 输入、切换选项和点击标签都留在原布局，避免焦点跟着卡片移动。 */
+function onCardClick(event: MouseEvent) {
+  if (event.target instanceof Element && event.target.closest('input, textarea, select, label, button, a')) return
+  emit('activate')
 }
 
 // ---- 标签的轮廓 ----
@@ -49,8 +50,7 @@ const tab = computed(() =>
     :class="{ open, closing, center, 'no-desc': !desc }"
     :data-card="id"
     :style="{ '--tab-h': `${TAB_H}px` }"
-    @click="emit('activate')"
-    @focusin="onFocusIn"
+    @click="onCardClick"
   >
     <!-- 标签：只露出卡片顶边以上的部分；展开和收回时里面的轮廓上下滑动 -->
     <div v-if="open || closing" class="tab" aria-hidden="true">
@@ -60,7 +60,16 @@ const tab = computed(() =>
     </div>
     <header class="head">
       <h2>
-        <span ref="textEl" class="title-text" data-part="title">{{ title }}</span>
+        <button
+          ref="textEl"
+          type="button"
+          class="title-text"
+          data-part="title"
+          :aria-expanded="open"
+          @click.stop="emit('activate')"
+        >
+          {{ title }}
+        </button>
       </h2>
       <p v-if="status && !open" class="status" data-part="desc">
         <span class="status-label">{{ status.label }}</span>
@@ -100,6 +109,12 @@ h2 {
 }
 .title-text {
   display: inline-block;
+  height: auto;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
 }
 .desc {
   margin: var(--sp-2) 0 0;

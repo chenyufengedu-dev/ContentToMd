@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 保存成功（设计稿：设计稿/保存成功/定稿-保存成功.webp）。和处理中成一对：
-// 左边同一个预览框，放这条笔记的真实文字缩略预览；右边“已保存”、文件名、所在文件夹和两个按钮
+// 右侧只在正文和图片都存好后显示成功，缺图时保留补存入口。
 import { vPress } from './pressFeedback'
 import { computed } from 'vue'
 import { Check, CircleAlert, Coins, ExternalLink, Folder } from './icons'
@@ -20,6 +20,7 @@ const emit = defineEmits<{ retry: []; open: []; next: [] }>()
 
 const parts = computed(() => props.note.path.split(/[\\/]/))
 const fileName = computed(() => parts.value.at(-1) ?? '')
+const missing = computed(() => props.note.failedImages.length)
 const folder = computed(() => [props.location, ...parts.value.slice(0, -1)].join(' / '))
 /** 正文前几行；框里放不下的由渐隐遮住 */
 const lines = computed(() =>
@@ -44,7 +45,12 @@ const lines = computed(() =>
     </div>
 
     <div class="status">
-      <p class="done"><Check :size="14" aria-hidden="true" />已保存</p>
+      <p class="done" :class="{ partial: missing }" role="status">
+        <template v-if="missing">
+          <CircleAlert :size="14" aria-hidden="true" />正文已保存，{{ missing }} 张图片未保存
+        </template>
+        <template v-else><Check :size="14" aria-hidden="true" />已保存</template>
+      </p>
       <p class="file-name" :title="fileName">{{ fileName }}</p>
       <p class="folder" :title="folder">
         <Folder :size="14" aria-hidden="true" />
@@ -55,21 +61,21 @@ const lines = computed(() =>
         <Coins :size="14" aria-hidden="true" />本次估算费用：{{ formatYuan(cost) }}
       </p>
 
-      <div v-if="note.failedImages.length" class="img-fail">
-        <p class="img-fail-title">
-          <CircleAlert :size="14" aria-hidden="true" />笔记已保存，{{ note.failedImages.length }} 张图片保存失败。
-        </p>
-        <p class="img-fail-names">{{ note.failedImages.join('、') }}</p>
-        <button v-press class="link" :disabled="retrying" @click="emit('retry')">
-          {{ retrying ? '补存中…' : '补存失败的图片' }}
-        </button>
-      </div>
+      <p v-if="missing" class="img-fail-names">{{ note.failedImages.join('、') }}</p>
 
       <div class="buttons">
+        <button v-if="missing" v-press="'tactile'" class="primary retry" :disabled="retrying" @click="emit('retry')">
+          {{ retrying ? '补存中…' : `补存 ${missing} 张图片` }}
+        </button>
         <button v-press class="soft" :disabled="retrying" @click="emit('open')">
           <ExternalLink :size="14" aria-hidden="true" />打开笔记
         </button>
-        <button v-press="'tactile'" class="primary" :disabled="retrying" @click="emit('next')">
+        <button
+          v-press="missing ? 'surface' : 'tactile'"
+          :class="missing ? 'soft' : 'primary'"
+          :disabled="retrying"
+          @click="emit('next')"
+        >
           继续收藏<span class="kbd">{{ collectShortcut }}</span>
         </button>
       </div>
@@ -190,25 +196,23 @@ const lines = computed(() =>
   font-size: var(--fs-sm);
   color: var(--faint);
 }
-.img-fail {
-  margin-top: var(--sp-4);
-  font-size: var(--fs-sm);
-}
-.img-fail-title {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-1);
+.done.partial {
   color: var(--warn);
 }
 .img-fail-names {
-  margin-top: 2px !important;
-  padding-left: calc(14px + var(--sp-1));
-  color: var(--faint);
+  margin-top: var(--sp-2) !important;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+  overflow-wrap: anywhere;
 }
 .buttons {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--sp-2);
   margin-top: var(--sp-6);
+}
+.buttons .retry {
+  flex-basis: 100%;
 }
 .buttons button {
   flex: 1;

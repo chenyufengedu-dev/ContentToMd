@@ -110,13 +110,6 @@ function parts(step: Job['steps'][number]) {
           </div>
         </div>
       </div>
-      <div v-if="!failed" class="generating" :class="{ bottom: typed }">
-        <svg class="spinner" viewBox="0 0 16 16" aria-hidden="true">
-          <circle cx="8" cy="8" r="6" class="track" />
-          <circle cx="8" cy="8" r="6" class="arc" />
-        </svg>
-        正在生成
-      </div>
     </div>
 
     <!-- 右：文件和步骤 -->
@@ -176,7 +169,7 @@ function parts(step: Job['steps'][number]) {
         </div>
       </template>
       <template v-else>
-        <p class="hint wait-hint">正在整理，完成后可编辑并保存。</p>
+        <p class="hint wait-hint">完成后可编辑并保存。</p>
         <div class="buttons">
           <button v-press class="soft" @click="emit('cancel')">取消</button>
         </div>
@@ -203,9 +196,8 @@ function parts(step: Job['steps'][number]) {
 /* 打出来的字：框满后贴着底部，旧的行往上移出去，顶部渐隐 */
 .typing {
   flex: 0 0 auto; /* 文字不让位，下面的骨架让位 */
-  max-height: calc(100% - 28px);
+  max-height: 100%;
   min-height: 0;
-  margin-bottom: 28px; /* 给框底的“正在生成”留位置，最新一行不被压住 */
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
@@ -312,43 +304,6 @@ function parts(step: Job['steps'][number]) {
   to {
     transform: translateX(100cqw);
   }
-}
-/* “正在生成”：还没出字时在框的正中 */
-/* 出字以后“正在生成”挪到框底，把整个框让给文字 */
-.generating.bottom {
-  top: auto;
-  bottom: var(--sp-3);
-  transform: translateX(-50%);
-}
-.generating {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  padding: var(--sp-2) var(--sp-3);
-  font-size: var(--fs-xs);
-  color: var(--fg);
-  white-space: nowrap;
-}
-.spinner {
-  width: 13px;
-  height: 13px;
-  animation: spin 0.9s linear infinite;
-}
-.spinner circle {
-  fill: none;
-  stroke-width: 2;
-}
-.spinner .track {
-  stroke: var(--line);
-}
-.spinner .arc {
-  stroke: var(--muted);
-  stroke-linecap: round;
-  stroke-dasharray: 10 40;
 }
 @keyframes spin {
   to {

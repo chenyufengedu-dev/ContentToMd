@@ -1373,8 +1373,14 @@ onBeforeUnmount(() => {
     </main>
 
     <!-- 投放（设计稿 设计稿/投放页/基准-已放视频.webp 和 状态-*.webp）：只有一张白卡片，里面不套卡片、输入框不带边框 -->
-    <main v-else class="page import-page">
-      <div class="card" @dragover.prevent="dragOver" @dragleave.self="dragging = false" @drop.prevent="onDrop">
+    <main
+      v-else
+      class="import-page card"
+      @dragover.prevent="dragOver"
+      @dragleave.self="dragging = false"
+      @drop.prevent="onDrop"
+    >
+      <div class="form-scroll">
         <p v-if="draftReadError" class="notice">无法读取草稿。为避免覆盖原有内容，请检查文件权限后重新打开软件。</p>
         <div v-if="pendingDraft" class="draft-line">
           <Clock :size="16" aria-hidden="true" />
@@ -1643,7 +1649,8 @@ onBeforeUnmount(() => {
             <span class="count">{{ request.length }}/{{ REQUEST_MAX }}</span>
           </span>
         </label>
-
+      </div>
+      <div class="form-footer">
         <p v-if="lengthNotice" class="notice">
           <CircleAlert :size="15" aria-hidden="true" /><span>{{ lengthNotice }}</span>
         </p>
@@ -1724,16 +1731,45 @@ onBeforeUnmount(() => {
 <style scoped>
 /* 投放页：一张白卡片，分组只靠留白和灰色小标题；尺寸只用 src/style.css 的令牌 */
 .page {
-  max-width: var(--collect-form-width);
   margin: 0 auto;
   padding: var(--sp-5) var(--sp-5) var(--sp-4);
 }
 .card {
-  padding: var(--sp-5);
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: calc(100% - 2 * var(--sp-5));
+  max-width: var(--collect-form-width);
+  max-height: calc(100vh - var(--titlebar-h) - var(--sp-5) - var(--sp-4));
+  margin: var(--sp-5) auto var(--sp-4);
+  overflow: hidden;
   background: var(--card);
   border: 1px solid var(--panel-border);
   border-radius: var(--panel-radius);
   box-shadow: var(--shadow-card);
+}
+/* 只滚动输入区。两个区域为系统滚动条预留同样的空间，按钮不遮住键盘焦点。 */
+.form-scroll,
+.form-footer {
+  padding-inline: var(--sp-4);
+  scrollbar-gutter: stable both-edges;
+}
+.form-scroll::-webkit-scrollbar,
+.form-footer::-webkit-scrollbar {
+  width: var(--sp-2);
+}
+.form-scroll::-webkit-scrollbar-thumb {
+  border-width: 2px;
+}
+.form-scroll {
+  overflow-y: auto;
+  padding-block: var(--sp-5) var(--sp-2);
+  scroll-padding-block: var(--sp-2);
+}
+.form-footer {
+  flex: none;
+  overflow: hidden;
+  padding-bottom: var(--sp-5);
 }
 .hint {
   margin: 0;
@@ -2204,7 +2240,10 @@ button.thumb-region {
   align-items: center;
   gap: var(--sp-4);
   justify-content: flex-end;
-  margin-top: var(--sp-4);
+  margin-top: var(--sp-1);
+}
+.start {
+  flex: none;
 }
 .service-hint {
   margin: 0 auto 0 0;
