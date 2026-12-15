@@ -24,9 +24,8 @@ it('版本不匹配、阈值越界或格式错误都降级为普通更新', () =
 })
 
 it('稍后提醒仅作用于当前推荐版本，强制更新不受影响', () => {
-  const day = 86400000
-  expect(shouldPrompt('recommended', 1, day)).toBe(false)
-  expect(shouldPrompt('recommended', 1, day + 1)).toBe(true)
-  expect(shouldPrompt('required', 1, 2)).toBe(true)
-  expect(shouldPrompt('normal', 0, day)).toBe(false)
+  expect(shouldPrompt('recommended', true)).toBe(false)
+  expect(shouldPrompt('recommended', false)).toBe(true)
+  expect(shouldPrompt('required', true)).toBe(true)
+  expect(shouldPrompt('normal', false)).toBe(false)
 })

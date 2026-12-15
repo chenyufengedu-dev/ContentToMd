@@ -3,7 +3,7 @@ import { z } from 'zod'
 const version = z.string().regex(/^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/)
 const thresholds = z.strictObject({ requiredBelow: version.nullable(), recommendedBelow: version.nullable() })
 
-function below(current: string, limit: string) {
+export function below(current: string, limit: string) {
   const parts = limit.split('.').map(Number)
   for (const [index, value] of current.split('.').map(Number).entries()) {
     if (value !== parts[index]) return value < parts[index]
@@ -33,6 +33,6 @@ export function updateLevel(raw: unknown, current: string, latest: string, platf
   return 'normal'
 }
 
-export function shouldPrompt(level: UpdateLevel, postponed: number, now: number) {
-  return level === 'required' || (level === 'recommended' && (!postponed || now - postponed >= 86400000))
+export function shouldPrompt(level: UpdateLevel, dismissedThisRun: boolean) {
+  return level === 'required' || (level === 'recommended' && !dismissedThisRun)
 }

@@ -13,7 +13,7 @@ vi.mock('./shell/tauri', () => ({
   closeWindow: vi.fn(),
   appVersion: async () => '1.0.0',
   verifyUpdatePolicy: vi.fn(async () => true),
-  checkAppUpdate: async () => {
+  checkAppUpdate: vi.fn(async () => {
     const limits = {
       requiredBelow: updateLevel === 'required' ? '1.1.0' : null,
       recommendedBelow: updateLevel === 'recommended' ? '1.1.0' : null,
@@ -28,7 +28,7 @@ vi.mock('./shell/tauri', () => ({
         policySignature: 'test',
       },
     }
-  },
+  }),
   loadConfigJson: vi.fn().mockResolvedValue(null),
   loadOnboarding: vi.fn().mockResolvedValue({ finished: false, celebrated: false }),
   saveOnboarding: vi.fn().mockResolvedValue(undefined),
@@ -115,7 +115,7 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
-  localStorage.removeItem('update-postponed-1.1.0')
+  localStorage.removeItem('known-update')
   dismiss()
   app?.unmount()
   document.body.innerHTML = ''
@@ -211,7 +211,7 @@ it('进入收藏库和窗口重新聚焦时补入新领域', async () => {
   expect(saveConfig).not.toHaveBeenCalled()
 })
 
-it('推荐更新等任务结束再提醒，稍后提醒可跨重启保留', async () => {
+it('推荐更新等任务结束再提醒，稍后只影响同一次运行', async () => {
   vi.useFakeTimers()
   updateLevel = 'recommended'
   vi.mocked(loadConfigJson).mockResolvedValue(JSON.stringify(defaultConfig()))
@@ -222,10 +222,11 @@ it('推荐更新等任务结束再提醒，稍后提醒可跨重启保留', asyn
   await vi.advanceTimersByTimeAsync(5000)
   document.querySelector<HTMLButtonElement>('.dialog button.soft')!.click()
   await settle()
+  await vi.advanceTimersByTimeAsync(86400000)
+  expect(document.querySelector('.dialog')).toBeNull()
   app?.unmount()
   await mount()
-  expect(document.querySelector('[role=alertdialog]')).toBeNull()
-  await vi.advanceTimersByTimeAsync(86400000)
+  await vi.advanceTimersByTimeAsync(5000)
   expect(document.querySelector('.dialog')?.textContent).toContain('稍后提醒')
 })
 
@@ -371,4 +372,46 @@ it('安装期间无按钮，Esc 和遮罩无法关闭，安装失败可直接重
   await settle()
   expect(download).toHaveBeenCalledOnce()
   expect(install).toHaveBeenCalledTimes(2)
+})
+
+it('启动检查失败后短期重试，网络恢复后解除已撤回的限制', async () => {
+  vi.useFakeTimers()
+  const { checkAppUpdate } = await import('./shell/tauri')
+  vi.mocked(loadConfigJson).mockResolvedValue(JSON.stringify(defaultConfig()))
+  updateLevel = 'required'
+  await mount()
+  await vi.advanceTimersByTimeAsync(5000)
+  app?.unmount()
+  vi.mocked(checkAppUpdate).mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'))
+  await mount()
+  await vi.advanceTimersByTimeAsync(15000)
+  expect(document.querySelector('.dialog')?.textContent).toContain('退出软件')
+  expect(checkAppUpdate).toHaveBeenCalledTimes(3)
+  vi.mocked(checkAppUpdate).mockResolvedValueOnce(null)
+  window.dispatchEvent(new Event('online'))
+  await vi.advanceTimersByTimeAsync(100)
+  expect(document.querySelector('.dialog')).toBeNull()
+  expect(localStorage.getItem('known-update')).toBeNull()
+})
+
+it('离线超过一天，已知更新仍能手动打开，但不再强制且不会空安装', async () => {
+  vi.useFakeTimers()
+  const { checkAppUpdate } = await import('./shell/tauri')
+  vi.mocked(loadConfigJson).mockResolvedValue(JSON.stringify(defaultConfig()))
+  updateLevel = 'required'
+  await mount()
+  await vi.advanceTimersByTimeAsync(5000)
+  app?.unmount()
+  vi.setSystemTime(Date.now() + 86400001)
+  vi.mocked(checkAppUpdate).mockRejectedValueOnce(new Error('offline')).mockRejectedValueOnce(new Error('offline'))
+  await mount()
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(document.querySelector('.dialog')).toBeNull()
+  document.querySelector<HTMLButtonElement>('[data-test=update-link]')!.click()
+  await settle()
+  expect(document.querySelector('.dialog')?.textContent).toContain('发现新版本')
+  document.querySelector<HTMLButtonElement>('.dialog button.primary')!.click()
+  await settle()
+  expect(install).not.toHaveBeenCalled()
+  expect(document.querySelector('.dialog')?.textContent).toContain('更新下载失败')
 })

@@ -66,6 +66,7 @@ const PAGES: { id: Page; label: string }[] = [
         :key="x.id"
         v-press
         class="nav-item"
+        :class="{ 'has-update': x.id === 'settings' && updates?.update.value }"
         :aria-current="page === x.id ? 'page' : undefined"
         :disabled="onlySettings && x.id !== 'settings'"
         @click="emit('navigate', x.id)"
@@ -168,6 +169,16 @@ const PAGES: { id: Page; label: string }[] = [
   background: none;
   color: var(--muted);
   font-size: var(--fs-action);
+}
+.nav-item.has-update::after {
+  content: '';
+  position: absolute;
+  top: var(--sp-1);
+  right: var(--sp-2);
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--err);
 }
 .nav-item:hover:not(:disabled) {
   background: none;

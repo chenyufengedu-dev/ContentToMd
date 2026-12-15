@@ -42,6 +42,26 @@ const LINKS = [
 
 const version = ref('')
 const updates = useUpdate()
+const checking = ref(false)
+watch(
+  () => props.open,
+  (open) => {
+    if (open) void updates?.check(true)
+  },
+  { immediate: true },
+)
+async function checkVersion() {
+  if (!updates || checking.value) return
+  checking.value = true
+  try {
+    const result = await updates.check()
+    if (result === 'available') updates.open()
+    else if (result === 'latest') toast('已是最新版本。')
+    else toast('检查更新失败，请点击版本号重试。', { kind: 'error' })
+  } finally {
+    checking.value = false
+  }
+}
 const showFeedback = ref(false)
 const showCredits = ref(false)
 const creditsMounted = ref(false)
@@ -167,13 +187,17 @@ onBeforeUnmount(() => {
       </svg>
     </span>
     <button
-      v-if="version && updates?.update.value"
-      class="ver update-entry"
-      aria-label="查看新版本"
-      @click.stop="updates.open()"
+      v-if="version"
+      type="button"
+      class="ver"
+      :class="{ 'update-entry': updates?.update.value }"
+      :title="checking ? '正在检查更新…' : '检查更新'"
+      :aria-label="checking ? '正在检查更新' : '检查更新，当前版本 ' + version"
+      :aria-busy="checking"
+      @click.stop="checkVersion"
     >
-      v{{ version }}</button
-    ><span v-else-if="version" class="ver">v{{ version }}</span>
+      <span>v{{ version }}</span>
+    </button>
     <ul class="links" aria-label="作者与链接">
       <li v-for="l in LINKS" :key="l.key" class="link">
         <component :is="l.icon" :size="16" outline aria-hidden="true" />
@@ -245,13 +269,17 @@ onBeforeUnmount(() => {
       </ul>
       <p class="meta" data-fade>
         <button
-          v-if="version && updates?.update.value"
-          class="ver update-entry"
-          aria-label="查看新版本"
-          @click.stop="updates.open()"
+          v-if="version"
+          type="button"
+          class="ver"
+          :class="{ 'update-entry': updates?.update.value }"
+          :title="checking ? '正在检查更新…' : '检查更新'"
+          :aria-label="checking ? '正在检查更新' : '检查更新，当前版本 ' + version"
+          :aria-busy="checking"
+          @click.stop="checkVersion"
         >
-          v{{ version }}</button
-        ><span v-else-if="version">版本 {{ version }}</span>
+          <span>v{{ version }}</span>
+        </button>
         <button type="button" class="credits-btn" :aria-expanded="showCredits" @click.stop="toggleCredits">
           开源致谢<ChevronRight class="chev" :class="{ on: showCredits }" :size="14" aria-hidden="true" />
         </button>
@@ -317,6 +345,50 @@ onBeforeUnmount(() => {
   background: var(--hover);
   border-radius: var(--radius-pill);
   white-space: nowrap;
+}
+button.ver {
+  height: auto;
+  border: 0;
+  position: relative;
+}
+button.ver:hover:not(:disabled),
+button.ver[aria-busy='true'] {
+  color: var(--accent);
+}
+button.ver[aria-busy='true'] {
+  cursor: progress;
+}
+button.ver[aria-busy='true']::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  margin: -6px 0 0 -6px;
+  width: 12px;
+  height: 12px;
+  box-sizing: border-box;
+  border: 2px solid var(--accent-soft);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: check-version 800ms linear infinite;
+}
+button.ver[aria-busy='true'] span {
+  visibility: hidden;
+}
+@keyframes check-version {
+  to {
+    transform: rotate(1turn);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  button.ver[aria-busy='true']::before {
+    animation: none;
+  }
+}
+
+.meta button.ver {
+  background: transparent;
+  padding: 0;
 }
 button.ver.update-entry {
   display: inline-flex;
