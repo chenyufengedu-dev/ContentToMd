@@ -555,7 +555,8 @@ hr {
 }
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));
+  --four-column-width: calc((100% - 3 * var(--sp-5)) / 4);
+  grid-template-columns: repeat(auto-fill, minmax(min(170px, var(--four-column-width)), 1fr));
   gap: var(--sp-5);
 }
 /* 列表：一张白色大卡片，行之间一条很淡的分隔线 */
