@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
-import { createApp, nextTick, type App } from 'vue'
+import { createApp, nextTick, reactive, type App } from 'vue'
 import SettingsPage from './SettingsPage.vue'
 import { annotationBaseColor, defaultConfig, type Config } from '../core/config'
 import { DEFAULT_PROMPTS, editablePromptText } from '../core/defaultPrompts'
@@ -53,7 +53,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 async function mount(price?: number, setup?: (config: Config) => void) {
-  const config = defaultConfig()
+  const config = reactive(defaultConfig())
   config.domains.unshift({ id: 1, name: '为人处世' })
   setup?.(config)
   config.services.text.price = price === undefined ? undefined : { input: price }
@@ -84,7 +84,7 @@ async function mount(price?: number, setup?: (config: Config) => void) {
     input.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()
   }
-  return { vm, root, pending, saved, busy, fill }
+  return { vm, root, pending, saved, busy, fill, config }
 }
 it.each([0, 1, 2])('服务%s重新输入同一密钥不提示待保存，真正修改及恢复按最终值判断', async (index) => {
   const keys = ['isolated-text-key', 'isolated-vision-key', 'isolated-asr-key']
@@ -739,4 +739,16 @@ it('修改接口时立即取消旧连接测试，迟到的成功不影响新设�
   await nextTick()
   expect(signal?.aborted).toBe(true)
   expect(root.textContent).not.toContain('连接成功')
+})
+
+it('同库外部新增领域时保留未保存的价格，保存时同时写入两项', async () => {
+  const { config, vm, root, fill } = await mount(1)
+  await fill('2')
+  config.domains = [{ id: 3, name: '外部新增' }, ...config.domains]
+  await nextTick()
+  expect(root.querySelector('[aria-label="删除领域 外部新增"]')).not.toBeNull()
+  expect(await vm.save()).toBe(true)
+  const stored = vi.mocked(saveConfig).mock.lastCall?.[0]
+  expect(stored?.domains).toEqual(config.domains)
+  expect(stored?.services.text.price?.input).toBe(2)
 })

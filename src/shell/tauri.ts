@@ -2,7 +2,8 @@
 
 import { isMac } from './platform'
 import { getVersion } from '@tauri-apps/api/app'
-import { invoke, isTauri } from '@tauri-apps/api/core'
+import { Channel, invoke, isTauri, Resource } from '@tauri-apps/api/core'
+import { check, type DownloadEvent } from '@tauri-apps/plugin-updater'
 import { listen } from '@tauri-apps/api/event'
 import type { HistoryAction } from '../editor/menuHistory'
 import { getCurrentWindow } from '@tauri-apps/api/window'
@@ -34,9 +35,23 @@ function queueRecovery(operation: () => Promise<void>) {
 const recoveryFiles = new Map<string, Map<File, RecoveryAsset>>()
 const recoveryMediaPath = (root: string, path: string) => invoke<string>('edit_recovery_media', { root, path })
 
-export async function listEditRecoveries(): Promise<NoteRecovery[]> {
+export async function listEditRecoveries(onInvalid?: () => void): Promise<NoteRecovery[]> {
   await recoveryWrites
-  return (await invoke<string[]>('edit_recovery_list')).map((text) => NoteRecoverySchema.parse(JSON.parse(text)))
+  const records: NoteRecovery[] = []
+  let invalid = false
+  for (const text of await invoke<string[]>('edit_recovery_list')) {
+    try {
+      records.push(NoteRecoverySchema.parse(JSON.parse(text)))
+    } catch {
+      // 旧版或不完整的记录留在原处，不阻挡其他笔记恢复。
+      invalid = true
+    }
+  }
+  if (invalid) {
+    if (!onInvalid && !records.length) throw new Error('笔记恢复副本无法读取，原文件已保留。')
+    onInvalid?.()
+  }
+  return records
 }
 
 export const saveEditRecovery = (recovery: NoteRecovery, media?: RecoveryMedia) =>
@@ -176,7 +191,64 @@ export async function pickFolder(defaultPath?: string): Promise<string | null> {
 // POST 失败时无法判断服务是否已受理。桌面端直接走支持跨域的原生通道，浏览器预览用 WebView，均只发一次。
 export const httpFetch: Fetch = (url, init) => (isTauri() ? tauriFetch(url, init) : window.fetch(url, init))
 
-export { check as checkAppUpdate, type DownloadEvent } from '@tauri-apps/plugin-updater'
+export type { DownloadEvent }
+type Transfer = { event: 'Pending'; rid: number } | { event: 'Chunk'; size: number; total: number | null }
+
+/** 下载任务和校验完成的安装包分别持有资源，取消只影响本轮下载。 */
+export async function checkAppUpdate(options: { timeout: number }) {
+  const release = await check(options)
+  if (!release) return null
+  let downloaded: Resource | undefined
+  return {
+    version: release.version,
+    body: release.body,
+    rawJson: release.rawJson,
+    async download(onEvent: (event: DownloadEvent) => void, { signal }: { signal: AbortSignal }) {
+      signal.throwIfAborted()
+      let task: Resource | undefined
+      let started = false
+      let finished = false
+      const cancel = () => void task?.close().catch(() => {}) // 下载刚完成时，后台可能已释放任务。
+      const progress = new Channel<Transfer>((event) => {
+        if (finished) return
+        if (event.event === 'Pending') {
+          task = new Resource(event.rid)
+          if (signal.aborted) cancel()
+          return
+        }
+        if (signal.aborted) return
+        if (!started) onEvent({ event: 'Started', data: { contentLength: event.total ?? undefined } })
+        started = true
+        onEvent({ event: 'Progress', data: { chunkLength: event.size } })
+      })
+      signal.addEventListener('abort', cancel, { once: true })
+      try {
+        const result = new Resource(await invoke<number>('download_update', { rid: release.rid, progress }))
+        if (signal.aborted) {
+          await result.close()
+          return
+        }
+        downloaded = result
+      } finally {
+        finished = true
+        signal.removeEventListener('abort', cancel)
+      }
+    },
+    async install() {
+      if (!downloaded) throw new Error('尚未下载更新。')
+      await invoke('install_update', { rid: downloaded.rid })
+      downloaded = undefined
+    },
+    async close() {
+      try {
+        await downloaded?.close()
+      } finally {
+        await release.close()
+      }
+    },
+  }
+}
+
 export const verifyUpdatePolicy = (payload: string, signature: string) =>
   invoke<boolean>('verify_update_policy', { payload, signature })
 

@@ -14,6 +14,7 @@ import {
   maskKey,
   checkDomainName,
   nextDomainId,
+  mergeCollectionDomains,
   checkSubfolder,
   checkNewFolderName,
   switchVaultKind,
@@ -1146,7 +1147,23 @@ async function save(): Promise<boolean> {
 // ---- 有没保存的改动：告诉外面（切换页面前要问），关闭软件时自己问 ----
 watch(pending, (v) => emit('pending', v))
 watch(domainBusy, (v) => emit('domainBusy', v), { flush: 'sync' })
-defineExpose({ save, openPromptEditor })
+// 同一收藏库的目录扫描只同步领域，不把其他尚未保存的输入标成已保存。
+watch(
+  () => props.config.domains,
+  (domains) => {
+    const base = JSON.parse(saved.value) as Config
+    if (notesRoot(props.config) !== notesRoot(base) || JSON.stringify(domains) === JSON.stringify(base.domains)) return
+    const local = draft.domains.filter((d) => !base.domains.some((old) => old.name === d.name))
+    base.domains = JSON.parse(JSON.stringify(domains))
+    saved.value = JSON.stringify(base)
+    // 撤销删除后若写配置失败，保留等待下次保存的领域。
+    draft.domains = mergeCollectionDomains(
+      base,
+      local.map((d) => d.name),
+    ).domains
+  },
+)
+defineExpose({ save, openPromptEditor, saving })
 
 const askClose = ref(false)
 async function saveAndClose() {

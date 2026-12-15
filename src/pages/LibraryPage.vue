@@ -2,7 +2,7 @@
 // 收藏库页（F21，设计稿：设计稿/收藏库页/基准.webp）：左边按领域、标签筛选，顶部搜索，右边方块卡片。
 // 只显示设置里选中的存放文件夹里、各领域文件夹下的笔记。方块和列表两种显示，记住上次选的
 import { vPress } from '../components/pressFeedback'
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { CircleAlert, Folder, Hash, Inbox, LayoutGrid, List, Search, X } from '../components/icons'
 import { type Config, notesRoot } from '../core/config'
 import { domainCounts, filterNotes, tagCounts, type LibraryNote } from '../core/library'
@@ -20,20 +20,60 @@ const loading = ref(true)
 const loadError = ref('')
 const refreshFailed = ref(false)
 let loadRequest = 0
+const results = ref<HTMLElement>()
+
+// 列表和笔记共用外层滚动区。记住屏幕上的笔记及其偏移，目录增删后也能回到原处。
+function rememberPosition(index?: number) {
+  const list = results.value
+  const scroller = list?.closest<HTMLElement>('.app-body')
+  if (!list || !scroller || (index === undefined && !scroller.scrollTop) || !list.getClientRects().length) return
+  const top = scroller.scrollTop
+  const edge = scroller.getBoundingClientRect().top
+  const entries = list.children
+  let first = 0,
+    limit = entries.length
+  if (index === undefined) {
+    while (first < limit) {
+      const mid = (first + limit) >> 1
+      if (entries[mid].getBoundingClientRect().bottom <= edge) first = mid + 1
+      else limit = mid
+    }
+  }
+  const row = entries[index ?? first]
+  const offset = row?.getBoundingClientRect().top
+  return () => {
+    if (!list.isConnected || !list.getClientRects().length) return
+    if (row?.isConnected && offset !== undefined) scroller.scrollTop += row.getBoundingClientRect().top - offset
+    else scroller.scrollTop = top
+  }
+}
+let restoreOnReturn: ReturnType<typeof rememberPosition>
 
 async function load(quiet = false) {
   const request = ++loadRequest
   const location = root.value
+  if (restoreOnReturn) {
+    await nextTick()
+    if (request !== loadRequest) return
+    restoreOnReturn()
+    restoreOnReturn = undefined
+  }
   if (!quiet) loading.value = true
   loadError.value = ''
   try {
     const r = await listNotes(location)
     if (request !== loadRequest) return
+    const restore = quiet ? rememberPosition() : undefined
     notes.value = r.notes
     failed.value = r.failed
     refreshFailed.value = false
     const available = new Set(tagList.value.map((tag) => tag.name))
-    tags.value = tags.value.filter((tag) => available.has(tag))
+    const retained = tags.value.filter((tag) => available.has(tag))
+    if (retained.length !== tags.value.length) tags.value = retained
+    else if (restore) {
+      await nextTick()
+      if (request === loadRequest) restore()
+    }
   } catch {
     if (request === loadRequest) {
       refreshFailed.value = quiet
@@ -44,7 +84,11 @@ async function load(quiet = false) {
   }
 }
 onMounted(load)
-watch(root, () => void load())
+watch(root, () => {
+  restoreOnReturn = undefined
+  limit.value = PAGE
+  void load()
+})
 
 // ---- 筛选 ----
 const domain = ref<string | null>(null)
@@ -118,7 +162,10 @@ function setView(v: View) {
 }
 
 /** 点一条笔记：进软件里的笔记页（F22） */
-const open = (n: LibraryNote) => emit('open', n.path)
+function open(n: LibraryNote, index: number) {
+  restoreOnReturn = rememberPosition(index)
+  emit('open', n.path)
+}
 defineExpose({ load })
 </script>
 
@@ -244,24 +291,24 @@ defineExpose({ load })
         <button v-if="domain !== null || tags.length" v-press class="link-quiet" @click="clearFilters">清除筛选</button>
       </div>
       <template v-else>
-        <div v-if="view === 'list'" class="list">
+        <div v-if="view === 'list'" ref="results" class="list">
           <NoteRow
             v-for="(n, i) in shown.slice(0, limit)"
             :key="n.path"
             :note="n"
             :index="i"
             :root="root"
-            @open="open(n)"
+            @open="open(n, i)"
           />
         </div>
-        <div v-else class="grid">
+        <div v-else ref="results" class="grid">
           <NoteCard
             v-for="(n, i) in shown.slice(0, limit)"
             :key="n.path"
             :note="n"
             :index="i"
             :root="root"
-            @open="open(n)"
+            @open="open(n, i)"
           />
         </div>
         <div v-if="limit < shown.length" ref="sentinel" class="sentinel" />

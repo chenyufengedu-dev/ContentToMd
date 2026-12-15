@@ -34,7 +34,10 @@ vi.mock('../shell/tauri', () => ({
   readCover: vi.fn(),
   readEditRecoveryMedia: vi.fn(),
 }))
-const { overwriteFile } = vi.hoisted(() => ({ overwriteFile: vi.fn() }))
+const { overwriteFile, discardRecovery } = vi.hoisted(() => ({
+  overwriteFile: vi.fn(),
+  discardRecovery: vi.fn().mockResolvedValue(true),
+}))
 vi.mock('./ConfirmPage.vue', () => {
   const editor = {
     props: ['config', 'job', 'edit', 'recovery', 'recoveryMedia', 'recoveryPaused'],
@@ -63,7 +66,7 @@ vi.mock('./ConfirmPage.vue', () => {
       const openedAttachment = props.recoveryMedia?.attachments[0]?.name
       expose({
         overwriteFile,
-        discardRecovery: () => Promise.resolve(true),
+        discardRecovery,
         currentDraft: () => ({ ...props.job.draft, domain: '其他', source: '' }),
         saveChanges: () => {
           emit('dirty', false)
@@ -133,10 +136,15 @@ afterEach(() => {
   app?.unmount()
   document.body.replaceChildren()
 })
-async function mountNote(path: string, onConfigChanged: (c: Config) => void = vi.fn(), onBack = vi.fn()) {
+async function mountNote(
+  path: string,
+  onConfigChanged: (c: Config) => void = vi.fn(),
+  onBack = vi.fn(),
+  onDeleted = vi.fn(),
+) {
   const root = document.createElement('div')
   document.body.append(root)
-  app = createApp(NotePage, { config: defaultConfig(), path, onConfigChanged, onBack })
+  app = createApp(NotePage, { config: defaultConfig(), path, onConfigChanged, onBack, onDeleted })
   app.mount(root)
   for (let i = 0; i < 8; i++) await nextTick()
   return root
@@ -259,7 +267,9 @@ it('外部改名时通过文件标识跟到同一文件，删除使用新的路�
     .mockResolvedValueOnce(latest)
   vi.mocked(findMovedNote).mockResolvedValueOnce('新领域/新名字.md')
   vi.mocked(deleteNote).mockResolvedValueOnce({ images: [], recycleIds: ['deleted-id'] })
-  const root = await mountNote('其他/笔记.md')
+  const deleted = vi.fn()
+  discardRecovery.mockResolvedValueOnce(false)
+  const root = await mountNote('其他/笔记.md', undefined, undefined, deleted)
   await returnFromAnotherApp()
   expect(root.querySelector('[data-body]')?.getAttribute('data-body')).toBe('移动后的内容')
   expect(root.querySelector('[data-title]')?.getAttribute('data-title')).toBe('新名字')
@@ -268,6 +278,9 @@ it('外部改名时通过文件标识跟到同一文件，删除使用新的路�
   const confirm = [...document.querySelectorAll('button')].find((button) => button.textContent?.trim() === '删除')!
   confirm.click()
   expect(deleteNote).toHaveBeenCalledWith('', '新领域/新名字.md', latest.originalText, 'disk-id')
+  await nextTick()
+  await nextTick()
+  expect(deleted).toHaveBeenCalledWith(expect.objectContaining({ recoveryFailed: true, recycleIds: ['deleted-id'] }))
 })
 it('重开提取内容笔记：左侧正文保持原样，两张原图仍可查看，不再恢复识别初稿', async () => {
   vi.mocked(readCover).mockResolvedValue(new Blob(['image'], { type: 'image/png' }))

@@ -299,3 +299,38 @@ it('有未保存内容时不下载更新，保存后可以继续', async () => {
     hasUnsaved.mockReturnValue(false)
   }
 })
+
+it.each(['normal', 'recommended'] as const)(
+  '%s 更新下载中点稍后，中止下载，迟到的完成回调也不能触发安装',
+  async (level) => {
+    updateLevel = level
+    vi.mocked(loadConfigJson).mockResolvedValueOnce(JSON.stringify(defaultConfig()))
+    let finish = () => {}
+    download.mockImplementationOnce(
+      () =>
+        new Promise<void>((r) => {
+          finish = r
+        }),
+    )
+    await mount()
+    const open = document.querySelector<HTMLButtonElement>('[data-test=update-link]')!
+    open.click()
+    await settle()
+    document.querySelector<HTMLButtonElement>('.dialog button.primary')!.click()
+    await settle()
+    expect(download).toHaveBeenCalledOnce()
+    document.querySelector<HTMLButtonElement>('.dialog button.soft')!.click()
+    await settle()
+    expect(document.querySelector('.dialog')).toBeNull()
+    finish()
+    await settle()
+    expect(install).not.toHaveBeenCalled()
+    expect(download.mock.calls[0][1].signal.aborted).toBe(true)
+    open.click()
+    await settle()
+    document.querySelector<HTMLButtonElement>('.dialog button.primary')!.click()
+    await settle()
+    expect(download).toHaveBeenCalledTimes(2)
+    expect(install).toHaveBeenCalledOnce()
+  },
+)

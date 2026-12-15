@@ -9,7 +9,7 @@ interface Update {
   notes: string
   level: UpdateLevel
   close?: () => Promise<void>
-  download?: (onEvent: (event: DownloadEvent) => void) => Promise<void>
+  download?: (onEvent: (event: DownloadEvent) => void, signal: AbortSignal) => Promise<void>
   install?: () => Promise<void>
 }
 
@@ -69,7 +69,7 @@ export function createUpdateCheck(downloading: () => boolean) {
         notes: release.body ?? '',
         level,
         close: () => release.close(),
-        download: (onEvent) => release.download(onEvent, { timeout: 60000 }),
+        download: (onEvent, signal) => release.download(onEvent, { signal }),
         install: () => release.install(),
       }
       await previous?.close?.()

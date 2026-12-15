@@ -16,6 +16,7 @@ mod recycle_macos;
 mod secret_file;
 #[cfg(any(windows, test))]
 mod uninstall;
+mod update_download;
 mod update_policy;
 mod window_state;
 
@@ -3849,6 +3850,8 @@ fn main() {
             restart_after_update,
             load_config,
             update_policy::verify_update_policy,
+            update_download::download_update,
+            update_download::install_update,
             onboarding::load_onboarding,
             onboarding::save_onboarding,
             onboarding::default_collection_folder,

@@ -46,3 +46,13 @@ it('读取损坏副本报错且不自动清除', async () => {
   await expect(listEditRecoveries()).rejects.toThrow()
   expect(invoke).toHaveBeenCalledExactlyOnceWith('edit_recovery_list')
 })
+
+it('单条记录无法解析时仍返回完整副本，提示一次并保留原记录', async () => {
+  const warn = vi.fn()
+  vi.mocked(invoke)
+    .mockClear()
+    .mockResolvedValueOnce(['{', JSON.stringify(record), '{"version":2}'])
+  expect(await listEditRecoveries(warn)).toEqual([record])
+  expect(warn).toHaveBeenCalledOnce()
+  expect(invoke).toHaveBeenCalledExactlyOnceWith('edit_recovery_list')
+})

@@ -85,23 +85,41 @@ const notePath = ref<string | null>(null)
 const noteDirty = ref(false)
 const library = ref<InstanceType<typeof LibraryPage>>()
 const notePage = ref<InstanceType<typeof NotePage>>()
+const settings = ref<InstanceType<typeof SettingsPage>>()
+const settingsDomainBusy = ref(false)
+const writingSettings = computed(() => settingsDomainBusy.value || !!settings.value?.saving)
 let scanningConfig: Config | null = null
+let scanPending = false
+watch(writingSettings, (busy) => {
+  if (!busy && scanPending) void syncLibraryDomains()
+})
 
 /** 外部新增目录同步到当前会话。正常保存设置或重启时再走既有配置写入。 */
 async function syncLibraryDomains() {
   const current = config.value
-  if (!current?.vaultPath || scanningConfig === current) return
+  if (!current?.vaultPath) return
+  if (writingSettings.value || scanningConfig === current) {
+    scanPending = true
+    return
+  }
+  scanPending = false
   scanningConfig = current
   try {
     const result = await inspectCollection(current)
     // 扫描期间可能已切换库或在别处改了配置。
-    if (config.value === current && result.config !== current) {
+    if (writingSettings.value || config.value !== current) {
+      // 扫描和保存交错时，等写入完成再按新配置扫描，避免复活已改名或删除的领域。
+      if (scanningConfig === current) scanPending = true
+    } else if (result.config !== current) {
       config.value = result.config
     }
   } catch {
     // 目录暂时无法访问时保留当前领域，下一次进入或聚焦时重试。
   } finally {
-    if (scanningConfig === current) scanningConfig = null
+    if (scanningConfig === current) {
+      scanningConfig = null
+      if (scanPending && !writingSettings.value) void syncLibraryDomains()
+    }
   }
 }
 watch(page, () => void syncLibraryDomains())
@@ -127,6 +145,8 @@ provide(updateKey, {
 
 const collect = ref<InstanceType<typeof CollectPage>>()
 const updateDownloaded = ref(false)
+let activeDownload: AbortController | undefined
+const installingUpdate = computed(() => downloadingUpdate.value && updateDownloaded.value)
 const downloadedBytes = ref(0)
 const downloadTotal = ref<number>()
 const updatePercent = computed(() =>
@@ -193,15 +213,18 @@ onMounted(() => {
   )
 })
 onBeforeUnmount(() => {
+  activeDownload?.abort()
   window.clearInterval(updateTimer)
   window.clearTimeout(reminderTimer)
 })
 
 function dismissUpdate() {
+  if (installingUpdate.value) return
   if (requiredUpdate.value) {
     void closeWindow()
     return
   }
+  activeDownload?.abort()
   if (update.value?.level === 'recommended') {
     postponed = Date.now()
     try {
@@ -246,24 +269,30 @@ async function downloadUpdate() {
   }
   downloadedBytes.value = 0
   downloadTotal.value = undefined
+  const controller = new AbortController()
+  activeDownload = controller
   downloadingUpdate.value = true
   try {
     if (import.meta.env.DEV && import.meta.env.VITE_UPDATE_PREVIEW === '1') {
       downloadTotal.value = 100
       for (let step = 1; step <= 20; step++) {
         await new Promise<void>((resolve) => window.setTimeout(resolve, 80))
+        if (controller.signal.aborted) return
         downloadedBytes.value = step * 5
       }
       await new Promise<void>((resolve) => window.setTimeout(resolve, 200))
+      if (controller.signal.aborted) return
       toast('模拟更新完成。')
       updateVisible.value = false
       return
     }
     if (!updateDownloaded.value) {
       await update.value.download?.((event) => {
+        if (controller.signal.aborted) return
         if (event.event === 'Started') downloadTotal.value = event.data.contentLength
         if (event.event === 'Progress') downloadedBytes.value += event.data.chunkLength
-      })
+      }, controller.signal)
+      if (controller.signal.aborted) return
       updateDownloaded.value = true
     }
     if (hasPendingUpdateChanges()) {
@@ -274,8 +303,9 @@ async function downloadUpdate() {
     updateVisible.value = false
     if (isMac) await restartAfterUpdate()
   } catch {
-    updateDownloadFailed.value = true
+    if (!controller.signal.aborted) updateDownloadFailed.value = true
   } finally {
+    activeDownload = undefined
     downloadingUpdate.value = false
   }
 }
@@ -314,17 +344,25 @@ watch(watchedRoot, (root, _old, cleanup) => {
     })
 })
 
-function closeNote(changed: boolean) {
+function closeNote() {
   notePath.value = null
   noteDirty.value = false
-  void library.value?.load(!changed)
+  void library.value?.load(true)
 }
 /** 笔记删除了：回到收藏库，提示条上给「撤销」（从回收站还原笔记和图片） */
-function onNoteDeleted(info: { root: string; path: string; images: string[]; recycleIds: string[] | null }) {
-  closeNote(true)
+function onNoteDeleted(info: {
+  root: string
+  path: string
+  images: string[]
+  recycleIds: string[] | null
+  recoveryFailed: boolean
+}) {
+  closeNote()
   const n = info.images.length
   const ids = info.recycleIds
-  toast(`已移入${trashName}：笔记${n ? `及 ${n} 张图片` : ''}。`, {
+  const warning = info.recoveryFailed ? '未能清除这篇笔记的恢复副本。' : ''
+  toast(`已移入${trashName}：笔记${n ? `及 ${n} 张图片` : ''}。${warning}`, {
+    kind: info.recoveryFailed ? 'error' : 'ok',
     action: ids
       ? {
           label: '撤销',
@@ -332,7 +370,7 @@ function onNoteDeleted(info: { root: string; path: string; images: string[]; rec
             try {
               await restoreNote(info.root, info.path, info.images, ids)
               toast('笔记已恢复。')
-              void library.value?.load()
+              void library.value?.load(true)
             } catch (e) {
               const msg = String(e)
               toast(`撤销失败：${msg.endsWith('。') ? msg : `${msg}。`}`, { kind: 'error' })
@@ -350,9 +388,7 @@ function openSavedNote(path: string) {
 /** 标题栏点别的页：笔记有改动没保存时先问；点“收藏库”回到列表 */
 const pendingPage = ref<Page | null>(null)
 /** 设置页有没保存的改动：切换页面前问“保存 / 放弃更改 / 取消” */
-const settings = ref<InstanceType<typeof SettingsPage>>()
 const settingsPending = ref(false)
-const settingsDomainBusy = ref(false)
 const askSettings = ref<Page | null>(null)
 const savingSettings = ref(false)
 async function saveSettingsAndGo() {
@@ -386,7 +422,7 @@ function navigate(p: Page) {
     pendingPage.value = p
     return
   }
-  if (notePath.value && p === 'library') closeNote(false)
+  if (notePath.value && p === 'library') closeNote()
   page.value = p
 }
 async function leaveNote() {
@@ -397,7 +433,7 @@ async function leaveNote() {
   }
   const p = pendingPage.value
   pendingPage.value = null
-  closeNote(false)
+  closeNote()
   if (p) page.value = p
 }
 
@@ -431,7 +467,9 @@ onMounted(async () => {
   if (showOnboarding.value) return
   try {
     const root = notesRoot(config.value)
-    const records = (await listEditRecoveries()).filter((r) => r.root === root)
+    const records = (
+      await listEditRecoveries(() => toast('部分未保存的修改无法读取，已保留恢复副本。', { kind: 'error' }))
+    ).filter((r) => r.root === root)
     const latest = records.sort((a, b) => b.savedAt - a.savedAt)[0]
     if (latest && !vaultMissing.value) openSavedNote(latest.path)
   } catch {
@@ -548,7 +586,7 @@ async function markCelebrated() {
       :title="requiredUpdate ? '需要更新才能继续使用' : '发现新版本'"
       :cancel-text="requiredUpdate ? '退出软件' : update.level === 'recommended' ? '稍后提醒' : '稍后'"
       :dismiss-to-neutral="requiredUpdate"
-      :busy="requiredUpdate && (downloadingUpdate || recheckingUpdate)"
+      :busy="installingUpdate || (requiredUpdate && (downloadingUpdate || recheckingUpdate))"
       :ok-text="
         downloadingUpdate ? undefined : updateDownloadFailed ? '重试' : updateDownloaded ? '安装更新' : '下载并安装'
       "

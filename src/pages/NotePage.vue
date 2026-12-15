@@ -55,7 +55,7 @@ const emit = defineEmits<{
   /** deleted：笔记已经删了，收藏库页要重新读 */
   back: [changed: boolean]
   /** 删除成功：笔记和图片已放进回收站，由外面给“撤销”的提示 */
-  deleted: [info: { root: string; path: string } & DeletedNote]
+  deleted: [info: { root: string; path: string; recoveryFailed: boolean } & DeletedNote]
   configChanged: [Config]
   goSettings: []
   dirty: [boolean]
@@ -1107,8 +1107,8 @@ async function remove() {
   deleteError.value = ''
   try {
     const result = await deleteNote(target.root, target.path, edit.value.originalText, edit.value.fileId)
-    await editorPage.value?.discardRecovery()
-    emit('deleted', { ...target, ...result })
+    const cleared = await editorPage.value?.discardRecovery()
+    emit('deleted', { ...target, ...result, recoveryFailed: cleared === false })
   } catch (e) {
     deleteError.value = String(e)
     if (isMissing(e) || deleteError.value.includes('已被其他程序修改')) {
