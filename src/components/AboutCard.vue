@@ -219,7 +219,7 @@ onBeforeUnmount(() => {
               :height="L.box[3] + 300"
             >
               <g v-for="(_, k) in LETTER_STROKES[i]" :key="k" :data-stroke="`${i}-${k}`">
-                <polygon class="ink ink-text" points="" />
+                <polygon class="ink" points="" />
                 <circle class="ink" r="0" />
               </g>
             </mask>
@@ -424,9 +424,6 @@ button.ver.update-entry {
 .ink-m {
   /* 覆盖原M描边及抗锯齿边缘；仍由原轮廓限定实际墨迹。 */
   stroke-width: 40;
-}
-.ink-text {
-  stroke-width: 60;
 }
 .info {
   display: flex;

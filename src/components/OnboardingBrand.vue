@@ -42,7 +42,7 @@ onBeforeUnmount(() => player?.stop())
             :height="L.box[3] + 300"
           >
             <g v-for="(_, k) in LETTER_STROKES[i]" :key="k" :data-stroke="`${i}-${k}`">
-              <polygon class="ink ink-text" points="" />
+              <polygon class="ink" points="" />
               <circle class="ink" r="0" />
             </g>
           </mask>
@@ -96,8 +96,5 @@ svg path {
 }
 .ink-m {
   stroke-width: 40;
-}
-.ink-text {
-  stroke-width: 60;
 }
 </style>

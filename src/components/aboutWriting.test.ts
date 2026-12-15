@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { inkPolygon, makeStroke, pointAt, progressAt, TIMELINE, tiltCurve } from './aboutWriting'
+import { inkPolygon, makeStroke, pointAt, progressAt, TIMELINE, GUIDE_TIMELINE, quillMotion } from './aboutWriting'
 
 // 一段先向右、再向上折的笔画：截面是笔画两侧的边缘点，间距 2，和真实数据的密度相近
 const pairs: [number, number][][] = []
@@ -49,10 +49,14 @@ describe('关于卡片的书写计算', () => {
     expect(pts).toEqual(['0.0,-4.0', '2.0,-4.0', '3.0,-4.0', '3.0,4.0', '2.0,4.0', '0.0,4.0'])
   })
 
-  it('笔身俯仰在收笔时已回到 0，写完不再动', () => {
-    const tilt = tiltCurve((t) => pointAt(st, progressAt(st, t / TIMELINE.mDur)))
-    expect(tilt(TIMELINE.mStart)).toBe(0)
-    expect(tilt(TIMELINE.mEnd)).toBeCloseTo(0, 10)
-    expect(tilt(TIMELINE.mEnd + 500)).toBe(0)
+  it('两种速度都在笔尖落下后出墨，收笔后羽毛和笔杆回到原位', () => {
+    for (const timing of [TIMELINE, GUIDE_TIMELINE]) {
+      const pose = quillMotion(st, timing)
+      expect(pose(timing.mStart).section).toBe(0)
+      expect(pose(timing.mStart + 100).section).toBeGreaterThan(0)
+      const end = pose(timing.mEnd)
+      expect(end).toMatchObject({ x: 120, y: -120, angle: 0, bend: 0, opacity: 1 })
+      expect(pose(timing.mEnd + 500)).toEqual(end)
+    }
   })
 })

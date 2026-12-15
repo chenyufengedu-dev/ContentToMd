@@ -1,6 +1,4 @@
-// 关于卡片的书写动画：笔画按“截面”（笔画两侧的边缘点）一点点露出来，羽毛笔跟着笔尖走。
-// 这里只放计算，不碰界面；AboutCard.vue 每帧调用它们去改 SVG 属性。
-
+// 首次引导和关于卡片共用的书写计算，坐标沿用原始 SVG。
 // 数据直接来自 JSON，所以点用普通数组表示（[x, y]），截面是 [左边缘点, 右边缘点]
 export type Pt = number[]
 export type Pair = Pt[]
@@ -13,20 +11,36 @@ export interface Stroke {
   rhythm: number[]
 }
 
-/** 笔尖落地就出墨，图标收笔后留出短暂的换笔时间。 */
-function timeline(mStart: number, mDur: number, pause: number, textDur: number) {
-  const mEnd = mStart + mDur
-  const textStart = mEnd + pause
-  return { mStart, mDur, mEnd, textStart, textDur, total: textStart + textDur }
+// 写完 M 后先卸力回正，再按 Content、To、Md 三组写出名称。单位为毫秒。
+export const TIMELINE = {
+  mStart: 240,
+  writeEnd: 1020,
+  mEnd: 1090,
+  textStart: 1150,
+  toStart: 2080,
+  mdStart: 2360,
+  total: 2900,
+  wetInk: false,
 }
-
-export const TIMELINE = timeline(220, 750, 40, 1490)
-export const GUIDE_TIMELINE = timeline(300, 1000, 60, 1850)
+export const GUIDE_TIMELINE = {
+  mStart: 320,
+  writeEnd: 1325,
+  mEnd: 1420,
+  textStart: 1500,
+  toStart: 2650,
+  mdStart: 3000,
+  total: 3650,
+  wetInk: true,
+}
+export type WritingTimeline = typeof TIMELINE
 
 const lerp = (a: Pt, b: Pt, t: number): Pt => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
-export const clamp = (x: number, a: number, b: number) => Math.min(b, Math.max(a, x))
-export const easeOut = (x: number) => 1 - Math.pow(1 - x, 3)
-export const easeInOut = (x: number) => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2)
+export const clamp = (x: number, a = 0, b = 1) => Math.min(b, Math.max(a, x))
+export const distance = (a: Pt, b: Pt) => Math.hypot(a[0] - b[0], a[1] - b[1])
+export function smooth(value: number) {
+  const x = clamp(value)
+  return x * x * (3 - 2 * x)
+}
 
 /** 转折处慢、直线段快，起笔和收笔放慢；given 是预先按完整数据算好的节奏表 */
 export function makeStroke(pairs: Pair[], given?: number[]): Stroke {
@@ -109,41 +123,66 @@ export function inkPolygon(st: Stroke, f: number): string {
     .join(' ')
 }
 
-/** 笔杆方向：从笔尖指向羽毛（图标坐标），以及握笔处离笔尖的距离 */
-const AXIS: Pt = (() => {
-  const v: Pt = [560 - 950, 520 - 1073]
-  const l = Math.hypot(v[0], v[1])
-  return [v[0] / l, v[1] / l]
-})()
-const GRIP = 700
+/** 按固定时间步预先算出笔杆和羽毛的惯性，播放时只插值，低帧率下也不会越摆越大。 */
+export function quillMotion(mark: Stroke, { mStart, writeEnd, mEnd }: WritingTimeline) {
+  const steps = Math.ceil((mEnd * 240) / 1000)
+  const dt = mEnd / steps / 1000
+  let gripX = 0,
+    gripY = 0,
+    vx = 0,
+    vy = 0
+  let position = 0,
+    speed = 0,
+    bend = 0,
+    bendSpeed = 0
+  const poses = Array.from({ length: steps + 1 }, (_, i) => {
+    const t = (i * mEnd) / steps
+    const approach = clamp(t / mStart)
+    const u = clamp((t - mStart) / (writeEnd - mStart))
+    const rest = 1 - smooth((t - writeEnd) / (mEnd - writeEnd))
+    const section = progressAt(mark, 0.72 * u + 0.28 * smooth(u))
+    const [px, py] = pointAt(mark, section)
+    const lift = 1 - smooth(approach)
+    const arc = Math.sin(approach * Math.PI) ** 2
+    const x = px + 970 * lift + 85 * arc
+    const y = py - 162 * lift - 62 * arc
+    // 握笔处稍晚跟上笔尖，沿笔杆法线的偏移决定俯仰角度。
+    if (i === 0) {
+      gripX = x
+      gripY = y
+    }
+    const wrist = 19
+    vx += (wrist * wrist * (x - gripX) - 1.9 * wrist * vx) * dt
+    vy += (wrist * wrist * (y - gripY) - 1.9 * wrist * vy) * dt
+    gripX += vx * dt
+    gripY += vy * dt
+    const torque = (gripX - x) * 0.82 - (gripY - y) * 0.57
+    const angle = (5.8 * Math.tanh(torque / 132) - 9 * lift - 2.7 * Math.sin(Math.PI * u)) * rest
 
-/**
- * 笔身俯仰：握笔处只平滑地跟着书写的大致高度（约 0.2 秒跟上），笔尖比它高或低时笔身轻轻点头，一两度。
- * 最后一笔的后 20% 里逐渐归零，墨迹写完时笔正好在原图标的位置。
- * nibAt 的参数是从开始写 M 算起的毫秒数；返回“从页面时间到角度（弧度）”的函数。查表，不在每帧重算。
- */
-export function tiltCurve(nibAt: (msIntoM: number) => Pt, timing = TIMELINE): (t: number) => number {
-  const { mStart, mDur, mEnd } = timing
-  const step = 4
-  const omega = 5
-  const smooth: number[] = []
-  let y = nibAt(0)[1]
-  let v = 0
-  for (let s = 0; s <= mDur; s += step) {
-    const h = step / 1000
-    v += (omega * omega * (nibAt(s)[1] - y) - 2 * omega * v) * h
-    y += v * h
-    smooth.push(y)
-  }
-  const base = Math.atan2(AXIS[1], AXIS[0])
-  const fadeFrom = mStart + mDur * 0.8
-  return (t) => {
-    if (t <= mStart || t >= mEnd) return 0
-    const i = Math.min(smooth.length - 1, (t - mStart) / step)
-    const i0 = Math.floor(i)
-    const ys = smooth[i0] + (smooth[Math.min(i0 + 1, smooth.length - 1)] - smooth[i0]) * (i - i0)
-    const dy = (ys - nibAt(t - mStart)[1]) * 0.5
-    const ang = Math.atan2(AXIS[1] * GRIP + dy, AXIS[0] * GRIP) - base
-    return ang * (1 - easeInOut(clamp((t - fadeFrom) / (mEnd - fadeFrom), 0, 1)))
+    // 羽端在转向时滞后，限制尖角处的加速度，避免突然甩动。
+    const next = x * 0.79 - y * 0.61 + angle * 17.4
+    const velocity = i ? (next - position) / dt : 0
+    const acceleration = clamp((velocity - speed) / dt, -85000, 85000)
+    position = next
+    speed = velocity
+    const spring = 28
+    bendSpeed += (-acceleration * 0.87 - 1.58 * spring * bendSpeed - spring * spring * bend) * dt
+    bend += bendSpeed * dt
+    return { x, y, angle, section, opacity: smooth(approach * 3.25), bend: 46 * Math.tanh(bend / 46) * rest }
+  })
+  return (t: number) => {
+    const at = clamp(t / mEnd) * steps
+    const i = Math.floor(at)
+    const a = poses[i],
+      b = poses[Math.min(i + 1, steps)]
+    const mix = (key: keyof typeof a) => a[key] + (b[key] - a[key]) * (at - i)
+    return {
+      x: mix('x'),
+      y: mix('y'),
+      angle: mix('angle'),
+      opacity: mix('opacity'),
+      bend: mix('bend'),
+      section: t <= mStart ? 0 : mix('section'),
+    }
   }
 }
