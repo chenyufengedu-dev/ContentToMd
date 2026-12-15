@@ -79,7 +79,7 @@ import CropDialog from '../components/CropDialog.vue'
 
 const props = withDefaults(defineProps<{ config: Config; prompts: Prompts; active?: boolean }>(), { active: true })
 const emit = defineEmits<{
-  goSettings: []
+  goSettings: [missing?: ServiceKind[]]
   editPrompt: [Mode]
   configChanged: [Config]
   openNote: [path: string]
@@ -834,18 +834,20 @@ const hasTranscriptProgress = computed(
 )
 
 // 开始前检查需要的服务（方案第 8 节“没有配置所需服务”）
-const missingService = computed<ServiceKind | null>(() => {
+const requiredServices = computed<ServiceKind[]>(() => {
   // 只有读到声音后才知道是否需要转写，纯画面视频只需看图服务。
-  if (useFrames.value) return isServiceConfigured(props.config.services.vision) ? null : 'vision'
-  if (kind.value === '视频' && mode.value === '视觉收藏') return null
-  if (transcribed.value)
-    return mode.value === '提取内容' || isServiceConfigured(props.config.services.text) ? null : 'text'
-  if ((kind.value === '视频' || kind.value === '音频') && mode.value === '提取内容')
-    return isServiceConfigured(props.config.services.asr) ? null : 'asr'
-  const need: ServiceKind[] =
-    kind.value === '图片' ? ['vision'] : kind.value === '文字' || kind.value === '文档' ? ['text'] : ['asr', 'text']
-  return need.find((k) => !isServiceConfigured(props.config.services[k])) ?? null
+  if (useFrames.value) return ['vision']
+  if (kind.value === '视频' && mode.value === '视觉收藏') return []
+  if (transcribed.value) return mode.value === '提取内容' ? [] : ['text']
+  if ((kind.value === '视频' || kind.value === '音频') && mode.value === '提取内容') return ['asr']
+  if (kind.value === '图片') return ['vision']
+  if (kind.value === '文字' || kind.value === '文档') return ['text']
+  return ['asr', 'text']
 })
+const missingServices = computed(() =>
+  requiredServices.value.filter((k) => !isServiceConfigured(props.config.services[k])),
+)
+const missingService = computed(() => missingServices.value[0] ?? null)
 
 // ---------------- 处理 ----------------
 const error = ref<{ code?: ErrorCode; message: string; detail?: string } | null>(null)
@@ -1717,7 +1719,7 @@ onBeforeUnmount(() => {
               !hasContent ||
               (!missingService && !!lengthNotice)
             "
-            @click="missingService ? emit('goSettings') : start()"
+            @click="missingService ? emit('goSettings', missingServices) : start()"
           >
             <template v-if="missingService && hasContent">去配置服务</template>
             <template v-else

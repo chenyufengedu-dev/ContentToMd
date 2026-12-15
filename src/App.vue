@@ -3,7 +3,7 @@ import type { Mode } from './core/note'
 import { UNSAVED_CHANGES, LEAVE_CHANGES_WARNING } from './core/editMessages'
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
 import { vPageFade } from './components/pageFade'
-import { type Config, parseConfig, notesRoot } from './core/config'
+import { type Config, type ServiceKind, parseConfig, notesRoot } from './core/config'
 import {
   listEditRecoveries,
   readInterfaceFont,
@@ -492,6 +492,13 @@ onMounted(async () => {
   }
 })
 
+async function goToSettings(missing?: ServiceKind[]) {
+  page.value = 'settings'
+  if (!missing?.length) return
+  await nextTick()
+  await settings.value?.showServices(missing)
+}
+
 async function editFailedPrompt(mode: Mode) {
   page.value = 'settings'
   await nextTick()
@@ -574,7 +581,7 @@ async function markCelebrated() {
           :active="page === 'home'"
           :config="config"
           :prompts="prompts"
-          @go-settings="page = 'settings'"
+          @go-settings="goToSettings"
           @edit-prompt="editFailedPrompt"
           @config-changed="(c) => (config = c)"
           @open-note="openSavedNote"

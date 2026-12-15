@@ -20,7 +20,7 @@ defineProps<{
   /** 内容少的卡片（关于）：标题和内容上下居中对齐 */
   center?: boolean
 }>()
-const emit = defineEmits<{ activate: [] }>()
+const emit = defineEmits<{ activate: [fromTitle?: boolean] }>()
 
 /** 输入、切换选项和点击标签都留在原布局，避免焦点跟着卡片移动。 */
 function onCardClick(event: MouseEvent) {
@@ -66,7 +66,7 @@ const tab = computed(() =>
           class="title-text"
           data-part="title"
           :aria-expanded="open"
-          @click.stop="emit('activate')"
+          @click.stop="emit('activate', true)"
         >
           {{ title }}
         </button>

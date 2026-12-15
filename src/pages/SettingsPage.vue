@@ -54,6 +54,8 @@ import { formatYuan, keyId, summarize, type Price, type UsageRecord } from '../c
 import { DEFAULT_PROMPTS, editablePromptText, promptOverride, requiredPromptText } from '../core/defaultPrompts'
 import { fontFileId, loadImportedFont } from '../core/importedFont'
 import { MODES, type Mode, type Prompts } from '../core/note'
+import InfoTip from '../components/InfoTip.vue'
+import ServiceKeyLink from '../components/ServiceKeyLink.vue'
 import SettingCard from '../components/SettingCard.vue'
 // 关于卡片带书写动画的数据（约 110KB），用到才加载，不拖慢启动
 const AboutCard = defineAsyncComponent(() => import('../components/AboutCard.vue'))
@@ -69,9 +71,10 @@ const emit = defineEmits<{ saved: [Config]; pending: [boolean]; domainBusy: [boo
 // 在副本上编辑，点“保存设置”才写入
 const draft = reactive<Config>(JSON.parse(JSON.stringify(props.config)))
 const saved = ref(JSON.stringify(props.config))
+const savedServices = computed(() => (JSON.parse(saved.value) as Config).services)
 const dirty = computed(() => {
   const services = { ...draft.services }
-  for (const k of KINDS) services[k] = { ...services[k], apiKey: newKey[k].trim() || services[k].apiKey }
+  for (const k of KINDS) services[k] = effectiveService(k)
   return JSON.stringify({ ...draft, services }) !== saved.value
 })
 
@@ -470,7 +473,7 @@ const parsePrice = (raw: string) => {
   const value = Number(raw)
   return Number.isFinite(value) && value >= 0 ? value : NaN
 }
-const savedPrice = (k: ServiceKind) => (JSON.parse(saved.value) as Config).services[k].price
+const savedPrice = (k: ServiceKind) => savedServices.value[k].price
 /** 填的不是数字的那一项 */
 const priceError = (k: ServiceKind) => {
   const field = priceFields(k).find((f) => Number.isNaN(parsePrice(priceText[k][f.key])))
@@ -514,11 +517,11 @@ const open = ref<string | null>(null)
 /** 正在收回的卡片：收回动画放完之前，它的标签还留着往卡片里滑 */
 const closing = ref<string | null>(null)
 
-async function activate(id: string) {
-  if (open.value === id) return
+async function activate(id: string, fromTitle = false) {
+  if (open.value === id && !fromTitle) return
   const before = snapshot()
   closing.value = open.value
-  open.value = id
+  open.value = open.value === id ? null : id
   await nextTick()
   const done = animateSwitch(before, closing.value)
   // 标签缩回卡片的动画真正结束后才把它拿掉
@@ -766,6 +769,47 @@ async function selectVaultFolder() {
 // ---- 服务 ----
 // 密钥输入框只放新输入的值；留空表示沿用已保存的密钥
 const newKey = reactive<Record<ServiceKind, string>>({ text: '', vision: '', asr: '' })
+const SERVICE_HELP: Record<ServiceKind, string> = {
+  text: '用于整理文字、文档和音视频的转写内容。',
+  vision: '用于识别图片中的文字、分析图片和视频画面。',
+  asr: '将音频或视频中的说话内容转换成文字。',
+}
+function effectiveService(k: ServiceKind) {
+  const service = draft.services[k]
+  return { ...service, apiKey: newKey[k].trim() || service.apiKey }
+}
+function serviceState(k: ServiceKind) {
+  const current = effectiveService(k)
+  if (!isServiceConfigured(current)) return 'missing'
+  const previous = savedServices.value[k]
+  return current.baseUrl !== previous.baseUrl || current.model !== previous.model || current.apiKey !== previous.apiKey
+    ? 'pending'
+    : 'saved'
+}
+const stateLabels = { missing: '未配置', pending: '待保存', saved: '已保存' }
+
+const main = ref<HTMLElement>()
+const requested = ref<ServiceKind[]>([])
+const nextService = computed(() => requested.value.slice(1).find((k) => !isServiceConfigured(effectiveService(k))))
+async function showServices(missing: ServiceKind[]) {
+  const [k] = missing
+  if (!k) return
+  requested.value = missing
+  open.value = 'services'
+  await nextTick()
+  const group = main.value?.querySelector<HTMLElement>(`[data-service="${k}"]`)
+  if (!group) return
+  const service = draft.services[k]
+  const field = checkBaseUrl(service.baseUrl) ? 'address' : !service.model.trim() ? 'model' : 'key'
+  group.querySelector<HTMLInputElement>(`input[data-field="${field}"]`)?.focus({ preventScroll: true })
+  const scroller = group.closest('.app-body')
+  if (scroller) {
+    const rect = group.getBoundingClientRect()
+    scroller.scrollTop +=
+      rect.top - scroller.getBoundingClientRect().top - Math.max(0, (scroller.clientHeight - rect.height) / 2)
+  }
+}
+
 type TestState = { status: 'idle' | 'testing' | 'ok' | 'fail'; message?: string; detail?: string }
 const test = reactive<Record<ServiceKind, TestState>>({
   text: { status: 'idle' },
@@ -787,8 +831,7 @@ function cancelTest(k: ServiceKind) {
 }
 async function runTest(k: ServiceKind) {
   if (connectionTests[k]) return
-  applyKey(k)
-  const s = { ...draft.services[k] }
+  const s = effectiveService(k)
   if (!isServiceConfigured(s)) {
     test[k] = { status: 'fail', message: checkBaseUrl(s.baseUrl) ?? '请填写接口地址、模型名和密钥后再测试。' }
     return
@@ -807,7 +850,7 @@ async function runTest(k: ServiceKind) {
 }
 for (const k of KINDS) {
   watch(
-    () => [draft.services[k].baseUrl, draft.services[k].model, draft.services[k].apiKey, newKey[k]],
+    [() => draft.services[k].baseUrl, () => draft.services[k].model, () => effectiveService(k).apiKey],
     () => {
       cancelTest(k)
       test[k] = { status: 'idle' }
@@ -1065,6 +1108,51 @@ const pending = computed(() => dirty.value || KINDS.some((k) => priceError(k)))
 const barShown = computed(() => pending.value || props.firstRun || justSaved.value)
 onBeforeUnmount(() => window.clearTimeout(justSavedTimer))
 
+// 只在保存条实际遮住当前操作时挪动设置页。跟踪同组的测试结果和价格校验，避免给整个窗口永久留白。
+const saveBar = ref<HTMLElement>()
+const activeControl = ref<HTMLElement>()
+function trackControl(event: Event) {
+  if (!(event.target instanceof Element)) return
+  const control = event.target.closest<HTMLElement>('input, textarea, select, button')
+  activeControl.value = control && !control.closest('.save-bar, .title-text, .service-head') ? control : undefined
+}
+watch(
+  [saveBar, activeControl],
+  ([bar, control], _, onCleanup) => {
+    const scroller = bar?.closest('.app-body')
+    if (!bar || !control || !scroller || typeof ResizeObserver === 'undefined') return
+    const service = control.closest('.service')
+    const observer = new ResizeObserver(() => {
+      if (!control.isConnected || !barShown.value) return
+      const box = bar.getBoundingClientRect()
+      // 入场时有位移，按最终位置计算，避免动画结束后还挡住一小截。
+      const style = getComputedStyle(bar)
+      const bottom = window.innerHeight - parseFloat(style.bottom)
+      const top = bottom - box.height
+      const related =
+        control.closest('.price') || control.matches('.price-toggle')
+          ? service?.querySelector('.price')
+          : service?.querySelector('.row')
+      let delta = 0
+      for (const el of [control, service?.querySelector(':scope > .err'), related]) {
+        if (!el) continue
+        const r = el.getBoundingClientRect()
+        if (r.right > box.left && r.left < box.right && r.top < bottom && r.bottom > top)
+          delta = Math.max(delta, r.bottom - top)
+      }
+      if (delta > 0)
+        scroller.scrollBy({
+          top: Math.ceil(delta + parseFloat(style.paddingTop)),
+          behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth',
+        })
+    })
+    observer.observe(bar)
+    observer.observe(service ?? control)
+    onCleanup(() => observer.disconnect())
+  },
+  { flush: 'post' },
+)
+
 /** 撤销：恢复成上次保存的样子 */
 function revert() {
   if (domainBusy.value || saving.value) return
@@ -1163,7 +1251,7 @@ watch(
     ).domains
   },
 )
-defineExpose({ save, openPromptEditor, saving })
+defineExpose({ save, openPromptEditor, showServices, saving })
 
 const askClose = ref(false)
 async function saveAndClose() {
@@ -1196,7 +1284,14 @@ onMounted(() => {
 </script>
 
 <template>
-  <main class="settings" aria-label="设置">
+  <main
+    ref="main"
+    class="settings"
+    aria-label="设置"
+    @focusin="trackControl"
+    @input="trackControl"
+    @click="trackControl"
+  >
     <p v-if="firstRun" class="banner">请选择收藏库并配置三项模型服务，然后保存设置。</p>
 
     <SettingCard
@@ -1206,7 +1301,7 @@ onMounted(() => {
       :status="vaultStatus"
       :open="open === 'vault'"
       :closing="closing === 'vault'"
-      @activate="activate('vault')"
+      @activate="activate('vault', $event)"
     >
       <div class="vault-kinds" role="radiogroup" aria-label="收藏库方式">
         <span class="vault-thumb" :style="kindThumb" aria-hidden="true" />
@@ -1313,34 +1408,51 @@ onMounted(() => {
       desc="分别配置文字整理、看图理解和语音转写服务。"
       :open="open === 'services'"
       :closing="closing === 'services'"
-      @activate="activate('services')"
+      @activate="activate('services', $event)"
     >
-      <div v-for="k in KINDS" :key="k" class="service">
+      <div v-for="k in KINDS" :key="k" class="service" :data-service="k" :class="{ targeted: requested[0] === k }">
         <div class="service-head">
           <h3>{{ SERVICE_LABELS[k] }}</h3>
-          <span v-if="!isServiceConfigured(draft.services[k]) && !newKey[k]" class="tag-missing">未配置</span>
+          <InfoTip :text="SERVICE_HELP[k]" />
+          <span class="service-status" :class="serviceState(k)">{{ stateLabels[serviceState(k)] }}</span>
+          <button
+            v-if="requested[0] === k && nextService"
+            v-press
+            class="next-service"
+            @click="showServices([nextService, k])"
+          >
+            还需配置{{ SERVICE_LABELS[nextService] }}
+          </button>
         </div>
         <div class="fields">
           <label class="field">
             <span>接口地址</span>
-            <input v-model="draft.services[k].baseUrl" placeholder="https://api.example.com/v1" spellcheck="false" />
+            <input
+              v-model="draft.services[k].baseUrl"
+              data-field="address"
+              placeholder="https://api.example.com/v1"
+              spellcheck="false"
+            />
           </label>
           <label class="field">
             <span>模型名</span>
-            <input v-model="draft.services[k].model" spellcheck="false" />
+            <input v-model="draft.services[k].model" data-field="model" spellcheck="false" />
           </label>
-          <label class="field">
-            <span>密钥</span>
+          <div class="field">
+            <div class="key-heading">
+              <label :for="`service-key-${k}`">密钥</label>
+              <ServiceKeyLink :base-url="draft.services[k].baseUrl" compact />
+            </div>
             <input
+              :id="`service-key-${k}`"
               v-model="newKey[k]"
+              data-field="key"
               type="password"
               spellcheck="false"
               autocomplete="off"
-              :placeholder="
-                draft.services[k].apiKey ? `${maskKey(draft.services[k].apiKey)}（已保存）` : '输入服务商密钥'
-              "
+              :placeholder="draft.services[k].apiKey ? maskKey(draft.services[k].apiKey) : '输入服务商密钥'"
             />
-          </label>
+          </div>
         </div>
         <p v-if="draft.services[k].baseUrl.trim() && checkBaseUrl(draft.services[k].baseUrl)" class="err">
           {{ checkBaseUrl(draft.services[k].baseUrl) }}
@@ -1402,7 +1514,7 @@ onMounted(() => {
       desc="整理时 AI 会把内容放进合适的领域；没有合适的领域时，会在确认页建议新建一个。也可以在这里自己添加。"
       :open="open === 'domains'"
       :closing="closing === 'domains'"
-      @activate="activate('domains')"
+      @activate="activate('domains', $event)"
     >
       <ul class="domains" :inert="domainBusy || saving">
         <li v-for="d in draft.domains" :key="d.id">
@@ -1483,7 +1595,7 @@ onMounted(() => {
       desc="为每种整理方式选择指令。可以使用系统默认、编辑自定义指令或导入 Markdown 文件。"
       :open="open === 'prompts'"
       :closing="closing === 'prompts'"
-      @activate="activate('prompts')"
+      @activate="activate('prompts', $event)"
     >
       <div v-if="open === 'prompts'" class="settings-shortcuts">
         <button
@@ -1609,7 +1721,7 @@ onMounted(() => {
       desc="更改界面字体和正文标注样式。"
       :open="open === 'appearance'"
       :closing="closing === 'appearance'"
-      @activate="activate('appearance')"
+      @activate="activate('appearance', $event)"
     >
       <div v-if="open === 'appearance'" class="settings-shortcuts">
         <button type="button" class="settings-entry" @click.stop="openFontEditor">
@@ -1799,7 +1911,7 @@ onMounted(() => {
       title="隐私说明"
       :open="open === 'privacy'"
       :closing="closing === 'privacy'"
-      @activate="activate('privacy')"
+      @activate="activate('privacy', $event)"
     >
       <ul class="privacy">
         <li>整理时会按需向你配置的服务发送材料、本次要求、分享文字、领域名称和已有标签，用于整理和分类。</li>
@@ -1815,14 +1927,14 @@ onMounted(() => {
       center
       :open="open === 'about'"
       :closing="closing === 'about'"
-      @activate="activate('about')"
+      @activate="activate('about', $event)"
     >
       <AboutCard :open="open === 'about'" />
     </SettingCard>
 
     <!-- 保存条（Discord、Shopify 后台的做法）：有改动时从底部浮起，保存后显示“已保存”再落下；平时不出现 -->
     <Transition name="bar">
-      <div v-if="barShown" class="save-bar" role="status">
+      <div v-if="barShown" ref="saveBar" class="save-bar" role="status">
         <span v-if="saveError" class="err">保存失败：{{ saveError }}</span>
         <span v-else-if="justSaved && !pending" class="saved-ok"><Check :size="16" aria-hidden="true" />已保存</span>
         <span v-else class="bar-text">{{ firstRun && !pending ? '请完成配置后保存' : UNSAVED_CHANGES }}</span>
@@ -2244,15 +2356,49 @@ input:focus {
   border-radius: var(--radius-md);
   overflow-wrap: anywhere;
 }
-.missing .tag-missing,
+.service-status.missing,
 .path.missing {
   color: var(--warn);
 }
-.tag-missing {
+.service-status {
+  color: var(--muted);
+  font-size: var(--fs-xs);
+}
+.service-status.pending,
+.next-service {
+  color: var(--accent);
+}
+.next-service {
+  margin-left: auto;
+  height: auto;
+  padding: 0 var(--sp-1);
+  border: 0;
+  background: transparent;
+  font-size: var(--fs-xs);
+}
+.next-service:hover {
+  text-decoration: underline;
+}
+.key-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .targeted .service-head h3 {
+    animation: service-target 1.2s ease-out;
+  }
+}
+@keyframes service-target {
+  0%,
+  50% {
+    color: var(--accent);
+  }
+}
+.service-status.missing {
   padding: 0 var(--sp-2);
   background: var(--warn-bg);
   border-radius: var(--radius-pill);
-  font-size: var(--fs-xs);
 }
 
 /* ---- 收藏库：一组两选一的胶囊，下面按方式显示 ---- */

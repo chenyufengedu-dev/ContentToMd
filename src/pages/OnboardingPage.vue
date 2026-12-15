@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ServiceKeyLink from '../components/ServiceKeyLink.vue'
 import { computed, nextTick, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { Check, ChevronRight, ErrorCircle, Folder } from '../components/icons'
 import { vPress } from '../components/pressFeedback'
@@ -28,7 +29,6 @@ import {
   saveConfig,
   saveOnboarding,
   httpFetch,
-  openLink,
   guardClose,
   writeNote,
 } from '../shell/tauri'
@@ -353,13 +353,6 @@ async function openFolderPicker() {
     saveError.value = String(error)
   }
 }
-async function applyLink(url: string) {
-  try {
-    await openLink(url)
-  } catch (error) {
-    toast(String(error), { kind: 'error' })
-  }
-}
 let unguard: (() => void) | undefined
 let disposed = false
 onMounted(() => {
@@ -552,16 +545,7 @@ function chooseVault(path: string) {
                     <div class="provider-heading">
                       <h2>DeepSeek</h2>
                       <div class="key-application">
-                        <a
-                          v-press
-                          class="key-link"
-                          href="https://platform.deepseek.com/api_keys"
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          referrerpolicy="no-referrer"
-                          @click.prevent="applyLink('https://platform.deepseek.com/api_keys')"
-                          >去申请<ChevronRight :size="12"
-                        /></a>
+                        <ServiceKeyLink :base-url="recommendedServices.text.baseUrl" />
                         <p class="helper application-steps">{{ APPLICATION_STEPS }}</p>
                       </div>
                     </div>
@@ -605,16 +589,7 @@ function chooseVault(path: string) {
                         <div class="provider-heading">
                           <strong>硅基流动</strong>
                           <div class="key-application">
-                            <a
-                              v-press
-                              class="key-link"
-                              href="https://cloud.siliconflow.cn/account/ak"
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              referrerpolicy="no-referrer"
-                              @click.prevent="applyLink('https://cloud.siliconflow.cn/account/ak')"
-                              >去申请<ChevronRight :size="12"
-                            /></a>
+                            <ServiceKeyLink :base-url="recommendedServices.asr.baseUrl" />
                             <p class="helper application-steps">{{ APPLICATION_STEPS }}</p>
                           </div>
                         </div>
@@ -1157,16 +1132,6 @@ h1 {
   color: var(--fg-strong);
   margin: 0;
 }
-.key-link {
-  color: var(--accent);
-  text-decoration: none;
-  border-radius: var(--radius-sm);
-  padding: var(--sp-1) var(--sp-2);
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-1);
-  font-size: var(--fs-sm);
-}
 .key-application {
   display: flex;
   flex-direction: column;
@@ -1356,9 +1321,6 @@ input:focus-visible {
 .skip:hover:not(:disabled) {
   background: var(--hover-soft);
   color: var(--fg);
-}
-.key-link:hover {
-  background: var(--hover-soft);
 }
 .finish-action {
   position: absolute;

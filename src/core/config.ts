@@ -21,6 +21,14 @@ const DEFAULT_SERVICES: Record<ServiceKind, { baseUrl: string; model: string }> 
   asr: { baseUrl: 'https://api.siliconflow.cn/v1', model: 'FunAudioLLM/SenseVoiceSmall' },
 }
 
+// 仅为内置服务地址提供官方申请入口，自定义地址不猜测服务商。
+export function keyApplicationUrl(baseUrl: string) {
+  const url = baseUrl.trim().replace(/\/+$/, '')
+  if (url === DEFAULT_SERVICES.text.baseUrl) return 'https://platform.deepseek.com/api_keys'
+  if (url === DEFAULT_SERVICES.asr.baseUrl) return 'https://cloud.siliconflow.cn/account/ak'
+  return ''
+}
+
 const DEFAULT_DOMAINS = [{ id: OTHER_DOMAIN_ID, name: '其他' }]
 
 const serviceSchema = (kind: ServiceKind) =>

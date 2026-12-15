@@ -125,10 +125,10 @@ it('隐藏页有未处理内容时，先请求App显示新增页，再显示关�
   expect(root.textContent).toContain('关闭软件？')
 })
 it.each([
-  ['测试.txt', '尚未配置文字整理服务，请先完成配置。'],
-  ['测试.png', '尚未配置看图理解服务，请先完成配置。'],
-  ['测试.mp3', '尚未配置语音转写服务，请先完成配置。'],
-] as const)('缺少服务时%s显示设置主按钮，点击跳转而快捷键不触发', async (fileName, message) => {
+  ['测试.txt', '尚未配置文字整理服务，请先完成配置。', ['text']],
+  ['测试.png', '尚未配置看图理解服务，请先完成配置。', ['vision']],
+  ['测试.mp3', '尚未配置语音转写服务，请先完成配置。', ['asr', 'text']],
+] as const)('缺少服务时%s显示设置主按钮，点击跳转而快捷键不触发', async (fileName, message, missing) => {
   const { root, pick, config, goSettings } = await mount()
   config.services.text.apiKey = ''
   pick(fileName)
@@ -144,7 +144,7 @@ it.each([
   expect(goSettings).not.toHaveBeenCalled()
   expect(runJob).not.toHaveBeenCalled()
   button.click()
-  expect(goSettings).toHaveBeenCalledTimes(1)
+  expect(goSettings).toHaveBeenCalledExactlyOnceWith(missing)
   expect(runJob).not.toHaveBeenCalled()
 })
 

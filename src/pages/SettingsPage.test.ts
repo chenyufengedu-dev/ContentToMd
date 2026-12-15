@@ -114,6 +114,54 @@ it.each([0, 1, 2])('服务%s重新输入同一密钥不提示待保存，真正�
   expect(view.pending).toHaveBeenLastCalledWith(true)
   expect(saveConfig).not.toHaveBeenCalled()
 })
+it('从新增页定位首个缺少的服务，提示下一项，标题可收起且保留输入', async () => {
+  const { root, vm } = await mount()
+  await vm.showServices(['asr', 'text'])
+  const card = root.querySelector<HTMLElement>('[data-card=services]')!
+  const key = card.querySelector<HTMLInputElement>('[data-service=asr] input[type=password]')!
+  expect(document.activeElement).toBe(key)
+  expect(card.textContent).toContain('还需配置文字整理')
+  key.value = 'sample'
+  key.dispatchEvent(new Event('input', { bubbles: true }))
+  card.querySelector<HTMLButtonElement>('.next-service')!.click()
+  await nextTick()
+  expect(document.activeElement).toBe(card.querySelector('[data-service=text] input[type=password]'))
+  expect(card.querySelector('.next-service')).toBeNull()
+  card.querySelector<HTMLButtonElement>('.title-text')!.click()
+  await nextTick()
+  expect(card.classList.contains('open')).toBe(false)
+  expect(key.value).toBe('sample')
+  expect(testService).not.toHaveBeenCalled()
+})
+it('连接测试与保存状态分开，修改为自定义地址后不显示申请入口', async () => {
+  const { root, vm } = await mount()
+  const service = root.querySelector<HTMLElement>('.service')!
+  const key = service.querySelector<HTMLInputElement>('input[type=password]')!
+  const address = service.querySelector<HTMLInputElement>('input')!
+  const status = () => service.querySelector('.service-head')!.textContent
+  expect(status()).toContain('未配置')
+  expect(service.querySelector('a')?.href).toBe('https://platform.deepseek.com/api_keys')
+  key.value = 'isolated-test'
+  key.dispatchEvent(new Event('input', { bubbles: true }))
+  vi.mocked(testService).mockResolvedValueOnce()
+  service.querySelector<HTMLButtonElement>('.row button')!.click()
+  await vi.waitFor(() => expect(service.textContent).toContain('连接成功'))
+  expect(status()).toContain('待保存')
+  expect(key.placeholder).not.toContain('已保存')
+  expect(saveConfig).not.toHaveBeenCalled()
+  vi.mocked(saveConfig).mockRejectedValueOnce(new Error('保存失败'))
+  expect(await vm.save()).toBe(false)
+  expect(status()).toContain('待保存')
+  expect(await vm.save()).toBe(true)
+  expect(status()).toContain('已保存')
+  expect(vi.mocked(saveConfig).mock.lastCall![0].services.vision.apiKey).toBe('')
+  address.value = 'https://example.org/v1'
+  address.dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+  expect(service.querySelector('a')).toBeNull()
+  expect(status()).toContain('待保存')
+  expect(service.textContent).not.toContain('连接成功')
+})
 it('从领域列表移除缺失目录时显示删除色且只修改设置', async () => {
   const view = await mount(undefined, (config) => {
     config.domains[0].missing = true
