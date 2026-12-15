@@ -34,7 +34,7 @@ import {
   storeLabel,
 } from '../core/config'
 import { writeImage as storeImage, writeImages } from '../shell/noteImages'
-import type { Job, PartialNote } from '../core/pipeline'
+import { mediaSupplement, type Job, type PartialNote } from '../core/pipeline'
 import { resolveAttachment } from '../core/library'
 import { isLocalPath } from '../core/importNote'
 import {
@@ -142,6 +142,7 @@ const emit = defineEmits<{
   discard: []
   goSettings: []
   edited: [NoteDraft]
+  sourceChanged: [string]
   configChanged: [Config]
   updated: [string, string]
   fileConflict: []
@@ -165,18 +166,18 @@ const form = reactive({
   summary: start.summary,
 })
 const created = props.edit?.meta.created || today()
-/** 内容来自语音转写（只有音频、视频）；文字、文档、图片不是 */
-const mediaSource = computed(() =>
-  props.job.frameTimes?.length
-    ? props.job.transcript?.trim()
-      ? '语音与画面'
-      : '视频画面'
-    : props.job.frameTimes?.length === 0 && props.job.transcript
-      ? '仅语音（未选到画面）'
-      : props.job.type === '视频' && props.job.transcript === ''
-        ? '手动收藏'
-        : '语音转写',
-)
+const mediaSource = computed(() => {
+  const job = props.job
+  const extra = mediaSupplement(job)
+  if (job.frameTimes?.length) {
+    if (job.transcript?.trim()) return extra ? '语音、画面与补充文字' : '语音与画面'
+    return extra ? '视频画面与补充文字' : '视频画面'
+  }
+  if (job.type === '视频' && job.transcript === '') return extra ? '手动收藏（含补充文字）' : '手动收藏'
+  if (job.frameTimes?.length === 0 && job.transcript)
+    return extra ? '语音与补充文字（未选到画面）' : '仅语音（未选到画面）'
+  return extra ? '语音转写与补充文字' : '语音转写'
+})
 const fromSpeech = props.job.type === '音频' || props.job.type === '视频'
 const attachmentPicker = ref<HTMLInputElement>()
 const inlineImagePicker = ref<HTMLInputElement>()
@@ -223,6 +224,7 @@ async function revealMarkdown() {
 
 const sourceLink = ref(props.edit?.meta.source ?? props.job.source ?? '')
 const sourceEdit = ref<string | null>(null)
+const sourceChanged = computed(() => sourceEdit.value !== null && sourceEdit.value.trim() !== sourceLink.value)
 const sourceInput = ref<HTMLInputElement>()
 
 async function editSourceLink() {
@@ -235,7 +237,10 @@ async function editSourceLink() {
 
 function applySourceLink() {
   if (sourceEdit.value === null) return
-  sourceLink.value = sourceEdit.value.trim()
+  if (sourceChanged.value) {
+    sourceLink.value = sourceEdit.value.trim()
+    if (!props.edit) emit('sourceChanged', sourceLink.value)
+  }
   sourceEdit.value = null
 }
 
@@ -1486,6 +1491,11 @@ function chooseDomain(id: number, config = props.config) {
   rememberEdits()
 }
 const domainName = computed(() => (needsDomain.value ? '请重新选择领域' : (selectedDomain.value?.name ?? '其他')))
+// 改领域后、保存前，定位的仍是磁盘上的原文件。
+const currentFolder = computed(() => props.edit?.path.split('/').slice(0, -1).join(' / ') ?? '')
+const saveFolder = computed(() =>
+  props.edit && !currentFolder.value && domainName.value === '其他' ? '' : domainName.value,
+)
 
 function writeImage(title: string, root: string, picture: { file: File; crop: Rect | null }, index: number) {
   return storeImage(created, title, root, picture, index)
@@ -1729,6 +1739,7 @@ async function save(videoChoice?: boolean, copy = false, overwrite?: { expected:
     toast('保存位置已变更，请重新选择领域。', { kind: 'error' })
     return
   }
+  applySourceLink()
   if (props.edit && !dirty.value && !copy) return
   if (props.recoveryPaused) emit('acceptVersion')
   if (props.fileBlocked && !copy && !overwrite) {
@@ -1759,6 +1770,8 @@ async function save(videoChoice?: boolean, copy = false, overwrite?: { expected:
   const title = form.title.trim()
   const root = notesRoot(props.config)
   const domain = domainName.value
+  const source = sourceLink.value
+  const { platform = '', author = '' } = props.job
   const text = sourceMode.value ? sourceBody.value : editor.value.getText({ blockSeparator: '\n' })
   const submitted: NoteDraft = {
     ...d,
@@ -1838,9 +1851,9 @@ async function save(videoChoice?: boolean, copy = false, overwrite?: { expected:
       domain,
       type: props.job.type,
       mode: props.job.mode,
-      source: props.job.source ?? '',
-      platform: props.job.platform ?? '',
-      author: props.job.author ?? '',
+      source,
+      platform,
+      author,
       created,
       collectedAt: new Date().toISOString(),
       cover: images[0]?.path ?? '',
@@ -2528,10 +2541,10 @@ onBeforeUnmount(() => {
                   <dd>{{ job.mode }}</dd>
                 </div>
                 <div v-if="fromSpeech && !edit" class="fact">
-                  <dt><Mic :size="16" />内容来自</dt>
+                  <dt><Mic :size="16" />分析依据</dt>
                   <dd>{{ mediaSource }}</dd>
                 </div>
-                <div v-if="sourceLink || edit" class="fact" :class="{ 'editing-source': sourceEdit !== null }">
+                <div class="fact" :class="{ 'editing-source': sourceEdit !== null }">
                   <dt><Link2 :size="16" />来源链接</dt>
                   <dd class="file link-text">
                     <template v-if="sourceEdit !== null">
@@ -2552,10 +2565,8 @@ onBeforeUnmount(() => {
                         {{ sourceLink }}
                       </a>
                       <span v-else-if="sourceLink">{{ sourceLink }}</span>
-                      <button v-if="edit && sourceLink" v-press type="button" class="link" @click="copySourceLink">
-                        复制
-                      </button>
-                      <button v-if="edit" v-press type="button" class="link" @click="editSourceLink">
+                      <button v-if="sourceLink" v-press type="button" class="link" @click="copySourceLink">复制</button>
+                      <button v-press type="button" class="link" @click="editSourceLink">
                         {{ sourceLink ? '编辑' : '添加来源链接' }}
                       </button>
                     </template>
@@ -2670,18 +2681,30 @@ onBeforeUnmount(() => {
           class="save-to"
           :class="{ 'reveal-note': edit }"
           :type="edit ? 'button' : undefined"
-          :title="
-            edit
-              ? `在${systemFileManagerName}中显示「${storeLabel(config)} / ${domainName}」`
-              : `${storeLabel(config)} / ${domainName}`
+          :title="edit ? `在${systemFileManagerName}中显示这篇笔记` : `${storeLabel(config)} / ${saveFolder}`"
+          :aria-label="
+            edit ? `在${systemFileManagerName}中显示这篇笔记，${storeLabel(config)} / ${edit.path}` : undefined
           "
           :disabled="edit ? saving : undefined"
           @click="edit && revealMarkdown()"
         >
           <span v-if="edit" class="roll-icon" aria-hidden="true"><Folder :size="14" /><ExternalLink :size="14" /></span>
           <Folder v-else :size="14" aria-hidden="true" />
-          <span class="save-location">存到：{{ storeLabel(config) }}</span>
-          <span class="save-domain">/ {{ domainName }}</span>
+          <span class="save-location">
+            <span v-if="edit" class="roll-label" aria-hidden="true"><span>存到</span><span>定位</span></span>
+            <span v-else>存到</span><span>：</span>
+            <span class="store-name">{{ storeLabel(config) }}</span>
+          </span>
+          <span
+            v-if="saveFolder || currentFolder"
+            class="save-folders"
+            :class="{ moving: edit && currentFolder !== saveFolder }"
+          >
+            <span class="save-domain">{{ saveFolder ? '/ ' + saveFolder : '' }}</span>
+            <span v-if="edit && currentFolder !== saveFolder" class="reveal-domain">{{
+              currentFolder ? '/ ' + currentFolder : ''
+            }}</span>
+          </span>
         </component>
         <div v-if="edit" class="action-row">
           <button v-press="'tactile'" class="btn btn-secondary btn-delete" :disabled="saving" @click="requestRemove">
@@ -2690,7 +2713,7 @@ onBeforeUnmount(() => {
           <button
             v-press="'tactile'"
             class="btn btn-primary"
-            :disabled="saving || titleMissing || !dirty"
+            :disabled="saving || titleMissing || (!dirty && !sourceChanged)"
             @click="save()"
           >
             {{ saving ? '保存中…' : saveError ? '重新保存' : '保存修改' }}<span class="kbd">{{ saveShortcut }}</span>
@@ -4264,20 +4287,31 @@ button.reference-add:hover:not(:disabled) {
   background: none;
   transition: color var(--ease);
 }
-.save-to.reveal-note:hover:not(:disabled) {
+.save-to.reveal-note:is(:hover, :focus-visible):not(:disabled) {
   background: none;
   color: var(--accent);
 }
 /* 像里程表数字一样上下滚：平时是文件夹，悬停或键盘聚焦时往上滚到“打开”，离开滚回来 */
-.roll-icon {
+.roll-icon,
+.roll-label {
   flex: none;
   display: flex;
   flex-direction: column;
-  width: 14px;
-  height: 14px;
   overflow: hidden;
 }
-.reveal-note:is(:hover, :focus-visible):not(:disabled) .roll-icon svg {
+.roll-icon {
+  width: 14px;
+  height: 14px;
+}
+.roll-label {
+  height: 1.5em;
+  line-height: 1.5;
+}
+.roll-label > span {
+  flex: none;
+}
+.reveal-note:is(:hover, :focus-visible):not(:disabled) .roll-icon svg,
+.reveal-note:is(:hover, :focus-visible):not(:disabled) .roll-label > span {
   transform: translateY(-100%);
 }
 /* 文件夹自带的悬停动画会和滚动叠在一起 */
@@ -4285,7 +4319,8 @@ button.reference-add:hover:not(:disabled) {
   animation: none !important;
 }
 @media (prefers-reduced-motion: no-preference) {
-  .roll-icon svg {
+  .roll-icon svg,
+  .roll-label > span {
     transition: transform 280ms cubic-bezier(0.2, 0, 0, 1);
   }
 }
@@ -4293,17 +4328,34 @@ button.reference-add:hover:not(:disabled) {
   flex: none;
 }
 .save-location {
+  display: flex;
+  align-items: center;
   min-width: 0;
+  white-space: nowrap;
+}
+.store-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* 两个目录共用一格，悬停前后按较长的目录留位，图标和库名都不移动。 */
+.save-folders {
+  display: grid;
+  flex: none;
+  max-width: 50%;
+}
+.save-folders > span {
+  grid-area: 1 / 1;
+  text-align: left;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.save-domain {
-  flex: none;
-  max-width: 50%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+.reveal-domain,
+.reveal-note:is(:hover, :focus-visible):not(:disabled) .moving .save-domain {
+  visibility: hidden;
+}
+.reveal-note:is(:hover, :focus-visible):not(:disabled) .reveal-domain {
+  visibility: visible;
 }
 .save-fail {
   display: flex;

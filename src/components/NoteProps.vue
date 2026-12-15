@@ -115,8 +115,8 @@ const removeKeyword = (k: string) => (keywords.value = keywords.value.filter((x)
 
 const TIPS = {
   domain: '决定笔记存入哪个领域文件夹。',
-  tags: '用于分类和筛选，角标表示新标签。',
-  keywords: '用于搜索这篇笔记。',
+  tags: '在收藏库点击标签可筛选笔记，角标表示新标签。',
+  keywords: '在收藏库搜索这些词，即使正文中没有，也能找到这篇笔记。',
 }
 </script>
 
@@ -138,6 +138,7 @@ const TIPS = {
     <div class="field">
       <div class="field-head">
         <span class="label">标签</span>
+        <span class="purpose">用于筛选</span>
         <InfoTip :text="TIPS.tags" />
       </div>
       <p v-if="preservedLabels?.includes('tags')" class="warn">按原文件保留，可在外部编辑器修改。</p>
@@ -179,6 +180,7 @@ const TIPS = {
     <div class="field">
       <div class="field-head">
         <span class="label">关键词</span>
+        <span class="purpose">用于搜索</span>
         <InfoTip :text="TIPS.keywords" />
       </div>
       <p v-if="preservedLabels?.includes('keywords')" class="warn">按原文件保留，可在外部编辑器修改。</p>
@@ -324,6 +326,10 @@ const TIPS = {
   gap: var(--sp-1);
   margin-bottom: var(--sp-2);
   font-size: var(--fs-md);
+}
+.purpose {
+  color: var(--faint);
+  font-size: var(--fs-sm);
 }
 .chip {
   height: var(--h-sm);

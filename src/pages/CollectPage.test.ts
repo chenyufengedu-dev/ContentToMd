@@ -4,7 +4,7 @@ import { createApp, h, nextTick, reactive, type App } from 'vue'
 import type * as DocText from '../core/docText'
 import type * as Pipeline from '../core/pipeline'
 import CollectPage from './CollectPage.vue'
-import { defaultConfig, OTHER_DOMAIN_ID } from '../core/config'
+import { collectionSnapshot, defaultConfig, OTHER_DOMAIN_ID } from '../core/config'
 import { DEFAULT_PROMPTS } from '../core/defaultPrompts'
 import { readDocx, readPdf } from '../core/docText'
 import * as videoFrames from '../core/videoFrames'
@@ -887,6 +887,53 @@ function clickButton(root: HTMLElement, label: string) {
   if (!btn) throw Error('缺少按钮' + label)
   btn.click()
 }
+it('首次整理补上来源后可从草稿恢复，保存采用最后输入的链接且不重新整理', async () => {
+  const job = newJob('摄影.mp3', '音频', '要点提炼')
+  job.steps.forEach((step) => (step.status = 'done'))
+  job.transcript = '原文'
+  job.supplement = '补充说明'
+  job.collection = collectionSnapshot(defaultConfig())
+  job.draft = {
+    title: '摄影',
+    domainId: OTHER_DOMAIN_ID,
+    tags: [],
+    keywords: [],
+    summary: '',
+    body: '正文',
+    image_captions: [],
+  }
+  async function resume(draft: Pipeline.Job) {
+    vi.mocked(loadDraft).mockResolvedValueOnce({ data: toDraft(draft).data, files: {} })
+    const { root } = await mount()
+    clickButton(root, '继续')
+    await flush()
+    return root
+  }
+  async function change(root: HTMLElement, action: string, url: string) {
+    clickButton(root, action)
+    await flush()
+    const input = root.querySelector<HTMLInputElement>('.link-text input')!
+    input.value = url
+    input.dispatchEvent(new Event('input'))
+    await flush()
+  }
+  const first = await resume(job)
+  await change(first, '添加来源链接', ' https://example.com/first  ')
+  clickButton(first, '确定')
+  await flush()
+  const saved = vi.mocked(saveDraft).mock.lastCall![0]
+  expect(saved.source).toBe('https://example.com/first')
+  app?.unmount()
+  const restored = await resume(saved)
+  expect(restored.querySelector('.facts')?.textContent).toContain('分析依据语音转写与补充文字')
+  expect(restored.querySelector('.link-text a')?.getAttribute('href')).toBe('https://example.com/first')
+  await change(restored, '编辑', 'https://example.com/final')
+  restored.querySelector<HTMLButtonElement>('.action-row .btn-primary')!.click()
+  await vi.waitFor(() => expect(writeNote).toHaveBeenCalledOnce())
+  expect(vi.mocked(writeNote).mock.calls[0][3]).toContain('source: "https://example.com/final"')
+  expect(runJob).not.toHaveBeenCalled()
+})
+
 it('旧草稿未确认放弃不能被新任务替换', async () => {
   const old = newTextJob('甲.txt', '原文', '原文精修')
   old.steps[0].status = 'done'

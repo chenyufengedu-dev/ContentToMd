@@ -563,7 +563,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
   },
 }
 
-function mediaSupplement(job: Job) {
+export function mediaSupplement(job: Job) {
   return (job.type === '视频' || job.type === '音频') && job.mode !== '提取内容' && job.mode !== '导入笔记'
     ? (job.supplement?.trim() ?? '')
     : ''

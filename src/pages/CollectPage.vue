@@ -1217,6 +1217,20 @@ let disposed = false
 
 // ---------------- 保存后 ----------------
 const saved = ref<SavedNote | null>(null)
+function onSourceChanged(link: string) {
+  const current = job.value
+  if (!current) return
+  current.source = link
+  source.value = link
+  // 分享文字中的平台和作者只对应原链接。单独导入的作者不受影响。
+  if (current.shareText) {
+    if (parseShareText(current.shareText)?.author) current.author = ''
+    current.platform = ''
+    current.shareText = ''
+  }
+  share.value = null
+  keepDraft()
+}
 function onEdited(edits: NoteDraft) {
   if (!job.value) return
   job.value.edits = edits
@@ -1345,6 +1359,7 @@ onBeforeUnmount(() => {
       :existing-tags="existingTags"
       @saved="onSaved"
       @edited="onEdited"
+      @source-changed="onSourceChanged"
       @go-settings="emit('goSettings')"
       @config-changed="(c) => emit('configChanged', c)"
       @discard="next"

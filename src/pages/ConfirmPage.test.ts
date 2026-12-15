@@ -252,7 +252,13 @@ it('从笔记属性定位 Markdown，并用系统默认播放器打开已保留�
     undefined,
     '../附件/2026-12/网页动效.mp4',
   )
-  view.root.querySelector<HTMLButtonElement>('.reveal-note')!.click()
+  const reveal = view.root.querySelector<HTMLButtonElement>('.reveal-note')!
+  view.config.domains[0].name = '新领域'
+  await nextTick()
+  expect(reveal.querySelector('.save-domain')?.textContent).toContain('新领域')
+  expect(reveal.querySelector('.reveal-domain')?.textContent).toContain('为人处世')
+  expect(reveal.textContent).toContain('定位')
+  reveal.click()
   expect(revealNoteFile).toHaveBeenCalledWith('', '为人处世/旧标题.md')
   const attachment = view.root.querySelector<HTMLButtonElement>('.note-attachments .attachment-open')!
   expect(attachment.textContent?.trim()).toBe('网页动效.mp4')
