@@ -269,6 +269,7 @@ it('强制更新下载失败可重试，Esc 不能跳过', async () => {
   document.querySelector('.dialog')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
   await settle()
   expect(document.querySelector('.dialog')?.textContent).toContain('前往 GitHub 下载')
+  expect(document.querySelector('.dialog')?.textContent).toContain('更新下载失败，请检查网络连接。')
   expect(install).not.toHaveBeenCalled()
   document.querySelector<HTMLButtonElement>('.dialog button.primary')!.click()
   await settle()
@@ -300,8 +301,8 @@ it('有未保存内容时不下载更新，保存后可以继续', async () => {
   }
 })
 
-it.each(['normal', 'recommended'] as const)(
-  '%s 更新下载中点稍后，中止下载，迟到的完成回调也不能触发安装',
+it.each(['normal', 'recommended', 'required'] as const)(
+  '%s 更新下载中只有取消下载，迟到的完成回调不能触发安装',
   async (level) => {
     updateLevel = level
     vi.mocked(loadConfigJson).mockResolvedValueOnce(JSON.stringify(defaultConfig()))
@@ -319,14 +320,20 @@ it.each(['normal', 'recommended'] as const)(
     document.querySelector<HTMLButtonElement>('.dialog button.primary')!.click()
     await settle()
     expect(download).toHaveBeenCalledOnce()
+    expect(document.querySelector('.dialog h2')?.textContent).toBe('正在下载更新')
+    expect([...document.querySelectorAll('.dialog button')].map((b) => b.textContent)).toEqual(['取消下载'])
     document.querySelector<HTMLButtonElement>('.dialog button.soft')!.click()
     await settle()
-    expect(document.querySelector('.dialog')).toBeNull()
     finish()
     await settle()
     expect(install).not.toHaveBeenCalled()
     expect(download.mock.calls[0][1].signal.aborted).toBe(true)
-    open.click()
+    if (level === 'required') {
+      expect(document.querySelector('.dialog')?.textContent).toContain('需要更新才能继续使用')
+    } else {
+      expect(document.querySelector('.dialog')).toBeNull()
+      open.click()
+    }
     await settle()
     document.querySelector<HTMLButtonElement>('.dialog button.primary')!.click()
     await settle()
@@ -334,3 +341,34 @@ it.each(['normal', 'recommended'] as const)(
     expect(install).toHaveBeenCalledOnce()
   },
 )
+
+it('安装期间无按钮，Esc 和遮罩无法关闭，安装失败可直接重试', async () => {
+  vi.mocked(loadConfigJson).mockResolvedValueOnce(JSON.stringify(defaultConfig()))
+  let fail = () => {}
+  install.mockImplementationOnce(
+    () =>
+      new Promise<void>((_, reject) => {
+        fail = () => reject(new Error('install'))
+      }),
+  )
+  await mount()
+  document.querySelector<HTMLButtonElement>('[data-test=update-link]')!.click()
+  await settle()
+  document.querySelector<HTMLButtonElement>('.dialog button.primary')!.click()
+  await settle()
+  expect(document.querySelector('.dialog h2')?.textContent).toBe('正在安装更新')
+  expect(document.querySelector('.dialog button')).toBeNull()
+  document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  document.querySelector<HTMLElement>('.mask')!.click()
+  await settle()
+  expect(document.querySelector('.dialog')?.textContent).toContain('安装完成后将自动重启')
+  fail()
+  await settle()
+  expect(document.querySelector('.dialog')?.textContent).toContain('更新安装失败')
+  const retry = document.querySelector<HTMLButtonElement>('.dialog button.primary')!
+  expect(retry.textContent).toBe('重试')
+  retry.click()
+  await settle()
+  expect(download).toHaveBeenCalledOnce()
+  expect(install).toHaveBeenCalledTimes(2)
+})

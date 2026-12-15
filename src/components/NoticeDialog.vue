@@ -2,7 +2,7 @@
 // 居中的小提示框（设计稿：设计稿/确认页/定稿-保存失败弹窗.webp、定稿-关闭确认弹窗.webp）：
 // 细线图标 + 标题，几行说明，右下两个按钮。出错时图标和标题是红色，其他时候墨黑。Esc、点遮罩等于点左边按钮
 import { vPress } from './pressFeedback'
-import { ref, useId } from 'vue'
+import { ref, useId, watch } from 'vue'
 import { useModal } from './useModal'
 import { CircleAlert, Info, X } from './icons'
 
@@ -17,6 +17,8 @@ const props = defineProps<{
   okDisabled?: boolean
   danger?: boolean
   busy?: boolean
+  /** 安装等不能中断的阶段，隐藏操作并保留弹窗焦点。 */
+  hideActions?: boolean
   neutralText?: string
   groupActions?: boolean
   /** Esc和遮罩仍走保留内容的neutral回调，不要求显示第三个按钮。 */
@@ -25,7 +27,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ cancel: []; ok: []; neutral: [] }>()
 const dismiss = () => {
-  if (!props.busy) {
+  if (!props.busy && !props.hideActions) {
     if (props.neutralText || props.dismissToNeutral) emit('neutral')
     else emit('cancel')
   }
@@ -34,6 +36,12 @@ const dismiss = () => {
 const dialog = ref<HTMLElement>()
 const titleId = useId()
 useModal(dialog, dismiss)
+watch(
+  () => props.hideActions,
+  (hidden) => {
+    if (hidden) dialog.value?.focus({ preventScroll: true })
+  },
+)
 </script>
 
 <template>
@@ -44,7 +52,7 @@ useModal(dialog, dismiss)
           <component :is="tone === 'error' ? CircleAlert : Info" :size="20" aria-hidden="true" />{{ title }}
         </h2>
         <button
-          v-if="closeInHeader"
+          v-if="closeInHeader && !hideActions"
           v-press="'icon'"
           class="dialog-close"
           type="button"
@@ -56,7 +64,7 @@ useModal(dialog, dismiss)
         </button>
       </header>
       <div class="body"><slot /></div>
-      <div v-if="!closeInHeader || okText || neutralText" class="buttons">
+      <div v-if="!hideActions && (!closeInHeader || okText || neutralText)" class="buttons">
         <button
           v-if="neutralText"
           v-press

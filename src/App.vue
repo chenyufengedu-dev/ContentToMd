@@ -138,7 +138,7 @@ provide(updateKey, {
       toast('请先完成当前任务或保存更改，再更新。')
       return
     }
-    if (!downloadingUpdate.value) updateDownloadFailed.value = false
+    if (!downloadingUpdate.value) updateFailed.value = false
     showUpdate()
   },
 })
@@ -152,7 +152,17 @@ const downloadTotal = ref<number>()
 const updatePercent = computed(() =>
   downloadTotal.value ? Math.min(100, (downloadedBytes.value / downloadTotal.value) * 100) : 0,
 )
-const updateDownloadFailed = ref(false)
+const updateFailed = ref(false)
+const updateTitle = computed(() => {
+  if (installingUpdate.value) return '正在安装更新'
+  if (downloadingUpdate.value) return '正在下载更新'
+  return requiredUpdate.value ? '需要更新才能继续使用' : '发现新版本'
+})
+const updateCancelText = computed(() => {
+  if (downloadingUpdate.value) return '取消下载'
+  if (requiredUpdate.value) return '退出软件'
+  return update.value?.level === 'recommended' ? '稍后提醒' : '稍后'
+})
 
 function hasPendingUpdateChanges() {
   return (
@@ -189,7 +199,7 @@ function promptWhenIdle() {
 watch(
   update,
   (next, previous) => {
-    updateDownloadFailed.value = false
+    updateFailed.value = false
     updateDownloaded.value = false
     if (next?.version !== previous?.version) {
       postponed = 0
@@ -220,11 +230,12 @@ onBeforeUnmount(() => {
 
 function dismissUpdate() {
   if (installingUpdate.value) return
+  activeDownload?.abort()
   if (requiredUpdate.value) {
-    void closeWindow()
+    // 取消下载后仍须更新，只有在更新提示中选择「退出软件」才退出。
+    if (!downloadingUpdate.value) void closeWindow()
     return
   }
-  activeDownload?.abort()
   if (update.value?.level === 'recommended') {
     postponed = Date.now()
     try {
@@ -262,7 +273,7 @@ async function recheckUpdate() {
 
 async function downloadUpdate() {
   if (!update.value || downloadingUpdate.value) return
-  updateDownloadFailed.value = false
+  updateFailed.value = false
   if (hasPendingUpdateChanges()) {
     toast('请先保存或放弃当前内容，再更新。')
     return
@@ -280,7 +291,9 @@ async function downloadUpdate() {
         if (controller.signal.aborted) return
         downloadedBytes.value = step * 5
       }
-      await new Promise<void>((resolve) => window.setTimeout(resolve, 200))
+      updateDownloaded.value = true
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 800))
+      updateDownloaded.value = false
       if (controller.signal.aborted) return
       toast('模拟更新完成。')
       updateVisible.value = false
@@ -303,7 +316,7 @@ async function downloadUpdate() {
     updateVisible.value = false
     if (isMac) await restartAfterUpdate()
   } catch {
-    if (!controller.signal.aborted) updateDownloadFailed.value = true
+    if (!controller.signal.aborted) updateFailed.value = true
   } finally {
     activeDownload = undefined
     downloadingUpdate.value = false
@@ -583,39 +596,41 @@ async function markCelebrated() {
     />
     <NoticeDialog
       v-if="updateVisible && update"
-      :title="requiredUpdate ? '需要更新才能继续使用' : '发现新版本'"
-      :cancel-text="requiredUpdate ? '退出软件' : update.level === 'recommended' ? '稍后提醒' : '稍后'"
+      :title="updateTitle"
+      :cancel-text="updateCancelText"
+      :hide-actions="installingUpdate"
       :dismiss-to-neutral="requiredUpdate"
-      :busy="installingUpdate || (requiredUpdate && (downloadingUpdate || recheckingUpdate))"
-      :ok-text="
-        downloadingUpdate ? undefined : updateDownloadFailed ? '重试' : updateDownloaded ? '安装更新' : '下载并安装'
-      "
+      :busy="installingUpdate || recheckingUpdate"
+      :ok-text="downloadingUpdate ? undefined : updateFailed ? '重试' : updateDownloaded ? '安装更新' : '下载并安装'"
       @cancel="dismissUpdate"
       @ok="downloadUpdate"
     >
-      <p>当前版本 v{{ update.current }}，最新版本 v{{ update.version }}。</p>
       <template v-if="downloadingUpdate">
-        <p role="status">
-          {{ updateDownloaded ? '正在安装更新…' : downloadedBytes ? '正在下载安装包…' : '正在连接下载服务器…' }}
+        <p v-if="!installingUpdate" role="status">
           {{
             downloadTotal
-              ? Math.min(100, Math.floor((downloadedBytes / downloadTotal) * 100)) + '%'
-              : (downloadedBytes / 1048576).toFixed(1) + ' MB'
+              ? Math.floor(updatePercent) + '%'
+              : downloadedBytes
+                ? (downloadedBytes / 1048576).toFixed(1) + ' MB'
+                : '正在连接下载服务器…'
           }}
         </p>
         <div
-          v-if="downloadTotal"
+          v-if="downloadTotal || installingUpdate"
           class="update-progress"
           role="progressbar"
-          aria-label="安装包下载进度"
-          :aria-valuenow="updatePercent"
+          :aria-label="installingUpdate ? '正在安装更新' : '安装包下载进度'"
+          :aria-valuenow="installingUpdate ? undefined : updatePercent"
         >
-          <div class="update-progress-fill" :style="{ width: updatePercent + '%' }" />
+          <div class="update-progress-fill" :style="{ width: installingUpdate ? '100%' : updatePercent + '%' }" />
         </div>
+        <p v-if="installingUpdate" role="status">安装完成后将自动重启。</p>
       </template>
-      <p v-if="updateDownloadFailed" role="status">
-        更新失败，请重试或<button class="link" @click="manualDownload">前往 GitHub 下载</button>。
+      <p v-else-if="updateFailed" role="status">
+        {{ updateDownloaded ? '更新安装失败，请重试。' : '更新下载失败，请检查网络连接。' }}
+        <button class="link" @click="manualDownload">前往 GitHub 下载</button>
       </p>
+      <p v-else>当前版本 v{{ update.current }}，最新版本 v{{ update.version }}。</p>
       <button
         v-if="requiredUpdate && !downloadingUpdate"
         class="link"
@@ -624,7 +639,7 @@ async function markCelebrated() {
       >
         {{ recheckingUpdate ? '正在检查更新…' : '重新检查更新' }}
       </button>
-      <p v-if="update.notes" class="update-notes">{{ update.notes }}</p>
+      <p v-if="!downloadingUpdate && !updateFailed && update.notes" class="update-notes">{{ update.notes }}</p>
     </NoticeDialog>
     <NoticeDialog
       v-if="pendingPage"
