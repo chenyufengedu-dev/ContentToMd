@@ -191,7 +191,11 @@ it('裁剪手柄可键盘缩放和移动，边界受限，完成才提交', asyn
   required<HTMLButtonElement>('.buttons .primary').click()
   expect(done.mock.lastCall?.[0][0].w).toBe(24)
 })
-it('打开裁剪后直接按方向键生效，点击手柄切换键盘目标，窗口变化不抢焦点', async () => {
+it('打开裁剪后直接按方向键生效，点击手柄切换键盘目标，窗口变化不抢焦点', async ({ onTestFinished }) => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  onTestFinished(() => {
+    vi.useRealTimers()
+  })
   const done = vi.fn()
   mount(() =>
     h(CropDialog, {
@@ -208,6 +212,8 @@ it('打开裁剪后直接按方向键生效，点击手柄切换键盘目标，�
   await nextTick()
   const move = required<HTMLButtonElement>('.move')
   expect(document.activeElement).toBe(move)
+  // 模拟渲染完成后的下一次操作。同一毫秒内，Vue 会把经过父层捕获的事件当作早于手柄绑定。
+  vi.setSystemTime(Date.now() + 1)
   key(required(':focus'), 'ArrowDown')
   const left = required<HTMLButtonElement>('.handle.w')
   Object.defineProperty(left, 'setPointerCapture', { value: vi.fn() })
