@@ -153,7 +153,8 @@ const PAGES: { id: Page; label: string }[] = [
   width: 80px;
   height: var(--nav-item-height);
   border-radius: var(--radius-pill);
-  background: var(--accent-soft);
+  background: var(--card);
+  box-shadow: var(--shadow-card);
   transform: translateX(calc(var(--i) * (80px + 2px)));
   transition: transform 260ms cubic-bezier(0.2, 0, 0, 1);
 }
@@ -184,7 +185,7 @@ const PAGES: { id: Page; label: string }[] = [
   color: var(--fg-strong);
 }
 .nav-item[aria-current='page'] {
-  color: var(--accent);
+  color: var(--fg-strong);
   font-weight: var(--fw-label);
 }
 .window-controls {

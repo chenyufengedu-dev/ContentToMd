@@ -1097,7 +1097,8 @@ h1 {
   width: calc((100% - 2 * var(--mode-pad) - var(--mode-gap)) / 2);
   height: var(--h-xs);
   border-radius: var(--radius-pill);
-  background: var(--accent-soft);
+  background: var(--card);
+  box-shadow: var(--shadow-card);
   transform: translateX(calc(var(--i) * (100% + var(--mode-gap))));
   transition: transform 260ms var(--motion-ease-out);
 }

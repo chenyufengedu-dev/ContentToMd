@@ -2418,7 +2418,8 @@ input:focus {
   left: 0;
   height: var(--h-xs);
   border-radius: var(--radius-pill);
-  background: var(--accent-soft);
+  background: var(--card);
+  box-shadow: var(--shadow-card);
   transition:
     transform 260ms cubic-bezier(0.2, 0, 0, 1),
     width 260ms cubic-bezier(0.2, 0, 0, 1);
