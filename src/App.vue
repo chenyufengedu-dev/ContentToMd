@@ -30,6 +30,7 @@ import SettingsPage from './pages/SettingsPage.vue'
 import CollectPage from './pages/CollectPage.vue'
 import TitleBar, { type Page } from './components/TitleBar.vue'
 import { isMac, trashName } from './shell/platform'
+import type { LibraryPreview } from './core/library'
 import LibraryPage from './pages/LibraryPage.vue'
 import NotePage from './pages/NotePage.vue'
 import NoticeDialog from './components/NoticeDialog.vue'
@@ -85,6 +86,7 @@ const vaultMissing = ref(false)
 const activeNote = shallowRef<{ path: string; tags?: string[] }>()
 const notePath = computed(() => activeNote.value?.path)
 const noteDirty = ref(false)
+const libraryPreview = shallowRef<LibraryPreview>()
 const library = ref<InstanceType<typeof LibraryPage>>()
 const notePage = ref<InstanceType<typeof NotePage>>()
 const settings = ref<InstanceType<typeof SettingsPage>>()
@@ -337,6 +339,7 @@ onBeforeUnmount(() => window.removeEventListener('focus', refreshLibraryOnFocus)
 
 const watchedRoot = computed(() => (config.value?.vaultPath && !vaultMissing.value ? notesRoot(config.value) : ''))
 watch(watchedRoot, (root, _old, cleanup) => {
+  libraryPreview.value = undefined
   let active = true
   let stop: (() => void) | undefined
   cleanup(() => {
@@ -546,8 +549,10 @@ async function markCelebrated() {
           v-if="!notePath || activeNote?.tags"
           v-show="!notePath"
           ref="library"
+          :preview="libraryPreview"
           :hidden-for-note="!!notePath"
           :config="config"
+          @preview="libraryPreview = $event"
           @go-home="page = 'home'"
           @go-settings="page = 'settings'"
           @open="openSavedNote"
