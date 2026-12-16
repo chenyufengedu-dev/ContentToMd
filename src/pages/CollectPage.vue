@@ -64,13 +64,14 @@ import {
   CircleAlert,
   Clock,
   FilePlus2,
-  FileText,
+  ImportNote,
   Link2,
   ModeExtract,
   ModeKeyPoints,
   ModeRefine,
   ModeVisual,
   Pencil,
+  TextInput,
   Upload,
   X,
 } from '../components/icons'
@@ -1566,7 +1567,7 @@ onBeforeUnmount(() => {
             <div class="drop-actions">
               <button v-press class="upload" @click.stop="fileInput?.click()"><Upload :size="17" />上传文件</button>
               <button ref="postTrigger" v-press class="enter-text" @click.stop="openPost">
-                <Pencil :size="17" />输入文字
+                <TextInput :size="17" />输入文字
               </button>
             </div>
             <span class="kinds" aria-label="支持音视频、截图、md / txt、pdf / docx">
@@ -1718,7 +1719,7 @@ onBeforeUnmount(() => {
               title="导入你写好的笔记：正文不改，只补标签和摘要"
               @click="chooseImport"
             >
-              <FileText :size="17" aria-hidden="true" />导入笔记
+              <ImportNote :size="17" aria-hidden="true" />导入笔记
             </button>
           </div>
           <div v-if="fileType === '视频'" class="frame-row">

@@ -124,7 +124,17 @@ function parts(step: Job['steps'][number]) {
 
       <ol class="steps">
         <li v-for="s in visibleSteps" :key="s.id" class="step" :class="s.status">
-          <svg class="ring" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" /></svg>
+          <svg class="ring" viewBox="0 0 16 16" aria-hidden="true">
+            <circle cx="8" cy="8" r="6" />
+            <path
+              v-if="s.status === 'running'"
+              d="M8 2a6 6 0 0 1 6 6"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.9"
+              stroke-linecap="round"
+            />
+          </svg>
           <span class="step-name">{{ s.status === 'running' ? `正在${STEP_LABELS[s.id]}` : STEP_LABELS[s.id] }}</span>
           <span class="step-time">
             <template v-for="(part, index) in parts(s)" :key="index">
@@ -382,6 +392,9 @@ function parts(step: Job['steps'][number]) {
 }
 .step.running {
   color: var(--fg-strong);
+}
+.step.running .ring circle {
+  opacity: 0.5;
 }
 .step.running .ring {
   color: var(--muted);
