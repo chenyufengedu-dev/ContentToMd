@@ -144,7 +144,13 @@ const PAGES: { id: Page; label: string }[] = [
   gap: 2px;
   padding: var(--nav-padding);
   border-radius: var(--radius-pill);
-  background: var(--hover);
+  /* 浅色的悬停底与窗口底色太接近，整条胶囊需要独立可见。 */
+  background: var(--line);
+}
+@media (prefers-color-scheme: dark) {
+  .nav {
+    background: var(--hover);
+  }
 }
 .nav-thumb {
   position: absolute;
