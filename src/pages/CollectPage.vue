@@ -1397,7 +1397,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-page-fade="phase">
+  <div v-page-fade="phase" :class="{ 'card-stage': phase !== 'confirm' }">
     <ConfirmPage
       v-if="phase === 'confirm' && job?.draft"
       ref="confirmPage"
@@ -1414,7 +1414,7 @@ onBeforeUnmount(() => {
       @discard="next"
     />
 
-    <main v-else-if="phase === 'saved' && saved" class="page proc-page">
+    <main v-else-if="phase === 'saved' && saved" class="proc-page">
       <SavedView
         :cost="job?.costUnknown ? undefined : job?.cost"
         :note="saved"
@@ -1427,7 +1427,7 @@ onBeforeUnmount(() => {
     </main>
 
     <!-- 处理中 / 失败 -->
-    <main v-else-if="phase !== 'drop' && job && summary" class="page proc-page">
+    <main v-else-if="phase !== 'drop' && job && summary" class="proc-page">
       <ProcessingView
         :job="job"
         :failed="phase === 'failed'"
@@ -1823,18 +1823,29 @@ onBeforeUnmount(() => {
 
 <style scoped>
 /* 投放页：一张白卡片，分组只靠留白和灰色小标题；尺寸只用 src/style.css 的令牌 */
-.page {
-  margin: 0 auto;
-  padding: var(--sp-5) var(--sp-5) var(--sp-4);
+/* 从导航可见下沿量起。长结果允许外层向下延伸，避免居中裁掉开头。 */
+.card-stage {
+  --edge-gap: calc(2 * var(--sp-2));
+  --stage-top: calc(var(--edge-gap) - var(--nav-inset));
+  --stage-height: calc(100vh - var(--titlebar-h));
+  min-height: var(--stage-height);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: var(--stage-top) var(--sp-5) var(--edge-gap);
 }
 .card {
+  /* 在最小到默认窗口之间逐步恢复留白，保留控件尺寸。 */
+  --extra-space: clamp(0px, calc((100vh - 640px) / 14), var(--sp-1));
+  --field-gap: calc(var(--edge-gap) + var(--extra-space));
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
-  width: calc(100% - 2 * var(--sp-5));
+  width: 100%;
   max-width: var(--collect-form-width);
-  max-height: calc(100vh - var(--titlebar-h) - var(--sp-5) - var(--sp-4));
-  margin: var(--sp-5) auto var(--sp-4);
+  max-height: calc(var(--stage-height) - var(--stage-top) - var(--edge-gap));
   overflow: hidden;
   background: var(--card);
   border: 1px solid var(--panel-border);
@@ -1856,13 +1867,13 @@ onBeforeUnmount(() => {
 }
 .form-scroll {
   overflow-y: auto;
-  padding-block: var(--sp-5) var(--sp-2);
+  padding-block: var(--field-gap) var(--sp-2);
   scroll-padding-block: var(--sp-2);
 }
 .form-footer {
   flex: none;
   overflow: hidden;
-  padding-bottom: var(--sp-5);
+  padding-bottom: var(--field-gap);
 }
 .hint {
   margin: 0;
@@ -1906,7 +1917,7 @@ onBeforeUnmount(() => {
 .drop {
   cursor: pointer;
   min-height: 136px;
-  padding: var(--sp-6) var(--sp-4);
+  padding: calc(var(--sp-2) + 4 * var(--extra-space)) var(--sp-4);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -2232,7 +2243,7 @@ button.thumb-region {
 /* ---- 表单：灰色小标题，输入框浅灰底无边框，获得焦点时一圈淡靛蓝 ---- */
 .field {
   display: block;
-  margin-top: var(--sp-5);
+  margin-top: var(--field-gap);
 }
 .post-panel .field {
   margin-top: var(--sp-4);
@@ -2441,7 +2452,7 @@ button.thumb-region {
 
 /* ---- 处理中：主体小、四周留白多（设计稿 定稿-处理中-*.webp） ---- */
 .proc-page {
+  width: 100%;
   max-width: 820px;
-  padding-top: var(--sp-7);
 }
 </style>

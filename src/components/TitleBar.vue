@@ -137,20 +137,19 @@ const PAGES: { id: Page; label: string }[] = [
   transform: translateY(1px);
 }
 .nav {
-  --nav-item-height: calc(var(--h-xs) + var(--sp-1));
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
   gap: 2px;
-  padding: 3px;
+  padding: var(--nav-padding);
   border-radius: var(--radius-pill);
   background: var(--hover);
 }
 .nav-thumb {
   position: absolute;
-  top: 3px;
-  left: 3px;
+  top: var(--nav-padding);
+  left: var(--nav-padding);
   width: 80px;
   height: var(--nav-item-height);
   border-radius: var(--radius-pill);
