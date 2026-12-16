@@ -6,6 +6,7 @@
 // 动画数据在 about-art.json，计算在 aboutWriting.ts，书写过程（和首次引导共用）在 writingStage.ts。
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import art from '../assets/about-art.json'
+import BrandMark from './BrandMark.vue'
 import { appVersion, openLink } from '../shell/tauri'
 import { useUpdate } from './useUpdate'
 import { toast } from './useToast'
@@ -178,10 +179,7 @@ onBeforeUnmount(() => {
   <!-- 收起：一行 -->
   <div v-if="!open" class="brief">
     <span class="lockup small">
-      <svg class="mark" viewBox="150 100 815 1050" aria-hidden="true">
-        <path v-for="(p, i) in art.m" :key="`m${i}`" :d="p.d" :transform="`translate(${p.x},${p.y})`" />
-        <path v-for="(p, i) in art.pen" :key="`p${i}`" :d="p.d" :transform="`translate(${p.x},${p.y})`" />
-      </svg>
+      <BrandMark class="mark" />
       <svg class="name" viewBox="0 0 17430 2900" role="img" aria-label="ContentToMd">
         <path v-for="(L, i) in art.letters" :key="i" :d="L.outline" />
       </svg>
@@ -216,20 +214,7 @@ onBeforeUnmount(() => {
       @click.stop="player?.play(true)"
     >
       <span class="pair">
-        <svg class="mark" viewBox="150 100 815 1050" aria-hidden="true">
-          <defs>
-            <mask id="about-ink" maskUnits="userSpaceOnUse" x="300" y="830" width="700" height="350">
-              <polygon data-about="ink-poly" class="ink ink-m" points="" />
-              <circle data-about="ink-cap" class="ink" r="0" />
-            </mask>
-          </defs>
-          <g data-about="m" mask="url(#about-ink)">
-            <path v-for="(p, i) in art.m" :key="i" :d="p.d" :transform="`translate(${p.x},${p.y})`" />
-          </g>
-          <g data-about="pen">
-            <path v-for="(p, i) in art.pen" :key="i" :d="p.d" :transform="`translate(${p.x},${p.y})`" />
-          </g>
-        </svg>
+        <BrandMark class="mark" />
         <svg class="name" viewBox="0 0 17430 2900" aria-hidden="true">
           <defs>
             <mask
@@ -314,11 +299,6 @@ onBeforeUnmount(() => {
 .lockup path {
   fill: currentColor;
 }
-.mark path {
-  stroke: currentColor;
-  stroke-width: 9;
-  stroke-linejoin: round;
-}
 
 /* ---- 收起 ---- */
 .brief {
@@ -331,7 +311,7 @@ onBeforeUnmount(() => {
   gap: var(--sp-2);
 }
 .small .mark {
-  width: 20px;
+  width: auto;
   height: 26px;
 }
 .small .name {
@@ -479,7 +459,7 @@ button.ver.update-entry {
   gap: var(--sp-4);
 }
 .big .mark {
-  width: 48px;
+  width: auto;
   height: 62px;
 }
 .big .name {
@@ -492,10 +472,6 @@ button.ver.update-entry {
   stroke: #fff;
   stroke-width: 10;
   stroke-linejoin: round;
-}
-.ink-m {
-  /* 覆盖原M描边及抗锯齿边缘；仍由原轮廓限定实际墨迹。 */
-  stroke-width: 40;
 }
 .info {
   display: flex;

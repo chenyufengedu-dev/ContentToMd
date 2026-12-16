@@ -11,6 +11,7 @@ import { minimizeWindow, toggleMaximizeWindow, closeWindow } from '../shell/taur
 import { toast } from './useToast'
 import { isMac } from '../shell/platform'
 import art from '../assets/about-art.json'
+import BrandMark from './BrandMark.vue'
 
 /** onlySettings：第一次使用、还没配置完时只能停在设置页 */
 const props = defineProps<{ page: Page; onlySettings: boolean; hideNavigation?: boolean }>()
@@ -40,13 +41,13 @@ const PAGES: { id: Page; label: string }[] = [
         aria-label="查看新版本"
         @click="updates.open()"
       >
-        <img class="logo" src="../assets/app-mark.svg" alt="" />
+        <BrandMark class="logo" />
         <svg class="brand-name-svg" viewBox="130 34 17280 2780" aria-label="ContentToMd" role="img">
           <path v-for="(letter, i) in art.letters" :key="i" :d="letter.outline" fill="currentColor" />
         </svg>
       </button>
       <template v-else>
-        <img class="logo" src="../assets/app-mark.svg" alt="" />
+        <BrandMark class="logo" />
         <svg
           class="brand-name-svg"
           viewBox="130 34 17280 2780"
@@ -106,12 +107,8 @@ const PAGES: { id: Page; label: string }[] = [
 }
 .logo {
   height: var(--brand-logo-size);
+  pointer-events: none;
   width: auto;
-}
-@media (prefers-color-scheme: dark) {
-  .logo {
-    filter: brightness(0) invert(1);
-  }
 }
 .brand-update {
   display: inline-flex;
@@ -131,7 +128,10 @@ const PAGES: { id: Page; label: string }[] = [
   padding-right: var(--sp-6);
 }
 .brand-name-svg {
-  height: 14px;
+  height: 16px;
+  stroke: currentColor;
+  stroke-width: 38;
+  stroke-linejoin: round;
   width: auto;
   display: block;
   transform: translateY(1px);

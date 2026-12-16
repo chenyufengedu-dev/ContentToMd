@@ -106,21 +106,15 @@ export function pairAt(st: Stroke, f: number): Pair {
   return [lerp(st.pairs[i][0], st.pairs[i + 1][0], f - i), lerp(st.pairs[i][1], st.pairs[i + 1][1], f - i)]
 }
 
-/** 已写部分的外形（SVG polygon 的 points）：左边缘、前端截面、右边缘倒序 */
-export function inkPolygon(st: Stroke, f: number): string {
-  const head = pairAt(st, f)
-  const left: Pt[] = []
-  const right: Pt[] = []
-  for (let i = 0; i <= Math.floor(f) && i < st.n; i++) {
-    left.push(st.pairs[i][0])
-    right.push(st.pairs[i][1])
+/** 预存两侧坐标，按原稿采样截面闭合已写部分，收笔时与静态图使用完全相同的路径。 */
+export function inkOutline(pairs: Pair[], scale: number) {
+  const point = ([x, y]: Pt) => `${(x / scale).toFixed(3)} ${(y / scale).toFixed(3)}`
+  const outward = pairs.map(([a]) => point(a))
+  const inward = pairs.map(([, b]) => point(b)).reverse()
+  return (section: number) => {
+    const count = Math.round(section) + 1
+    return `M${outward.slice(0, count).join(' ')} L${inward.slice(-count).join(' ')}Z`
   }
-  left.push(head[0])
-  right.push(head[1])
-  return left
-    .concat(right.reverse())
-    .map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`)
-    .join(' ')
 }
 
 /** 按固定时间步预先算出笔杆和羽毛的惯性，播放时只插值，低帧率下也不会越摆越大。 */
