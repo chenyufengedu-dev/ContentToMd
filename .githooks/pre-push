@@ -1,0 +1,10 @@
+#!/bin/sh
+# 推送前完整检查：格式、类型、规范、测试，和 CI 跑的是同一条命令。
+# 对应项目规矩「检查全绿后才推送」，不管是哪个 AI 还是作者本人推送都会跑。
+# 每个 clone 首次使用要启用一次：git config core.hooksPath .githooks
+
+echo "推送前检查：npm run check（含 Rust，可能要几分钟）…"
+if ! npm run check; then
+  echo "推送前检查没通过，这次没有推送。修好后再推；本地有未提交的改动也会被一起检查。" >&2
+  exit 1
+fi

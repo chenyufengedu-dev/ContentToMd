@@ -17,3 +17,6 @@
 *.mp4 binary
 *.wav binary
 *.mp3 binary
+
+# git 检查脚本由 sh 执行，Windows 上也必须保持 LF，否则会报 "\r: command not found"
+.githooks/* text eol=lf

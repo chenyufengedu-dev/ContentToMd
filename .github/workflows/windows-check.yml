@@ -5,6 +5,10 @@ on:
     branches:
       - mac
       - win
+  # 向 master 提 PR 时也跑；GitHub 分支保护把这两项检查设为必须通过，没通过就合并不了
+  pull_request:
+    branches:
+      - master
 
 permissions:
   contents: read

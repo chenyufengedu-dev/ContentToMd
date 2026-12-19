@@ -1,0 +1,28 @@
+#!/bin/sh
+# 提交前快速检查：只看这次暂存的文件，几秒内跑完。
+# 完整检查（类型、测试、Rust 编译）在推送前和 CI 里跑。
+# 每个 clone 首次使用要启用一次：git config core.hooksPath .githooks
+
+files=$(git diff --cached --name-only --diff-filter=ACMR)
+[ -z "$files" ] && exit 0
+
+fail=0
+
+# 格式：Prettier 按 .prettierignore 跳过不归它管的文件
+echo "$files" | tr '\n' '\0' | xargs -0 npx prettier --check --ignore-unknown --no-error-on-unmatched-pattern || fail=1
+
+# 代码规范：只查暂存的前端文件
+lint=$(echo "$files" | grep -E '\.(ts|vue|js|mjs)$')
+if [ -n "$lint" ]; then
+  echo "$lint" | tr '\n' '\0' | xargs -0 npx eslint --no-warn-ignored || fail=1
+fi
+
+# Rust 格式：暂存里有 .rs 文件才查
+if echo "$files" | grep -q '\.rs$'; then
+  cargo fmt --manifest-path src-tauri/Cargo.toml --check || fail=1
+fi
+
+if [ $fail -ne 0 ]; then
+  echo "提交前检查没通过：先修好上面列出的问题再提交。格式问题可以用 npx prettier --write <文件> 自动整理。" >&2
+  exit 1
+fi
