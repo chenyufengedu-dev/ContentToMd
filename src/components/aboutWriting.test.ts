@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { inkPolygon, makeStroke, pointAt, progressAt, TIMELINE, GUIDE_TIMELINE, quillMotion } from './aboutWriting'
+import { inkOutline, makeStroke, pointAt, progressAt, TIMELINE, GUIDE_TIMELINE, quillMotion } from './aboutWriting'
 
 // 一段先向右、再向上折的笔画：截面是笔画两侧的边缘点，间距 2，和真实数据的密度相近
 const pairs: [number, number][][] = []
@@ -44,9 +44,10 @@ describe('关于卡片的书写计算', () => {
     expect(makeStroke(pairs, given).rhythm).toBe(given)
   })
 
-  it('已写部分的外形：只包含走过的截面，前端是插值出来的截面', () => {
-    const pts = inkPolygon(st, 1.5).split(' ')
-    expect(pts).toEqual(['0.0,-4.0', '2.0,-4.0', '3.0,-4.0', '3.0,4.0', '2.0,4.0', '0.0,4.0'])
+  it('笔迹沿已写截面返回，收笔时两侧边缘只连接一次', () => {
+    const path = inkOutline(st.pairs.slice(0, 3), 2)
+    expect(path(1)).toBe('M0.000 -2.000 1.000 -2.000 L1.000 2.000 0.000 2.000Z')
+    expect(path(2)).toBe('M0.000 -2.000 1.000 -2.000 2.000 -2.000 L2.000 2.000 1.000 2.000 0.000 2.000Z')
   })
 
   it('两种速度都在笔尖落下后出墨，收笔后羽毛和笔杆回到原位', () => {

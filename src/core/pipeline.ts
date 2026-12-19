@@ -353,6 +353,8 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
     const chunks = job.wavChunks!
     if ((isVisualVideo(job) || frameReader(job, ctx)) && chunks.length && !isServiceConfigured(ctx.config.services.asr))
       throw new AppError('auth', '请先在设置中配置语音转写服务。')
+    if (isVisualVideo(job) && !frameReader(job, ctx) && chunks.length && !isServiceConfigured(ctx.config.services.text))
+      throw new AppError('auth', '请先在设置中配置文字整理服务。')
     const texts = (job.transcribedChunks ??= [])
     for (let i = texts.length; i < chunks.length; i++) {
       if (chunks.length > 1) {

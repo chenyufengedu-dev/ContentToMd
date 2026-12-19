@@ -1,5 +1,7 @@
 /* 图标样式：线宽、深浅线、悬停动画。图标本身在 icons.ts。 */
 .ai {
+  --ai-sweep: cubic-bezier(0.25, 0.65, 0.35, 1);
+  --ai-pulse: cubic-bezier(0.35, 0, 0.22, 1);
   --ai-spring: cubic-bezier(0.34, 1.7, 0.5, 1);
   fill: none;
   stroke: currentColor;
@@ -175,7 +177,7 @@
     animation-fill-mode: both;
   }
   :is(button, a, [data-ai-hover]):hover .ai .trash-lid {
-    animation-name: ai-lid;
+    animation: ai-lid 410ms var(--ai-pulse) both;
   }
   :is(button, a, [data-ai-hover]):hover .ai .search-all {
     animation-name: ai-focus;
@@ -183,8 +185,7 @@
   :is(button, a, [data-ai-hover]):hover .ai .search-glint {
     animation: ai-glint 0.6s 0.1s ease-in-out both;
   }
-  :is(button, a, [data-ai-hover]):hover .ai .plus-mark,
-  :is(button, a, [data-ai-hover]):hover .ai .plus-s {
+  :is(button, a, [data-ai-hover]):hover .ai .plus-mark {
     animation-name: ai-spin-in;
   }
   :is(button, a, [data-ai-hover]):hover .ai .plus-box {
@@ -192,7 +193,16 @@
     animation-duration: 0.5s;
   }
   :is(button, a, [data-ai-hover]):hover .ai .back-chev {
-    animation-name: ai-back;
+    --ai-move: translateX(-1.55px);
+    animation: ai-hold 720ms var(--ai-sweep) both;
+  }
+  :is(button, a, [data-ai-hover]):hover .ai .back-shaft {
+    transform-origin: 9px 9px;
+    animation: ai-shaft 720ms var(--ai-sweep) both;
+  }
+  :is(.key-link, .settings-entry):hover .ai .forward {
+    --ai-move: translateX(1px);
+    animation: ai-move 340ms var(--ai-pulse) both;
   }
   :is(button, a, [data-ai-hover]):hover .ai .warn-all {
     animation-name: ai-shake;
@@ -205,9 +215,13 @@
   :is(button, a, [data-ai-hover]):hover .ai .info-stem {
     animation: ai-grow 0.5s 0.1s var(--ai-spring) both;
   }
-  :is(button, a, [data-ai-hover]):hover .ai .folder-paper {
-    animation-name: ai-rise;
-    animation-duration: 0.8s;
+  :is(button, a, [data-ai-hover], .chip-domain):hover .ai .folder-paper {
+    animation: ai-rise 820ms var(--ai-sweep) both;
+  }
+  :is(button, a, [data-ai-hover], .chip-domain):hover .ai .folder-flap {
+    transform-origin: 8px 15px;
+    --ai-move: scaleY(0.85);
+    animation: ai-hold 820ms var(--ai-sweep) both;
   }
   :is(button, a, [data-ai-hover]):hover .ai .clock-hands {
     animation-name: ai-spin360;
@@ -260,11 +274,41 @@
   :is(button, a, [data-ai-hover]):hover .ai .extract-l2 {
     animation-delay: 0.45s;
   }
+  button:hover .ai .mode-line {
+    animation: ai-mode-line 310ms var(--ai-pulse) both;
+  }
+  button:hover .ai .mode-line + .mode-line {
+    animation-delay: 48ms;
+  }
+  button:hover .ai .mode-line + .mode-line + .mode-line {
+    animation-delay: 96ms;
+  }
+  button:hover .ai .refine-cross {
+    --ai-move: scale(0.82);
+    animation: ai-move 340ms var(--ai-pulse) both;
+  }
+  button:hover .ai :is(.refine-pen, .input-pen) {
+    --ai-move: translate(-0.6px, 0.6px);
+    animation: ai-hold 360ms var(--ai-sweep) both;
+  }
+  button:hover .ai .input-pen {
+    animation-duration: 340ms;
+  }
+  button:hover .ai .upload-arrow {
+    --ai-move: translateY(-1.25px);
+    animation: ai-hold 460ms var(--ai-sweep) both;
+  }
+  button:hover .ai .import-arrow {
+    --ai-move: translateX(1.25px);
+    animation: ai-hold 440ms var(--ai-sweep) both;
+  }
   :is(button, a, [data-ai-hover]):hover .ai .img-sun {
-    animation-name: ai-sun;
+    --ai-move: translateY(-0.8px);
+    animation: ai-move 340ms var(--ai-pulse) both;
   }
   :is(button, a, [data-ai-hover]):hover .ai .img-hills {
-    animation-name: ai-hills;
+    --ai-move: translateY(0.65px);
+    animation: ai-move 340ms var(--ai-pulse) both;
   }
   :is(button, a, [data-ai-hover]):hover .ai .shoot {
     animation-name: ai-shoot;
@@ -275,14 +319,17 @@
     animation-timing-function: var(--motion-ease-out);
   }
   :is(button, a, [data-ai-hover]):hover .ai .undo-head {
-    animation-name: ai-head-l;
+    --ai-move: translateX(-1px);
+    animation: ai-move 340ms var(--ai-pulse) both;
   }
   :is(button, a, [data-ai-hover]):hover .ai .redo-head {
-    animation-name: ai-head-r;
+    --ai-move: translateX(1px);
+    animation: ai-move 340ms var(--ai-pulse) both;
   }
   :is(button, a, [data-ai-hover]):hover .ai .undo-shaft,
   :is(button, a, [data-ai-hover]):hover .ai .redo-shaft {
-    animation-name: ai-stretch;
+    --ai-move: scaleX(1.13);
+    animation: ai-move 340ms var(--ai-pulse) both;
   }
 }
 
@@ -292,22 +339,6 @@
   }
   to {
     transform: scaleX(1);
-  }
-}
-@keyframes ai-sun {
-  0% {
-    transform: scale(0.3);
-  }
-  100% {
-    transform: scale(1);
-  }
-}
-@keyframes ai-hills {
-  0% {
-    transform: translateY(2.5px);
-  }
-  100% {
-    transform: none;
   }
 }
 @keyframes ai-pop {
@@ -331,7 +362,7 @@
     transform: none;
   }
   35% {
-    transform: translateY(-2.25px) rotate(-14deg);
+    transform: translateY(-1px) rotate(-7deg);
   }
   100% {
     transform: none;
@@ -377,17 +408,6 @@
     transform: scale(1);
   }
 }
-@keyframes ai-back {
-  0% {
-    transform: none;
-  }
-  35% {
-    transform: translateX(-2.4px);
-  }
-  100% {
-    transform: none;
-  }
-}
 @keyframes ai-shake {
   0% {
     transform: none;
@@ -427,14 +447,43 @@
   }
 }
 @keyframes ai-rise {
-  0% {
-    transform: none;
-  }
-  45% {
-    transform: translateY(-4px);
-  }
+  0%,
   100% {
-    transform: none;
+    opacity: 0;
+    transform: translateY(2px);
+  }
+  36%,
+  62% {
+    opacity: 1;
+    transform: translateY(-4.55px);
+  }
+}
+@keyframes ai-shaft {
+  0%,
+  100% {
+    opacity: 0;
+    transform: scaleX(0.1);
+  }
+  36%,
+  62% {
+    opacity: 1;
+    transform: scaleX(1);
+  }
+}
+@keyframes ai-hold {
+  36%,
+  62% {
+    transform: var(--ai-move);
+  }
+}
+@keyframes ai-move {
+  44% {
+    transform: var(--ai-move);
+  }
+}
+@keyframes ai-mode-line {
+  from {
+    transform: scaleX(0.6);
   }
 }
 @keyframes ai-spin360 {
@@ -481,39 +530,6 @@
   }
   35% {
     transform: translate(2px, -2px);
-  }
-  100% {
-    transform: none;
-  }
-}
-@keyframes ai-head-l {
-  0% {
-    transform: none;
-  }
-  35% {
-    transform: translateX(-2.2px);
-  }
-  100% {
-    transform: none;
-  }
-}
-@keyframes ai-head-r {
-  0% {
-    transform: none;
-  }
-  35% {
-    transform: translateX(2.2px);
-  }
-  100% {
-    transform: none;
-  }
-}
-@keyframes ai-stretch {
-  0% {
-    transform: none;
-  }
-  35% {
-    transform: scaleX(1.31);
   }
   100% {
     transform: none;

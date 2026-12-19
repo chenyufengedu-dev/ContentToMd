@@ -1,4 +1,4 @@
 {
-  "windows": { "recommendedBelow": null, "requiredBelow": null },
-  "macos": { "recommendedBelow": null, "requiredBelow": null }
+  "windows": { "recommendedBelow": "1.3.2", "requiredBelow": "1.3.2" },
+  "macos": { "recommendedBelow": "1.3.2", "requiredBelow": "1.3.2" }
 }

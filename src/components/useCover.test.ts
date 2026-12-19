@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, ref, type App } from 'vue'
-import { useCover } from './useCover'
+import { useCover, libraryHidden } from './useCover'
 import { makeThumbs } from '../core/thumbs'
 import { readCover } from '../shell/tauri'
 import type { LibraryNote } from '../core/library'
@@ -50,7 +50,7 @@ afterEach(() => {
 async function flush() {
   for (let i = 0; i < 8; i++) await nextTick()
 }
-function mount(visible = true) {
+function mount(visible = true, hidden = ref(false)) {
   const note = ref<LibraryNote>({
     path: '领域/a.md',
     title: 'a',
@@ -74,6 +74,7 @@ function mount(visible = true) {
       return () => h('div', { ref: el }, cover.thumbUrl.value)
     },
   })
+  app.provide(libraryHidden, hidden)
   app.mount(root)
   if (visible) intersect()
   return { note, root, instance: app, setVisible: intersect }
@@ -191,4 +192,22 @@ it('快速滚动只同时处理三张封面，跳过离开的排队项和迟到�
     for (const card of cards) card.instance.unmount()
     app = undefined
   }
+})
+
+it('打开笔记时保留预览，返回后真正滚走仍释放', async () => {
+  vi.useFakeTimers()
+  const hidden = ref(false)
+  const { root } = mount(true, hidden)
+  await flush()
+  hidden.value = true
+  intersect(false)
+  await vi.advanceTimersByTimeAsync(2500)
+  expect(root.textContent).toBe('blob:1')
+  hidden.value = false
+  await flush()
+  intersect()
+  expect(readCover).toHaveBeenCalledTimes(1)
+  intersect(false)
+  await vi.advanceTimersByTimeAsync(1600)
+  expect(root.textContent).toBe('')
 })

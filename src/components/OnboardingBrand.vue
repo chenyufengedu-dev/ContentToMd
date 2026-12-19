@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
 import art from '../assets/about-art.json'
+import BrandMark from './BrandMark.vue'
 import { GUIDE_TIMELINE } from './aboutWriting'
 import { writingPlayer, LETTER_STROKES } from './writingStage'
 const stage = ref<HTMLElement>()
@@ -15,20 +16,7 @@ onBeforeUnmount(() => player?.stop())
 <template>
   <button ref="stage" class="brand-writing" type="button" aria-label="重播品牌书写动画" @click="player?.play(true)">
     <span class="pair">
-      <svg class="mark" viewBox="150 100 815 1050" aria-hidden="true">
-        <defs>
-          <mask id="guide-ink" maskUnits="userSpaceOnUse" x="300" y="830" width="700" height="350">
-            <polygon data-about="ink-poly" class="ink ink-m" points="" />
-            <circle data-about="ink-cap" class="ink" r="0" />
-          </mask>
-        </defs>
-        <g data-about="m" mask="url(#guide-ink)">
-          <path v-for="(p, i) in art.m" :key="i" :d="p.d" :transform="`translate(${p.x},${p.y})`" />
-        </g>
-        <g data-about="pen">
-          <path v-for="(p, i) in art.pen" :key="i" :d="p.d" :transform="`translate(${p.x},${p.y})`" />
-        </g>
-      </svg>
+      <BrandMark class="mark" />
       <svg class="name" viewBox="0 0 17430 2900" aria-hidden="true">
         <defs>
           <mask
@@ -72,7 +60,7 @@ onBeforeUnmount(() => player?.stop())
   gap: var(--sp-4);
 }
 .mark {
-  width: 72px;
+  width: auto;
   height: 93px;
   overflow: visible;
 }
@@ -81,7 +69,7 @@ onBeforeUnmount(() => player?.stop())
   height: 42px;
   overflow: visible;
 }
-svg path {
+.name path {
   fill: currentColor;
   stroke: currentColor;
   stroke-width: 9;
@@ -93,8 +81,5 @@ svg path {
   stroke-width: 10;
   stroke-linecap: round;
   stroke-linejoin: round;
-}
-.ink-m {
-  stroke-width: 40;
 }
 </style>

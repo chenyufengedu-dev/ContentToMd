@@ -694,6 +694,17 @@ describe('视频画面', () => {
     expect([calls.asr, calls.chat]).toEqual([0, 1])
   })
 
+  it('手动截图视频有声音但没配文字整理时，在请求转写前停止', async () => {
+    const { fetch, calls } = fakeServices([])
+    const context = ctx(fetch)
+    context.config.services.asr.apiKey = 'test'
+    const job = jobAfterExtract()
+    job.mode = '视觉收藏'
+    await expect(runJob(job, context)).rejects.toThrow('请先在设置中配置文字整理服务')
+    expect(calls.asr).toBe(0)
+    expect(job.wavChunks?.length).toBeGreaterThan(0)
+  })
+
   it('视频视觉收藏将参数并入主题，省去图片文字框', async () => {
     const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
     const context = ctx(fetch)

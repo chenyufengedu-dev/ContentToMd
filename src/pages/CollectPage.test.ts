@@ -7,6 +7,7 @@ import CollectPage from './CollectPage.vue'
 import { collectionSnapshot, defaultConfig, OTHER_DOMAIN_ID } from '../core/config'
 import { DEFAULT_PROMPTS } from '../core/defaultPrompts'
 import { readDocx, readPdf } from '../core/docText'
+import * as audioProbe from '../core/audio'
 import * as videoFrames from '../core/videoFrames'
 import { toDraft } from '../core/draft'
 import { newJob, newTextJob, runJob } from '../core/pipeline'
@@ -1189,4 +1190,29 @@ it('短口播画面整理失败后重开，补回视频可换模式且保留已�
   await flush()
   expect(vi.mocked(runJob).mock.calls[0][0].transcript).toBe('看这里')
   expect(vi.mocked(runJob).mock.calls[0][0].steps[1].status).toBe('done')
+})
+
+it('视频检测到声音时按模式提前提示配置，换文件不沿用结果', async () => {
+  const probe = vi.spyOn(audioProbe, 'probeVideoSound').mockResolvedValueOnce(true).mockResolvedValue(false)
+  const { root, pick, config, goSettings } = await mount()
+  config.services.vision.apiKey = 'test'
+  config.services.text.apiKey = ''
+  pick('演示.mp4')
+  await flush()
+  root.querySelector<HTMLInputElement>('.frame-option input')!.click()
+  await flush()
+  clickButton(root, '去配置服务')
+  expect(goSettings).toHaveBeenLastCalledWith(['asr'])
+  clickButton(root, '视觉收藏')
+  await flush()
+  clickButton(root, '去配置服务')
+  expect(goSettings).toHaveBeenLastCalledWith(['asr', 'text'])
+  root.querySelector<HTMLButtonElement>('[aria-label="移除文件"]')!.click()
+  await flush()
+  pick('静音.mp4')
+  await flush()
+  clickButton(root, '视觉收藏')
+  await flush()
+  expect(root.querySelector('.start')?.textContent).toContain('开始处理')
+  probe.mockRestore()
 })

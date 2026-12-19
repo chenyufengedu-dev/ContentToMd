@@ -178,3 +178,44 @@ export async function hasSound(chunk: Samples | Blob, cancel: AbortSignal) {
 
 /** 单字或数字也可能是有效回答。只排除符号和纯犹豫声。 */
 export const hasSpeech = (text: string) => /[\p{L}\p{N}]/u.test(text) && !/^[嗯呃啊\s\p{P}\p{S}]+$/u.test(text)
+
+// 只用于提前确认有声。静音、系统阻止播放、超时均不能证明全片无声，仍以正式解码为准。
+export async function probeVideoSound(url: string, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted || typeof AudioContext === 'undefined') return false
+  const video = document.createElement('video')
+  let context: AudioContext | undefined
+  let timer: number | undefined
+  let interval: number | undefined
+  let stop: (() => void) | undefined
+  try {
+    const audio = new AudioContext()
+    context = audio
+    video.playsInline = true
+    video.src = url
+    const analyser = context.createAnalyser()
+    // 采样节点不连接扬声器。
+    context.createMediaElementSource(video).connect(analyser)
+    const samples = new Float32Array(analyser.fftSize)
+    return await new Promise<boolean>((resolve) => {
+      stop = () => resolve(false)
+      signal.addEventListener('abort', stop, { once: true })
+      timer = window.setTimeout(stop, 1500)
+      interval = window.setInterval(() => {
+        analyser.getFloatTimeDomainData(samples)
+        if (samples.some((v) => Math.abs(v) >= 1 / 32767)) resolve(true)
+      }, 32)
+      void audio.resume().catch(stop)
+      void video.play().catch(stop)
+    })
+  } catch {
+    return false
+  } finally {
+    window.clearTimeout(timer)
+    window.clearInterval(interval)
+    if (stop) signal.removeEventListener('abort', stop)
+    video.pause()
+    video.removeAttribute('src')
+    video.load()
+    void context?.close().catch(() => {})
+  }
+}

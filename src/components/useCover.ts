@@ -1,5 +1,5 @@
 // 收藏库方块卡片和列表行共用的封面图。靠近可视区域时预读，解码完再显示。
-import { onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
+import { inject, type InjectionKey, onBeforeUnmount, onMounted, ref, watch, type Ref } from 'vue'
 import { coverPath, type LibraryNote } from '../core/library'
 import { makeThumbs } from '../core/thumbs'
 import { readWikiImage } from '../core/imageMarkup'
@@ -28,11 +28,23 @@ function enqueue(signal: AbortSignal, load: () => Promise<void>) {
 }
 
 // 短暂滚出预读区时保留已完成的小图，来回滚动不用立刻重读原图。
+export const libraryHidden: InjectionKey<Readonly<Ref<boolean>>> = Symbol('libraryHidden')
 const KEEP_PREVIEW_MS = 1500
 export function useCover(el: Ref<HTMLElement | undefined>, note: () => LibraryNote, root: () => string) {
   const thumbUrl = ref('')
   const blurredUrl = ref('')
   let seen: IntersectionObserver | undefined
+  const hidden = inject(libraryHidden, null)
+  // v-show 隐藏整个库时冻结可见范围，返回后重新测量，兼顾阅读期间改变窗口大小。
+  if (hidden)
+    watch(
+      hidden,
+      (paused) => {
+        if (paused) seen?.disconnect()
+        else if (el.value) seen?.observe(el.value)
+      },
+      { flush: 'post' },
+    )
   let visible = false
   let disposed = false
   let controller: AbortController | undefined
@@ -87,7 +99,7 @@ export function useCover(el: Ref<HTMLElement | undefined>, note: () => LibraryNo
     seen = new IntersectionObserver(
       (entries) => {
         const next = entries.at(-1)?.isIntersecting
-        if (disposed || next === undefined || visible === next) return
+        if (disposed || hidden?.value || next === undefined || visible === next) return
         visible = next
         if (visible) {
           window.clearTimeout(releaseTimer)

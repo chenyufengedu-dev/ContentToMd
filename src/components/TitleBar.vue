@@ -11,6 +11,7 @@ import { minimizeWindow, toggleMaximizeWindow, closeWindow } from '../shell/taur
 import { toast } from './useToast'
 import { isMac } from '../shell/platform'
 import art from '../assets/about-art.json'
+import BrandMark from './BrandMark.vue'
 
 /** onlySettings：第一次使用、还没配置完时只能停在设置页 */
 const props = defineProps<{ page: Page; onlySettings: boolean; hideNavigation?: boolean }>()
@@ -40,13 +41,13 @@ const PAGES: { id: Page; label: string }[] = [
         aria-label="查看新版本"
         @click="updates.open()"
       >
-        <img class="logo" src="../assets/app-mark.svg" alt="" />
+        <BrandMark class="logo" />
         <svg class="brand-name-svg" viewBox="130 34 17280 2780" aria-label="ContentToMd" role="img">
           <path v-for="(letter, i) in art.letters" :key="i" :d="letter.outline" fill="currentColor" />
         </svg>
       </button>
       <template v-else>
-        <img class="logo" src="../assets/app-mark.svg" alt="" />
+        <BrandMark class="logo" />
         <svg
           class="brand-name-svg"
           viewBox="130 34 17280 2780"
@@ -66,6 +67,7 @@ const PAGES: { id: Page; label: string }[] = [
         :key="x.id"
         v-press
         class="nav-item"
+        :class="{ 'has-update': x.id === 'settings' && updates?.update.value }"
         :aria-current="page === x.id ? 'page' : undefined"
         :disabled="onlySettings && x.id !== 'settings'"
         @click="emit('navigate', x.id)"
@@ -105,12 +107,8 @@ const PAGES: { id: Page; label: string }[] = [
 }
 .logo {
   height: var(--brand-logo-size);
+  pointer-events: none;
   width: auto;
-}
-@media (prefers-color-scheme: dark) {
-  .logo {
-    filter: brightness(0) invert(1);
-  }
 }
 .brand-update {
   display: inline-flex;
@@ -130,30 +128,39 @@ const PAGES: { id: Page; label: string }[] = [
   padding-right: var(--sp-6);
 }
 .brand-name-svg {
-  height: 14px;
+  height: 16px;
+  stroke: currentColor;
+  stroke-width: 38;
+  stroke-linejoin: round;
   width: auto;
   display: block;
   transform: translateY(1px);
 }
 .nav {
-  --nav-item-height: calc(var(--h-xs) + var(--sp-1));
   position: absolute;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
   gap: 2px;
-  padding: 3px;
+  padding: var(--nav-padding);
   border-radius: var(--radius-pill);
-  background: var(--hover);
+  /* 浅色的悬停底与窗口底色太接近，整条胶囊需要独立可见。 */
+  background: var(--line);
+}
+@media (prefers-color-scheme: dark) {
+  .nav {
+    background: var(--hover);
+  }
 }
 .nav-thumb {
   position: absolute;
-  top: 3px;
-  left: 3px;
+  top: var(--nav-padding);
+  left: var(--nav-padding);
   width: 80px;
   height: var(--nav-item-height);
   border-radius: var(--radius-pill);
-  background: var(--accent-soft);
+  background: var(--card);
+  box-shadow: var(--shadow-card);
   transform: translateX(calc(var(--i) * (80px + 2px)));
   transition: transform 260ms cubic-bezier(0.2, 0, 0, 1);
 }
@@ -169,12 +176,22 @@ const PAGES: { id: Page; label: string }[] = [
   color: var(--muted);
   font-size: var(--fs-action);
 }
+.nav-item.has-update::after {
+  content: '';
+  position: absolute;
+  top: var(--sp-1);
+  right: var(--sp-2);
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--err);
+}
 .nav-item:hover:not(:disabled) {
   background: none;
   color: var(--fg-strong);
 }
 .nav-item[aria-current='page'] {
-  color: var(--accent);
+  color: var(--fg-strong);
   font-weight: var(--fw-label);
 }
 .window-controls {

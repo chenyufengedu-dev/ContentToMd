@@ -58,6 +58,15 @@ export function filterNotes(notes: LibraryNote[], f: LibraryFilter): LibraryNote
     )
 }
 
+/** 同一收藏库再次进入时的首屏。正文只有卡片摘要，不参与搜索。 */
+export interface LibraryPreview {
+  root: string
+  notes: LibraryNote[]
+  total: number
+  domains: Count[]
+  tags: Count[]
+}
+
 export interface Count {
   name: string
   count: number

@@ -6,6 +6,7 @@
 // 动画数据在 about-art.json，计算在 aboutWriting.ts，书写过程（和首次引导共用）在 writingStage.ts。
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import art from '../assets/about-art.json'
+import BrandMark from './BrandMark.vue'
 import { appVersion, openLink } from '../shell/tauri'
 import { useUpdate } from './useUpdate'
 import { toast } from './useToast'
@@ -42,6 +43,26 @@ const LINKS = [
 
 const version = ref('')
 const updates = useUpdate()
+const checking = ref(false)
+watch(
+  () => props.open,
+  (open) => {
+    if (open) void updates?.check(true)
+  },
+  { immediate: true },
+)
+async function checkVersion() {
+  if (!updates || checking.value) return
+  checking.value = true
+  try {
+    const result = await updates.check()
+    if (result === 'available') updates.open()
+    else if (result === 'latest') toast('已是最新版本。')
+    else toast('检查更新失败，请点击版本号重试。', { kind: 'error' })
+  } finally {
+    checking.value = false
+  }
+}
 const showFeedback = ref(false)
 const showCredits = ref(false)
 const creditsMounted = ref(false)
@@ -158,22 +179,23 @@ onBeforeUnmount(() => {
   <!-- 收起：一行 -->
   <div v-if="!open" class="brief">
     <span class="lockup small">
-      <svg class="mark" viewBox="150 100 815 1050" aria-hidden="true">
-        <path v-for="(p, i) in art.m" :key="`m${i}`" :d="p.d" :transform="`translate(${p.x},${p.y})`" />
-        <path v-for="(p, i) in art.pen" :key="`p${i}`" :d="p.d" :transform="`translate(${p.x},${p.y})`" />
-      </svg>
+      <BrandMark class="mark" />
       <svg class="name" viewBox="0 0 17430 2900" role="img" aria-label="ContentToMd">
         <path v-for="(L, i) in art.letters" :key="i" :d="L.outline" />
       </svg>
     </span>
     <button
-      v-if="version && updates?.update.value"
-      class="ver update-entry"
-      aria-label="查看新版本"
-      @click.stop="updates.open()"
+      v-if="version"
+      type="button"
+      class="ver"
+      :class="{ 'update-entry': updates?.update.value }"
+      :title="checking ? '正在检查更新…' : '检查更新'"
+      :aria-label="checking ? '正在检查更新' : '检查更新，当前版本 ' + version"
+      :aria-busy="checking"
+      @click.stop="checkVersion"
     >
-      v{{ version }}</button
-    ><span v-else-if="version" class="ver">v{{ version }}</span>
+      <span>v{{ version }}</span>
+    </button>
     <ul class="links" aria-label="作者与链接">
       <li v-for="l in LINKS" :key="l.key" class="link">
         <component :is="l.icon" :size="16" outline aria-hidden="true" />
@@ -192,20 +214,7 @@ onBeforeUnmount(() => {
       @click.stop="player?.play(true)"
     >
       <span class="pair">
-        <svg class="mark" viewBox="150 100 815 1050" aria-hidden="true">
-          <defs>
-            <mask id="about-ink" maskUnits="userSpaceOnUse" x="300" y="830" width="700" height="350">
-              <polygon data-about="ink-poly" class="ink ink-m" points="" />
-              <circle data-about="ink-cap" class="ink" r="0" />
-            </mask>
-          </defs>
-          <g data-about="m" mask="url(#about-ink)">
-            <path v-for="(p, i) in art.m" :key="i" :d="p.d" :transform="`translate(${p.x},${p.y})`" />
-          </g>
-          <g data-about="pen">
-            <path v-for="(p, i) in art.pen" :key="i" :d="p.d" :transform="`translate(${p.x},${p.y})`" />
-          </g>
-        </svg>
+        <BrandMark class="mark" />
         <svg class="name" viewBox="0 0 17430 2900" aria-hidden="true">
           <defs>
             <mask
@@ -245,13 +254,17 @@ onBeforeUnmount(() => {
       </ul>
       <p class="meta" data-fade>
         <button
-          v-if="version && updates?.update.value"
-          class="ver update-entry"
-          aria-label="查看新版本"
-          @click.stop="updates.open()"
+          v-if="version"
+          type="button"
+          class="ver"
+          :class="{ 'update-entry': updates?.update.value }"
+          :title="checking ? '正在检查更新…' : '检查更新'"
+          :aria-label="checking ? '正在检查更新' : '检查更新，当前版本 ' + version"
+          :aria-busy="checking"
+          @click.stop="checkVersion"
         >
-          v{{ version }}</button
-        ><span v-else-if="version">版本 {{ version }}</span>
+          <span>v{{ version }}</span>
+        </button>
         <button type="button" class="credits-btn" :aria-expanded="showCredits" @click.stop="toggleCredits">
           开源致谢<ChevronRight class="chev" :class="{ on: showCredits }" :size="14" aria-hidden="true" />
         </button>
@@ -286,11 +299,6 @@ onBeforeUnmount(() => {
 .lockup path {
   fill: currentColor;
 }
-.mark path {
-  stroke: currentColor;
-  stroke-width: 9;
-  stroke-linejoin: round;
-}
 
 /* ---- 收起 ---- */
 .brief {
@@ -303,7 +311,7 @@ onBeforeUnmount(() => {
   gap: var(--sp-2);
 }
 .small .mark {
-  width: 20px;
+  width: auto;
   height: 26px;
 }
 .small .name {
@@ -317,6 +325,50 @@ onBeforeUnmount(() => {
   background: var(--hover);
   border-radius: var(--radius-pill);
   white-space: nowrap;
+}
+button.ver {
+  height: auto;
+  border: 0;
+  position: relative;
+}
+button.ver:hover:not(:disabled),
+button.ver[aria-busy='true'] {
+  color: var(--accent);
+}
+button.ver[aria-busy='true'] {
+  cursor: progress;
+}
+button.ver[aria-busy='true']::before {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  margin: -6px 0 0 -6px;
+  width: 12px;
+  height: 12px;
+  box-sizing: border-box;
+  border: 2px solid var(--accent-soft);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: check-version 800ms linear infinite;
+}
+button.ver[aria-busy='true'] span {
+  visibility: hidden;
+}
+@keyframes check-version {
+  to {
+    transform: rotate(1turn);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  button.ver[aria-busy='true']::before {
+    animation: none;
+  }
+}
+
+.meta button.ver {
+  background: transparent;
+  padding: 0;
 }
 button.ver.update-entry {
   display: inline-flex;
@@ -407,7 +459,7 @@ button.ver.update-entry {
   gap: var(--sp-4);
 }
 .big .mark {
-  width: 48px;
+  width: auto;
   height: 62px;
 }
 .big .name {
@@ -420,10 +472,6 @@ button.ver.update-entry {
   stroke: #fff;
   stroke-width: 10;
   stroke-linejoin: round;
-}
-.ink-m {
-  /* 覆盖原M描边及抗锯齿边缘；仍由原轮廓限定实际墨迹。 */
-  stroke-width: 40;
 }
 .info {
   display: flex;

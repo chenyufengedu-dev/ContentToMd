@@ -30,6 +30,7 @@ import SettingsPage from './pages/SettingsPage.vue'
 import CollectPage from './pages/CollectPage.vue'
 import TitleBar, { type Page } from './components/TitleBar.vue'
 import { isMac, trashName } from './shell/platform'
+import type { LibraryPreview } from './core/library'
 import LibraryPage from './pages/LibraryPage.vue'
 import NotePage from './pages/NotePage.vue'
 import NoticeDialog from './components/NoticeDialog.vue'
@@ -85,6 +86,7 @@ const vaultMissing = ref(false)
 const activeNote = shallowRef<{ path: string; tags?: string[] }>()
 const notePath = computed(() => activeNote.value?.path)
 const noteDirty = ref(false)
+const libraryPreview = shallowRef<LibraryPreview>()
 const library = ref<InstanceType<typeof LibraryPage>>()
 const notePage = ref<InstanceType<typeof NotePage>>()
 const settings = ref<InstanceType<typeof SettingsPage>>()
@@ -135,6 +137,7 @@ const {
 const requiredUpdate = computed(() => update.value?.level === 'required')
 provide(updateKey, {
   update,
+  check: checkUpdate,
   open: () => {
     if (requiredUpdate.value && hasPendingUpdateChanges()) {
       toast('请先完成当前任务或保存更改，再更新。')
@@ -177,14 +180,18 @@ function hasPendingUpdateChanges() {
   )
 }
 
-const reminderKey = computed(() => 'update-postponed-' + update.value?.version)
+const dismissedVersions = new Set<string>()
 let reminderTimer: number | undefined
 let updateTimer: number | undefined
-let postponed = 0
 
 function promptWhenIdle() {
   window.clearTimeout(reminderTimer)
-  if (!update.value || updateVisible.value || !shouldPrompt(update.value.level, postponed, Date.now())) return
+  if (
+    !update.value ||
+    updateVisible.value ||
+    !shouldPrompt(update.value.level, dismissedVersions.has(update.value.version))
+  )
+    return
   if (
     !config.value ||
     showOnboarding.value ||
@@ -200,17 +207,9 @@ function promptWhenIdle() {
 
 watch(
   update,
-  (next, previous) => {
+  () => {
     updateFailed.value = false
     updateDownloaded.value = false
-    if (next?.version !== previous?.version) {
-      postponed = 0
-      try {
-        postponed = Number(localStorage.getItem(reminderKey.value)) || 0
-      } catch {
-        // 本地存储不可用时仅在本次启动内记住选择。
-      }
-    }
     promptWhenIdle()
   },
   { flush: 'post' },
@@ -238,14 +237,7 @@ function dismissUpdate() {
     if (!downloadingUpdate.value) void closeWindow()
     return
   }
-  if (update.value?.level === 'recommended') {
-    postponed = Date.now()
-    try {
-      localStorage.setItem(reminderKey.value, String(postponed))
-    } catch {
-      // 本次启动仍按内存中的时间推迟提醒。
-    }
-  }
+  if (update.value?.level === 'recommended') dismissedVersions.add(update.value.version)
   updateVisible.value = false
 }
 
@@ -260,11 +252,10 @@ async function manualDownload() {
 const recheckingUpdate = ref(false)
 async function recheckUpdate() {
   recheckingUpdate.value = true
-  const previous = update.value
   try {
-    await checkUpdate()
+    const result = await checkUpdate()
     if (requiredUpdate.value) {
-      toast(update.value === previous ? '暂时无法检查更新，请稍后重试。' : '当前版本仍需更新。')
+      toast(result === 'failed' ? '暂时无法检查更新，请稍后重试。' : '当前版本仍需更新。')
     } else {
       toast('已解除更新限制。')
     }
@@ -279,6 +270,20 @@ async function downloadUpdate() {
   if (hasPendingUpdateChanges()) {
     toast('请先保存或放弃当前内容，再更新。')
     return
+  }
+  if (update.value.cached) {
+    const requested = update.value.version
+    recheckingUpdate.value = true
+    try {
+      const result = await checkUpdate()
+      if (result === 'failed') {
+        updateFailed.value = true
+        return
+      }
+      if (!updateVisible.value || !update.value || update.value.version !== requested || update.value.cached) return
+    } finally {
+      recheckingUpdate.value = false
+    }
   }
   downloadedBytes.value = 0
   downloadTotal.value = undefined
@@ -334,6 +339,7 @@ onBeforeUnmount(() => window.removeEventListener('focus', refreshLibraryOnFocus)
 
 const watchedRoot = computed(() => (config.value?.vaultPath && !vaultMissing.value ? notesRoot(config.value) : ''))
 watch(watchedRoot, (root, _old, cleanup) => {
+  libraryPreview.value = undefined
   let active = true
   let stop: (() => void) | undefined
   cleanup(() => {
@@ -543,7 +549,10 @@ async function markCelebrated() {
           v-if="!notePath || activeNote?.tags"
           v-show="!notePath"
           ref="library"
+          :preview="libraryPreview"
+          :hidden-for-note="!!notePath"
           :config="config"
+          @preview="libraryPreview = $event"
           @go-home="page = 'home'"
           @go-settings="page = 'settings'"
           @open="openSavedNote"

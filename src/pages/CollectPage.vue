@@ -6,7 +6,7 @@ import { vPageFade } from '../components/pageFade'
 import { useImageSort } from '../components/useImageSort'
 import { vImportSize } from '../components/importSize'
 import { vPress } from '../components/pressFeedback'
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import {
   type Config,
   collectionSnapshot,
@@ -28,7 +28,7 @@ import {
 import { resolvePrompts } from '../core/defaultPrompts'
 import { type Job, newImageJob, newJob, newTextJob, runJob, supportsVideoFrames } from '../core/pipeline'
 import { parseShareText, type ShareInfo } from '../core/shareText'
-import { readAudioInput } from '../core/audio'
+import { probeVideoSound, readAudioInput } from '../core/audio'
 import { decodeText } from '../core/textFile'
 import FileTypeIcon from '../components/FileTypeIcon.vue'
 import { kindOfName, type FileKind } from '../components/fileKind'
@@ -64,13 +64,14 @@ import {
   CircleAlert,
   Clock,
   FilePlus2,
-  FileText,
+  ImportNote,
   Link2,
   ModeExtract,
   ModeKeyPoints,
   ModeRefine,
   ModeVisual,
   Pencil,
+  TextInput,
   Upload,
   X,
 } from '../components/icons'
@@ -834,10 +835,43 @@ const hasTranscriptProgress = computed(
 )
 
 // 开始前检查需要的服务（方案第 8 节“没有配置所需服务”）
+const soundFile = shallowRef<File>()
+let soundCheck: Promise<void> | undefined
+const visualVideo = computed(() => kind.value === '视频' && mode.value === '视觉收藏')
+const needsProbe = computed(() => {
+  if (!props.active || phase.value !== 'drop' || transcribed.value || (!visualVideo.value && !useFrames.value))
+    return false
+  return (
+    !isServiceConfigured(props.config.services.asr) ||
+    (!useFrames.value && !isServiceConfigured(props.config.services.text))
+  )
+})
+watch(
+  file,
+  () => {
+    soundFile.value = undefined
+  },
+  { flush: 'sync' },
+)
+watch([needsProbe, file], ([needed, current], _, cleanup) => {
+  if (!needed || !current || soundFile.value === current || !fileUrl.value || job.value?.wavChunks) return
+  const controller = new AbortController()
+  cleanup(() => {
+    controller.abort()
+    soundCheck = undefined
+  })
+  soundCheck = probeVideoSound(fileUrl.value, controller.signal).then((found) => {
+    if (found && !controller.signal.aborted && current === file.value) soundFile.value = current
+  })
+})
 const requiredServices = computed<ServiceKind[]>(() => {
-  // 只有读到声音后才知道是否需要转写，纯画面视频只需看图服务。
-  if (useFrames.value) return ['vision']
-  if (kind.value === '视频' && mode.value === '视觉收藏') return []
+  if (useFrames.value || visualVideo.value) {
+    const required: ServiceKind[] = useFrames.value ? ['vision'] : []
+    const audible = job.value?.wavChunks?.length ?? (file.value && soundFile.value === file.value)
+    if (!transcribed.value && audible) required.push('asr')
+    if (!useFrames.value && (transcribed.value ? job.value?.transcript : audible)) required.push('text')
+    return required
+  }
   if (transcribed.value) return mode.value === '提取内容' ? [] : ['text']
   if ((kind.value === '视频' || kind.value === '音频') && mode.value === '提取内容') return ['asr']
   if (kind.value === '图片') return ['vision']
@@ -906,6 +940,17 @@ async function start() {
     phase.value !== 'drop'
   )
     return
+  // 用户刚打开画面分析就点开始时，复用正在进行的短检测，避免抢先进入整段解码。
+  if (soundCheck) {
+    const check = soundCheck
+    starting.value = true
+    try {
+      await check
+      if (disposed || !props.active || soundCheck !== check || missingService.value || phase.value !== 'drop') return
+    } finally {
+      starting.value = false
+    }
+  }
   cancelImport()
   if (!importChosen.value && textLength.value > LONG_TEXT_CHARS && !longOk) {
     askLong.value = true
@@ -1066,7 +1111,10 @@ async function run(useDefault = false) {
     selectedFrames = undefined
     phase.value = 'confirm'
   } catch (e) {
-    if (isAppError(e, 'cancelled')) {
+    if (isAppError(e, 'auth') && missingService.value && file.value && job.value.wavChunks?.length) {
+      // 开头安静或系统不允许预读：沿用已提取的声音，回到同一个配置入口。
+      phase.value = 'drop'
+    } else if (isAppError(e, 'cancelled')) {
       // 取消：已完成步骤的结果保留，回到投放区（方案第 8 节）
       job.value.steps.forEach((s) => s.status === 'failed' && (s.status = 'pending'))
       phase.value = 'drop'
@@ -1350,7 +1398,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-page-fade="phase">
+  <div v-page-fade="phase" :class="{ 'card-stage': phase !== 'confirm' }">
     <ConfirmPage
       v-if="phase === 'confirm' && job?.draft"
       ref="confirmPage"
@@ -1367,7 +1415,7 @@ onBeforeUnmount(() => {
       @discard="next"
     />
 
-    <main v-else-if="phase === 'saved' && saved" class="page proc-page">
+    <main v-else-if="phase === 'saved' && saved" class="proc-page">
       <SavedView
         :cost="job?.costUnknown ? undefined : job?.cost"
         :note="saved"
@@ -1380,7 +1428,7 @@ onBeforeUnmount(() => {
     </main>
 
     <!-- 处理中 / 失败 -->
-    <main v-else-if="phase !== 'drop' && job && summary" class="page proc-page">
+    <main v-else-if="phase !== 'drop' && job && summary" class="proc-page">
       <ProcessingView
         :job="job"
         :failed="phase === 'failed'"
@@ -1519,7 +1567,7 @@ onBeforeUnmount(() => {
             <div class="drop-actions">
               <button v-press class="upload" @click.stop="fileInput?.click()"><Upload :size="17" />上传文件</button>
               <button ref="postTrigger" v-press class="enter-text" @click.stop="openPost">
-                <Pencil :size="17" />输入文字
+                <TextInput :size="17" />输入文字
               </button>
             </div>
             <span class="kinds" aria-label="支持音视频、截图、md / txt、pdf / docx">
@@ -1671,7 +1719,7 @@ onBeforeUnmount(() => {
               title="导入你写好的笔记：正文不改，只补标签和摘要"
               @click="chooseImport"
             >
-              <FileText :size="17" aria-hidden="true" />导入笔记
+              <ImportNote :size="17" aria-hidden="true" />导入笔记
             </button>
           </div>
           <div v-if="fileType === '视频'" class="frame-row">
@@ -1776,18 +1824,29 @@ onBeforeUnmount(() => {
 
 <style scoped>
 /* 投放页：一张白卡片，分组只靠留白和灰色小标题；尺寸只用 src/style.css 的令牌 */
-.page {
-  margin: 0 auto;
-  padding: var(--sp-5) var(--sp-5) var(--sp-4);
+/* 从导航可见下沿量起。长结果允许外层向下延伸，避免居中裁掉开头。 */
+.card-stage {
+  --edge-gap: calc(2 * var(--sp-2));
+  --stage-top: calc(var(--edge-gap) - var(--nav-inset));
+  --stage-height: calc(100vh - var(--titlebar-h));
+  min-height: var(--stage-height);
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: var(--stage-top) var(--sp-5) var(--edge-gap);
 }
 .card {
+  /* 在最小到默认窗口之间逐步恢复留白，保留控件尺寸。 */
+  --extra-space: clamp(0px, calc((100vh - 640px) / 14), var(--sp-1));
+  --field-gap: calc(var(--edge-gap) + var(--extra-space));
   display: flex;
   flex-direction: column;
   box-sizing: border-box;
-  width: calc(100% - 2 * var(--sp-5));
+  width: 100%;
   max-width: var(--collect-form-width);
-  max-height: calc(100vh - var(--titlebar-h) - var(--sp-5) - var(--sp-4));
-  margin: var(--sp-5) auto var(--sp-4);
+  max-height: calc(var(--stage-height) - var(--stage-top) - var(--edge-gap));
   overflow: hidden;
   background: var(--card);
   border: 1px solid var(--panel-border);
@@ -1809,13 +1868,13 @@ onBeforeUnmount(() => {
 }
 .form-scroll {
   overflow-y: auto;
-  padding-block: var(--sp-5) var(--sp-2);
+  padding-block: var(--field-gap) var(--sp-2);
   scroll-padding-block: var(--sp-2);
 }
 .form-footer {
   flex: none;
   overflow: hidden;
-  padding-bottom: var(--sp-5);
+  padding-bottom: var(--field-gap);
 }
 .hint {
   margin: 0;
@@ -1859,7 +1918,7 @@ onBeforeUnmount(() => {
 .drop {
   cursor: pointer;
   min-height: 136px;
-  padding: var(--sp-6) var(--sp-4);
+  padding: calc(var(--sp-2) + 4 * var(--extra-space)) var(--sp-4);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -2185,7 +2244,7 @@ button.thumb-region {
 /* ---- 表单：灰色小标题，输入框浅灰底无边框，获得焦点时一圈淡靛蓝 ---- */
 .field {
   display: block;
-  margin-top: var(--sp-5);
+  margin-top: var(--field-gap);
 }
 .post-panel .field {
   margin-top: var(--sp-4);
@@ -2394,7 +2453,7 @@ button.thumb-region {
 
 /* ---- 处理中：主体小、四周留白多（设计稿 定稿-处理中-*.webp） ---- */
 .proc-page {
+  width: 100%;
   max-width: 820px;
-  padding-top: var(--sp-7);
 }
 </style>

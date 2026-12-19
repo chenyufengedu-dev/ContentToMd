@@ -2,16 +2,26 @@
 // 收藏库页（F21，设计稿：设计稿/收藏库页/基准.webp）：左边按领域、标签筛选，顶部搜索，右边方块卡片。
 // 只显示设置里选中的存放文件夹里、各领域文件夹下的笔记。方块和列表两种显示，记住上次选的
 import { vPress } from '../components/pressFeedback'
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { provide, computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { CircleAlert, Folder, Hash, Inbox, LayoutGrid, List, Search, X } from '../components/icons'
 import { type Config, notesRoot } from '../core/config'
-import { domainCounts, filterNotes, tagCounts, type LibraryNote } from '../core/library'
+import { domainCounts, filterNotes, tagCounts, type LibraryNote, type LibraryPreview } from '../core/library'
 import { listNotes } from '../shell/tauri'
+import { libraryHidden } from '../components/useCover'
 import NoteCard from '../components/NoteCard.vue'
 import NoteRow from '../components/NoteRow.vue'
 
-const props = defineProps<{ config: Config }>()
-const emit = defineEmits<{ goHome: []; goSettings: []; open: [path: string, tags: string[]] }>()
+const props = defineProps<{ config: Config; preview?: LibraryPreview; hiddenForNote?: boolean }>()
+provide(
+  libraryHidden,
+  computed(() => !!props.hiddenForNote),
+)
+const emit = defineEmits<{
+  preview: [value: LibraryPreview | undefined]
+  goHome: []
+  goSettings: []
+  open: [path: string, tags: string[]]
+}>()
 
 const root = computed(() => notesRoot(props.config))
 const notes = shallowRef<LibraryNote[]>([])
@@ -19,6 +29,8 @@ const failed = ref<string[]>([])
 const loading = ref(true)
 const loadError = ref('')
 const refreshFailed = ref(false)
+const preview = computed(() => (loading.value && props.preview?.root === root.value ? props.preview : undefined))
+const hasCounts = computed(() => !loadError.value && (!loading.value || !!preview.value))
 let loadRequest = 0
 const results = ref<HTMLElement>()
 
@@ -58,12 +70,14 @@ async function load(quiet = false) {
     restoreOnReturn()
     restoreOnReturn = undefined
   }
+  quiet = quiet && !loading.value && !loadError.value
   if (!quiet) loading.value = true
   loadError.value = ''
   try {
     const r = await listNotes(location)
-    if (request !== loadRequest) return
-    const restore = quiet ? rememberPosition() : undefined
+    if (request !== loadRequest || location !== root.value) return
+    const restore = quiet || preview.value ? rememberPosition() : undefined
+    loading.value = false
     notes.value = r.notes
     failed.value = r.failed
     refreshFailed.value = false
@@ -86,6 +100,10 @@ async function load(quiet = false) {
 onMounted(load)
 watch(root, () => {
   restoreOnReturn = undefined
+  notes.value = []
+  failed.value = []
+  clearFilters()
+  query.value = ''
   limit.value = PAGE
   void load()
 })
@@ -94,18 +112,40 @@ watch(root, () => {
 const domain = ref<string | null>(null)
 const tags = ref<string[]>([])
 const query = ref('')
-const domains = computed(() =>
-  domainCounts(
-    notes.value,
-    props.config.domains.map((d) => d.name),
-  ),
+const domains = computed(
+  () =>
+    preview.value?.domains ??
+    domainCounts(
+      notes.value,
+      props.config.domains.map((d) => d.name),
+    ),
 )
 /** 标签只列当前领域里出现过的 */
-const allTags = computed(() => tagCounts(notes.value))
+const allTags = computed(() => preview.value?.tags ?? tagCounts(notes.value))
 const tagList = computed(() =>
   domain.value === null ? allTags.value : tagCounts(notes.value.filter((n) => n.domain === domain.value)),
 )
-const shown = computed(() => filterNotes(notes.value, { domain: domain.value, tags: tags.value, query: query.value }))
+// 预览只有首批卡片。用户已经开始筛选时，等完整结果，避免误报没有匹配。
+const filtered = computed(() => domain.value !== null || tags.value.length > 0 || !!query.value)
+const waiting = computed(() => loading.value && (!preview.value || filtered.value))
+const showLoading = ref(false)
+watch(
+  waiting,
+  (pending, _, cleanup) => {
+    showLoading.value = false
+    if (!pending) return
+    const timer = window.setTimeout(() => (showLoading.value = true), 150)
+    cleanup(() => window.clearTimeout(timer))
+  },
+  { immediate: true },
+)
+const allNotes = computed(() => filterNotes(notes.value, { domain: null, tags: [], query: '' }))
+const shown = computed(() => {
+  if (preview.value) return preview.value.notes
+  return filtered.value
+    ? filterNotes(notes.value, { domain: domain.value, tags: tags.value, query: query.value })
+    : allNotes.value
+})
 
 function chooseDomain(d: string | null) {
   domain.value = d
@@ -142,7 +182,28 @@ onMounted(() => {
     if (el) observer?.observe(el)
   })
 })
-onBeforeUnmount(() => observer?.disconnect())
+onBeforeUnmount(() => {
+  observer?.disconnect()
+  loadRequest++
+  if (loading.value) return
+  if (!notes.value.length || loadError.value) {
+    emit('preview', undefined)
+    return
+  }
+  // 只在离开时留一页，不保留图片、全文或上一次的筛选条件。
+  emit('preview', {
+    root: root.value,
+    notes: allNotes.value.slice(0, PAGE).map((note) => ({
+      ...note,
+      keywords: [],
+      // 复制短摘录，避免截取的字符串继续引用整篇原文。
+      body: note.body.length > 2048 ? structuredClone(note.body.slice(0, 2048)) : note.body,
+    })),
+    total: notes.value.length,
+    domains: domains.value,
+    tags: allTags.value,
+  })
+})
 
 // ---- 显示方式：方块 / 列表，记在本机（只是个人习惯，读写不了就用方块） ----
 type View = 'grid' | 'list'
@@ -183,13 +244,13 @@ defineExpose({ load })
       <ul class="domains">
         <li>
           <button v-press class="domain" :aria-pressed="domain === null" @click="chooseDomain(null)">
-            <span>全部</span><span class="count">{{ notes.length }}</span>
+            <span>全部</span><span v-if="hasCounts" class="count">{{ preview?.total ?? notes.length }}</span>
           </button>
         </li>
         <li v-for="d in domains" :key="d.name">
           <button v-press class="domain" :aria-pressed="domain === d.name" @click="chooseDomain(d.name)">
             <span :title="config.domains.find((item) => item.name === d.name)?.folderIssue">{{ d.name }}</span
-            ><span class="count">{{ d.count }}</span>
+            ><span v-if="hasCounts" class="count">{{ d.count }}</span>
           </button>
         </li>
       </ul>
@@ -273,20 +334,20 @@ defineExpose({ load })
             <LayoutGrid :size="16" aria-hidden="true" />
           </button>
         </div>
-        <span class="total">共 {{ shown.length }} 条</span>
+        <span v-if="hasCounts && !waiting" class="total">共 {{ preview?.total ?? shown.length }} 条</span>
       </div>
 
       <p v-if="refreshFailed && !loading" class="hint" role="status">
         收藏库暂未刷新，当前显示上次的结果。
         <button v-press class="link-quiet" @click="load(true)">重新检查</button>
       </p>
-      <p v-if="loading" class="hint">正在加载笔记…</p>
+      <template v-if="waiting"><p v-if="showLoading" class="hint">正在加载笔记…</p></template>
       <div v-else-if="loadError" class="empty">
         <CircleAlert :size="40" aria-hidden="true" />
         <p>{{ loadError }}</p>
         <button v-press="'tactile'" class="primary" @click="emit('goSettings')">重新选择收藏库</button>
       </div>
-      <div v-else-if="!notes.length" class="empty">
+      <div v-else-if="!notes.length && !preview" class="empty">
         <Inbox :size="40" aria-hidden="true" />
         <p>收藏库暂无笔记</p>
         <button v-press="'tactile'" class="primary" @click="emit('goHome')">导入内容</button>

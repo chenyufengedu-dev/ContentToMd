@@ -1,88 +1,64 @@
 <script setup lang="ts">
-// 文件类型图标：每种文件一个自己的颜色。放进去的文件、处理中、投放页底下的“支持哪些”都用它。
-// Markdown、PDF、图片三个是作者以前项目里的图标（原样复用）；txt、Word、音频、视频照同样的画法补的。
-// 各类型的颜色是图标自己的识别色，设计规范里还没有，待登记
 import type { FileKind } from './fileKind'
 
 withDefaults(defineProps<{ kind: FileKind; size?: number }>(), { size: 20 })
+const colors: Record<FileKind, string> = {
+  video: '#149881',
+  image: '#3081e1',
+  md: '#687d9d',
+  pdf: '#e54d4c',
+  docx: '#426bd4',
+  txt: '#71839a',
+  audio: '#de9127',
+}
 </script>
 
 <template>
-  <svg :width="size" :height="size" viewBox="0 0 24 24" class="file-icon" aria-hidden="true">
-    <template v-if="kind === 'md'">
-      <rect x="1" y="1" width="22" height="22" rx="3.7" fill="#637b99" />
-      <path fill="#fff" d="M6.55 17.35V6.65H9l3 4.7 3-4.7h2.45v10.7h-2.55v-6.4L12 14.95l-2.9-4v6.4Z" />
-    </template>
-
-    <g v-else-if="kind === 'pdf'" transform="translate(1.25 0) scale(.895 1)">
-      <path fill="#ef413b" d="M4 1h11.2L23 8.4V20a3 3 0 0 1-3 3H4a3 3 0 0 1-3-3V4a3 3 0 0 1 3-3Z" />
-      <path fill="rgba(255,255,255,.42)" d="M15.2 1v5.2a2.2 2.2 0 0 0 2.2 2.2H23Z" />
+  <svg
+    :width="size"
+    :height="size"
+    viewBox="0 0 16 16"
+    class="file-icon"
+    :style="{ color: colors[kind] }"
+    aria-hidden="true"
+    fill="none"
+  >
+    <path
+      fill="currentColor"
+      d="M3.69 .55H9.02Q9.55 .55 9.96 .96L13.6 4.56Q14 4.96 14 5.54V13.55Q14 15.45 12.11 15.45H3.89Q2 15.45 2 13.55V2.44Q2 .55 3.69 .55Z"
+    />
+    <path
+      fill="white"
+      fill-opacity=".56"
+      d="M9.37 .59V3.66Q9.37 5.04 10.75 5.04H13.88Q13.82 4.83 13.6 4.56L9.96 .96Q9.65 .65 9.37 .59Z"
+    />
+    <g stroke="white" stroke-linejoin="round" stroke-linecap="round">
       <path
-        fill="none"
-        stroke="#fff"
-        stroke-width="1.45"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        d="M11.2 5.5c.15 4.2-1.55 8.4-4.25 11.75M11.2 5.5c.45 4.35 2.45 7.85 5.7 10M6.95 17.25c3.5-1.45 6.85-1.85 9.95-1.75M6.95 17.25c-2.5 1.05-3.15 2.05-2.55 2.55.65.55 1.75-.45 2.55-2.55Z"
+        v-if="kind === 'video'"
+        fill="white"
+        stroke="none"
+        d="M6.24 6.98Q6.24 6.23 6.93 6.63L11.17 9.14Q11.86 9.56 11.17 9.97L6.93 12.48Q6.24 12.88 6.24 12.13Z"
       />
+      <template v-else-if="kind === 'image'">
+        <circle cx="6" cy="7.26" r=".96" fill="white" stroke="none" />
+        <path d="M4.27 11.6L6.36 9.64L7.66 10.89L10.04 8.42L11.88 10.45" stroke-width="1.21" />
+      </template>
+      <path v-else-if="kind === 'md'" d="M5.1 12V6.9L8 10.12L10.9 6.9V12" stroke-width="1.48" />
+      <path
+        v-else-if="kind === 'pdf'"
+        transform="translate(1.24 2.94) scale(.83)"
+        d="M8.47 4.36C8.47 1.89 6.09 2.35 6.48 4.53C6.85 6.69 9.29 10.74 11.99 10.85C13.74 10.93 13.9 8.65 11.62 8.56C7.98 8.41 2.67 10.1 2.92 12.11C3.14 13.85 5.23 12.64 6.37 10.56C7.55 8.44 8.47 5.87 8.47 4.36Z"
+        stroke-width="1.04"
+      />
+      <path v-else-if="kind === 'docx'" d="M4.38 6.93L5.99 12L8 7.86L10.01 12L11.62 6.93" stroke-width="1.42" />
+      <path v-else-if="kind === 'txt'" d="M4.92 7.17H11.08M4.92 9.57H11.08M4.92 11.97H9.16" stroke-width="1.18" />
+      <g v-else-if="kind === 'audio'" transform="translate(1.23 2.13) scale(.85)" fill="white" stroke="none">
+        <path d="M6.32 10.1V5.58L11.68 4.38V9.1" fill="none" stroke="white" stroke-width="1.26" />
+        <path d="M6.4 5.45 11.68 4.31V6.15L6.4 7.3Z" />
+        <circle cx="5.25" cy="10.34" r="1.64" />
+        <circle cx="10.65" cy="9.3" r="1.64" />
+      </g>
     </g>
-
-    <template v-else-if="kind === 'image'">
-      <rect x="1.5" y="1.5" width="21" height="21" rx="2.8" fill="none" stroke="#087eec" stroke-width="2.5" />
-      <circle cx="7.5" cy="7.7" r="2.15" fill="#087eec" />
-      <path fill="#087eec" d="M3.6 19.1 9.6 12.7l3.5 3.55 2.45-2.5 4.85 5.35Z" />
-    </template>
-
-    <!-- 下面四个是照上面的画法补的：文档类沿用 PDF 的折角文档，音视频沿用 Markdown 的实心圆角方块 -->
-    <g v-else-if="kind === 'txt' || kind === 'docx'" transform="translate(1.25 0) scale(.895 1)">
-      <path
-        :fill="kind === 'txt' ? '#8a96a8' : '#2b579a'"
-        d="M4 1h11.2L23 8.4V20a3 3 0 0 1-3 3H4a3 3 0 0 1-3-3V4a3 3 0 0 1 3-3Z"
-      />
-      <path fill="rgba(255,255,255,.42)" d="M15.2 1v5.2a2.2 2.2 0 0 0 2.2 2.2H23Z" />
-      <path
-        v-if="kind === 'txt'"
-        fill="none"
-        stroke="#fff"
-        stroke-width="1.7"
-        stroke-linecap="round"
-        d="M6.5 12h11M6.5 15.5h11M6.5 19h6.5"
-      />
-      <path
-        v-else
-        fill="none"
-        stroke="#fff"
-        stroke-width="1.9"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        d="M5.5 10.5 8.2 19l3.8-7.8 3.8 7.8 2.7-8.5"
-      />
-    </g>
-
-    <template v-else-if="kind === 'audio'">
-      <rect x="1" y="1" width="22" height="22" rx="3.7" fill="#f08a24" />
-      <path
-        fill="none"
-        stroke="#fff"
-        stroke-width="1.8"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-        d="M10 16.5V7.2l6.5-1.4v9.2"
-      />
-      <circle cx="8" cy="16.6" r="2.2" fill="#fff" />
-      <circle cx="14.5" cy="15.2" r="2.2" fill="#fff" />
-    </template>
-
-    <template v-else>
-      <rect x="1" y="1" width="22" height="22" rx="3.7" fill="#10a58a" />
-      <path
-        fill="#fff"
-        stroke="#fff"
-        stroke-width="1.6"
-        stroke-linejoin="round"
-        d="M9.3 7.6v8.8a.5.5 0 0 0 .75.43l7.3-4.4a.5.5 0 0 0 0-.86l-7.3-4.4a.5.5 0 0 0-.75.43Z"
-      />
-    </template>
   </svg>
 </template>
 

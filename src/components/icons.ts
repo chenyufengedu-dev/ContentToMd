@@ -1,22 +1,21 @@
-import { defineComponent, h, useId } from 'vue'
+import { defineComponent, h } from 'vue'
 import type { Component } from 'vue'
 import './icons.css'
 
 /**
- * 项目里所有图标的唯一入口：18 格线条图标，线宽 1.5；陪衬的线条用浅色（深浅线），
+ * 项目里所有图标的唯一入口：默认 18 格，线宽 1.5；陪衬的线条用浅色（深浅线），
  * 少数图标悬停时有动画（样式在 icons.css）。没重画的几个仍用 lucide，也从这里导出。
  * 下面的 SVG 片段都是源码里写死的常量，不含用户内容。
  */
 /** 默认小图标使用单色；需要保持深浅线的编辑提示可明确指定 duotone。 */
 const DUO_MIN_SIZE = 20
 
-function icon(name: string, inner: string): Component {
+function icon(name: string, inner: string, grid = 18): Component {
   return defineComponent({
     name,
     // outline：只要线条、不要浅色填充（一排图标里有的有面、有的没有时，统一成纯线条）
     props: { size: { type: [Number, String], default: 16 }, duotone: Boolean, outline: Boolean },
     setup(props) {
-      const markup = inner.includes('{uid}') ? inner.replaceAll('{uid}', useId()) : inner
       return () =>
         h('svg', {
           class: [
@@ -25,17 +24,17 @@ function icon(name: string, inner: string): Component {
             props.outline ? 'ai-outline' : '',
           ],
           xmlns: 'http://www.w3.org/2000/svg',
-          viewBox: '0 0 18 18',
+          viewBox: `0 0 ${grid} ${grid}`,
           width: props.size,
           height: props.size,
           'aria-hidden': 'true',
-          innerHTML: markup,
+          innerHTML: inner,
         })
     },
   })
 }
 
-export { ImageOff, ExternalLink, List, Coins, Quote, CircleAlert as ErrorCircle } from 'lucide-vue-next'
+export { ImageOff, ExternalLink, Coins, Quote, CircleAlert as ErrorCircle } from 'lucide-vue-next'
 
 export const Trash2 = icon(
   'Trash2',
@@ -52,18 +51,27 @@ export const CircleAlert = icon(
 export const ChevronDown = icon('ChevronDown', '<path d="M4.5 7l4.5 4.5L13.5 7"/>')
 export const FilePlus2 = icon(
   'FilePlus2',
-  '<g transform="scale(.75)" style="stroke-width:1.6"><path class="soft" d="M11.35 22H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.706.706l3.588 3.588A2.4 2.4 0 0 1 20 8v5.35"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M8 9h3M8 13h4"/><path class="a part plus-s" d="M14 19h6M17 16v6"/></g>',
+  '<g stroke-width="1.06"><g transform="rotate(-10 8 8)"><rect x="2" y="1.4" width="10.5" height="13" rx="1.9" fill="currentColor" fill-opacity="0.22" stroke="none"/></g>' +
+    '<rect x="4.4" y="3.25" width="10.3" height="12" rx="1.9" fill="currentColor" fill-opacity="0.15" stroke="none"/>' +
+    '<rect x="4.4" y="3.25" width="10.3" height="12" rx="1.9"/>' +
+    '<path d="M7.2 9.2H11.8M9.5 6.9V11.5"/></g>',
+  17,
 )
 export const Upload = icon(
   'Upload',
-  '<path d="M9 11.25V2.75m-3.5 3.5L9 2.75l3.5 3.5M3 11v2.25a1.5 1.5 0 0 0 1.5 1.5h9a1.5 1.5 0 0 0 1.5-1.5V11"/>',
+  '<g transform="translate(.4 -.1) scale(.95)"><path d="M1.6 10.65H5.3L6.35 12.35H10.65L11.7 10.65H15.4V13Q15.4 15 13.4 15H3.6Q1.6 15 1.6 13Z" stroke="none" fill="currentColor"/>' +
+    '<path class="upload-arrow" d="M7.35 10.5V5.85H4.65Q4.15 5.85 4.55 5.4L8 1.7Q8.5 1.15 9 1.7L12.45 5.4Q12.85 5.85 12.35 5.85H9.65V10.5Z" stroke="none" fill="currentColor"/></g>',
+  17,
 )
 export const User = icon(
   'User',
   '<circle class="soft" cx="9" cy="6" r="2.75"/><path class="soft" d="M3.75 15.25a5.25 5.25 0 0 1 10.5 0"/>',
 )
 export const X = icon('X', '<g class="a part x-all"><path d="M4.75 4.75l8.5 8.5M13.25 4.75l-8.5 8.5"/></g>')
-export const ChevronRight = icon('ChevronRight', '<path d="M7 4.5L11.5 9 7 13.5"/>')
+export const ChevronRight = icon(
+  'ChevronRight',
+  '<g stroke-width="1.72"><path class="forward" d="M6.5 3.5L12 9l-5.5 5.5"/></g>',
+)
 export const ArrowUpRight = icon('ArrowUpRight', '<g class="a shoot"><path d="M5 13L13 5M6.5 5H13v6.5"/></g>')
 export const Minus = icon('Minus', '<path d="M4.5 9h9"/>')
 export const Square = icon('Square', '<rect x="4" y="4" width="10" height="10" rx="2.5"/>')
@@ -79,7 +87,8 @@ export const Redo2 = icon(
 )
 export const Bold = icon(
   'Bold',
-  '<path class="soft" d="M5.75 3.5h4a2.5 2.5 0 0 1 0 5h-4z"/><path class="soft" d="M5.75 8.5h4.75a2.5 2.5 0 0 1 0 5H5.75z"/>',
+  '<g stroke-width="1.85"><path class="soft" d="M5.75 3.5h4a2.5 2.5 0 0 1 0 5h-4z"/>' +
+    '<path class="soft" d="M5.75 8.5h4.75a2.5 2.5 0 0 1 0 5H5.75z"/></g>',
 )
 export const Highlighter = icon(
   'Highlighter',
@@ -87,7 +96,8 @@ export const Highlighter = icon(
 )
 export const ListOrdered = icon(
   'ListOrdered',
-  '<g transform="scale(.75)" style="stroke-width:2"><path d="M11 5h10"/><path d="M11 12h10"/><path d="M11 19h10"/><path d="M4 4h1v5"/><path d="M4 9h2"/><path d="M6.5 20H3.4c0-1 2.6-1.925 2.6-3.5a1.5 1.5 0 0 0-2.6-1.02"/></g>',
+  '<path d="M8.5 4.5H16M8.5 9H16M8.5 13.5H16"/>' +
+    '<path stroke-width="1.3" d="M2.5 4L4 3V7M2.3 11.3C2.6 9.5 5.5 9.65 5.2 11.5Q5 12.5 2.3 14.7H5.4"/>',
 )
 export const CircleCheck = icon(
   'CircleCheck',
@@ -99,7 +109,9 @@ export const Plus = icon(
 )
 export const ChevronLeft = icon(
   'ChevronLeft',
-  '<circle class="soft l2" cx="9" cy="9" r="7"/><path class="a back-chev" d="M10.25 5.75L7 9l3.25 3.25"/>',
+  '<circle cx="9" cy="9" r="7" class="soft"/>' +
+    '<path class="back-chev" d="M10.3 5.6L6.9 9L10.3 12.4"/>' +
+    '<path class="back-shaft" d="M5.5 9H12.8" opacity="0"/>',
 )
 export const Info = icon(
   'Info',
@@ -107,7 +119,17 @@ export const Info = icon(
 )
 export const Folder = icon(
   'Folder',
-  '<defs><clipPath id="ai-folder-clip"><rect width="18" height="8.25"/></clipPath></defs><path class="soft l2" d="M2.75 5.25a1.5 1.5 0 0 1 1.5-1.5h2.6l1.4 1.5h5.5a1.5 1.5 0 0 1 1.5 1.5v6a1.5 1.5 0 0 1-1.5 1.5H4.25a1.5 1.5 0 0 1-1.5-1.5z"/><g clip-path="url(#ai-folder-clip)"><rect class="a folder-paper" x="5.25" y="8.75" width="7.5" height="4" rx="1"/></g><path class="soft" d="M2.75 8.25h12.5v4.5a1.5 1.5 0 0 1-1.5 1.5H4.25a1.5 1.5 0 0 1-1.5-1.5z"/>',
+  '<g stroke-width="1.65"><path fill="currentColor" fill-opacity=".11" d="M1.45 13.4V5.2Q1.45 3.7 3 3.7H6.2L8.2 5.5H13.5Q15 5.5 15 7V13.4Q15 15 13.5 15H3Q1.45 15 1.45 13.4Z"/>' +
+    '<g class="folder-paper" opacity="0"><rect x="4.3" y="5.9" width="8.5" height="7.6" rx="1.15" fill="var(--card)"/>' +
+    '<path d="M6.6 8.65H10.5" stroke-width="1.2"/></g>' +
+    '<path class="folder-flap" d="M1.45 8.7H15V13.45Q15 15 13.45 15H3Q1.45 15 1.45 13.45Z" fill="var(--card)"/></g>',
+  17,
+)
+export const ImportNote = icon(
+  'ImportNote',
+  '<g transform="translate(-.2 0)"><path d="M4.75 4.3V4Q4.75 2 6.75 2H12.25Q14.25 2 14.25 4V13Q14.25 15 12.25 15H6.75Q4.75 15 4.75 13V12.7"/>' +
+    '<path class="import-arrow" d="M1.9 8.5H10.2M7.25 5.55L10.2 8.5 7.25 11.45"/></g>',
+  17,
 )
 export const FileText = icon(
   'FileText',
@@ -115,7 +137,9 @@ export const FileText = icon(
 )
 export const ImageIcon = icon(
   'ImageIcon',
-  '<rect class="soft l2" x="2.5" y="3" width="13" height="12" rx="3"/><circle class="a part img-sun" cx="6.5" cy="7" r="1.25"/><path class="a img-hills" d="M2.75 12.25l3.4-3.1a1.5 1.5 0 0 1 2 0l2.1 1.9 1.2-1a1.5 1.5 0 0 1 1.9 0l2.15 1.85"/>',
+  '<rect class="soft l2" x="2.5" y="3" width="13" height="12" rx="3"/>' +
+    '<circle class="img-sun" cx="6" cy="6.4" r="1" fill="currentColor" stroke="none"/>' +
+    '<path class="img-hills" d="M3 13L6.6 10L9 12L12.5 8.6L15.5 11.5"/>',
 )
 export const Link2 = icon(
   'Link2',
@@ -127,7 +151,8 @@ export const Clock = icon(
 )
 export const Video = icon(
   'Video',
-  '<rect class="soft l2" x="2.5" y="4.5" width="9" height="9" rx="2.5"/><path d="M11.5 7.75l3.25-2a.5.5 0 0 1 .75.43v5.64a.5.5 0 0 1-.75.43l-3.25-2"/>',
+  '<rect class="soft l2" x="2.5" y="4.5" width="8.6" height="9" rx="2.5"/>' +
+    '<path d="M11.1 7.75l3.65-2a.5.5 0 0 1 .75.43v5.64a.5.5 0 0 1-.75.43l-3.65-2"/>',
 )
 export const AudioLines = icon(
   'AudioLines',
@@ -141,38 +166,42 @@ export const CalendarDays = icon(
   'CalendarDays',
   '<rect class="soft l2" x="2.75" y="3.75" width="12.5" height="11.5" rx="2.5"/><path d="M2.75 7.75h12.5M6.25 2.5v2.5M11.75 2.5v2.5"/>',
 )
+export const TextInput = icon(
+  'TextInput',
+  '<path class="input-pen" d="M2.5 13.95L3.35 10.2 10.4 3.15 13.7 6.45 6.65 13.5ZM11.4 2.15L12.05 1.5Q13.1 .45 14.2 1.55L15.25 2.6Q16.35 3.7 15.3 4.75L14.7 5.45Z" stroke="none" fill="currentColor"/>' +
+    '<path d="M8.8 14.45h6" stroke-width="2"/>',
+  17,
+)
 export const Pencil = icon(
   'Pencil',
   '<path class="l2" d="M8.5 3.5H6A2.5 2.5 0 0 0 3.5 6v6A2.5 2.5 0 0 0 6 14.5h6a2.5 2.5 0 0 0 2.5-2.5V9.5"/><path class="soft" d="M13.2 2.9a1.5 1.5 0 0 1 2.1 2.1L10 10.3l-2.5.6.6-2.5z"/>',
 )
 export const Hash = icon(
   'Hash',
-  '<path d="M6.75 3.5L5.75 14.5M12.5 3.5l-1 11"/><path class="l2" d="M3.5 6.75h11.5M3 11.25h11.5"/>',
+  '<g stroke-width="1.72"><path d="M6.5 3L5 15M13 3l-1.5 12M3.5 6.25H16M2 11.75h12.5"/></g>',
 )
-function cutout(base: string, cut: string): string {
-  return `<mask id="{uid}" maskUnits="userSpaceOnUse" x="-2" y="-2" width="22" height="22"><rect x="-2" y="-2" width="22" height="22" fill="#fff" stroke="none"/><g stroke="#000">${cut}</g></mask><g mask="url(#{uid})">${base}</g>`
-}
 export const ModeKeyPoints = icon(
   'ModeKeyPoints',
-  cutout(
-    '<rect x="2" y="2" width="14" height="14" rx="3" fill="currentColor" stroke="none"/>',
-    '<path d="M5.75 5.75h0M5.75 9h0M5.75 12.25h0" style="stroke-width:1.9"/><path class="a txt-line" d="M8.5 5.75h4.5" style="stroke-width:1.3"/><path class="a txt-line txt-line2" d="M8.5 9h4.5" style="stroke-width:1.3"/><path class="a txt-line txt-line3" d="M8.5 12.25h2.75" style="stroke-width:1.3"/>',
-  ),
+  '<path stroke="none" fill="currentColor" d="M3.1 2.09l1.86 1.86-1.86 1.86-1.86-1.86ZM3.1 6.64l1.86 1.86-1.86 1.86-1.86-1.86ZM3.1 11.19l1.86 1.86-1.86 1.86-1.86-1.86Z"/>' +
+    '<g stroke-width="2.1"><path class="txt-line mode-line" d="M7 3.95h7.6"/>' +
+    '<path class="txt-line mode-line" d="M7 8.5h7.6"/>' +
+    '<path class="txt-line mode-line" d="M7 13.05h5.3"/></g>',
+  17,
 )
 export const ModeRefine = icon(
   'ModeRefine',
-  cutout(
-    '<path fill="currentColor" stroke="none" d="M11.5 2H5a3 3 0 0 0-3 3v8a3 3 0 0 0 3 3h8a3 3 0 0 0 3-3V6.5a3.5 3.5 0 0 1-4.5-4.5z"/>',
-    '<path class="a txt-line" d="M5.5 9.5h4"/><path class="a txt-line txt-line2" d="M5.5 12.5h6.5"/>',
-  ) +
-    '<path class="a part plus-s" fill="currentColor" stroke="none" d="M14.75.7l.68 1.87 1.87.68-1.87.68-.68 1.87-.68-1.87-1.87-.68 1.87-.68z"/>',
+  '<path class="part refine-cross" d="M4.15 1.9V6M2.1 3.95H6.2" stroke-width="1.42"/>' +
+    '<path class="refine-pen" d="M3 13.1L3.75 9.95 11.65 2.05Q12.6 1.1 13.6 2.05L14.5 2.95Q15.45 3.9 14.5 4.85L6.6 12.75Z M10.3 3.4L13.15 6.2"/>' +
+    '<path class="txt-line mode-line" d="M8.6 14.45h6.1" stroke-width="1.55"/>',
+  17,
 )
 export const ModeVisual = icon(
   'ModeVisual',
-  cutout(
-    '<rect x="2.5" y="2.5" width="13" height="13" rx="3" fill="currentColor" stroke="none"/>',
-    '<circle class="a part img-sun" cx="6.75" cy="6.75" r="1.3" fill="#000" stroke="none"/><path class="a img-hills" d="M2.5 13.5l3.65-3.2a1.25 1.25 0 0 1 1.65 0L9.75 12l1.2-1a1.25 1.25 0 0 1 1.6 0l3 2.6"/>',
-  ),
+  '<g stroke-width="1.36" transform="translate(.46 .4) scale(.95)"><path d="M1.85 10.5V4.4Q1.85 2 4.25 2H10.5" stroke-width="1.37"/>' +
+    '<rect x="4.45" y="4.6" width="10.7" height="10.25" rx="2.1"/>' +
+    '<circle class="img-sun" cx="7.5" cy="7.65" r="1.14" stroke="none" fill="currentColor"/>' +
+    '<path class="img-hills" d="M5 13.45l2.5-2.3 1.65 1.3 3.05-3.25 2.6 2.55" stroke-width="1.32"/></g>',
+  17,
 )
 export const ModeExtract = icon(
   'ModeExtract',
@@ -180,7 +209,7 @@ export const ModeExtract = icon(
 )
 export const Play = icon(
   'Play',
-  '<path class="soft" d="M6 4.6a1 1 0 0 1 1.52-.85l6.6 4.4a1 1 0 0 1 0 1.7l-6.6 4.4A1 1 0 0 1 6 13.4z"/>',
+  '<path class="soft" d="M5.55 4.6a1 1 0 0 1 1.52-.85l7.05 4.4a1 1 0 0 1 0 1.7l-7.05 4.4A1 1 0 0 1 5.55 13.4z"/>',
 )
 export const Pause = icon(
   'Pause',
@@ -205,9 +234,17 @@ export const Camera = icon(
   'Camera',
   '<path class="soft l2" d="M2.5 7.25a2 2 0 0 1 2-2h1.4l.9-1.35a1 1 0 0 1 .83-.45h2.74a1 1 0 0 1 .83.45l.9 1.35h1.4a2 2 0 0 1 2 2v5.5a2 2 0 0 1-2 2h-9a2 2 0 0 1-2-2z"/><circle class="a part cam-lens" cx="9" cy="10" r="2.4"/><circle class="cam-flash" cx="13" cy="7.75" r=".3" style="stroke-width:1.6"/>',
 )
+export const List = icon(
+  'List',
+  '<path stroke-width="1.91" d="M2.25 3.75h.01M2.25 9h.01M2.25 14.25h.01"/>' +
+    '<path d="M6 3.75h9.75M6 9h9.75M6 14.25h9.75"/>',
+)
 export const LayoutGrid = icon(
   'LayoutGrid',
-  '<rect class="soft" x="2.75" y="2.75" width="5.5" height="5.5" rx="1.75"/><rect class="soft l2" x="9.75" y="2.75" width="5.5" height="5.5" rx="1.75"/><rect class="soft l2" x="2.75" y="9.75" width="5.5" height="5.5" rx="1.75"/><rect class="soft l2" x="9.75" y="9.75" width="5.5" height="5.5" rx="1.75"/>',
+  '<rect class="soft" x="2.75" y="2.75" width="5.1" height="5.1" rx="1.75"/>' +
+    '<rect class="soft l2" x="10.15" y="2.75" width="5.1" height="5.1" rx="1.75"/>' +
+    '<rect class="soft l2" x="2.75" y="10.15" width="5.1" height="5.1" rx="1.75"/>' +
+    '<rect class="soft l2" x="10.15" y="10.15" width="5.1" height="5.1" rx="1.75"/>',
 )
 export const Inbox = icon(
   'Inbox',
@@ -215,7 +252,8 @@ export const Inbox = icon(
 )
 export const ListBullet = icon(
   'ListBullet',
-  '<path d="M3.5 5h.01M3.5 9h.01M3.5 13h.01"/><path class="l2" d="M7.5 5h7.5M7.5 9h7.5M7.5 13h7.5"/>',
+  '<path stroke-width="1.95" d="M3.5 5h.01M3.5 9h.01M3.5 13h.01"/>' +
+    '<path class="l2" d="M7.5 5h7.5M7.5 9h7.5M7.5 13h7.5"/>',
 )
 
 // 关于卡片的链接图标：按 lucide 的形状画成和其他图标一样的线宽（缩放到 18 格后有效线宽 1.5）

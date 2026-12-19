@@ -13,24 +13,22 @@ function prepare(pairs: Pair[], index: number, rhythm?: number[]) {
       b = mid[Math.min(n - 1, i + 3)]
     return clamp(0.58 + (0.4 * (b[1] - a[1])) / Math.max(1, distance(a, b)))
   })
-  const mark = index === -1
   const cross = index === 5 || index === 10
   const stem = index === 4 || index === 9 || index === 11
-  const rhythmWeight = mark ? 0.64 : cross ? 0.03 : 0.24
+  const rhythmWeight = cross ? 0.03 : 0.24
   shape.rhythm = arc.map((v, i) => (v / length) * (1 - rhythmWeight) + shape.rhythm[i] * rhythmWeight)
   return {
     ...shape,
     pressure,
     index,
     last: index === 18,
-    stride: mark ? 3 : 1,
-    pad: mark ? 5 : stem ? 6 : 17,
-    trail: ((mark ? 90 : cross ? 356 : 530) * (n - 1)) / length,
-    strokeWidth: mark ? 1.8 : stem ? 4 : 9,
+    pad: stem ? 6 : 17,
+    trail: ((cross ? 356 : 530) * (n - 1)) / length,
+    strokeWidth: stem ? 4 : 9,
   }
 }
 
-export const MARK = prepare(art.mPairs, -1)
+type LetterStroke = ReturnType<typeof prepare>
 const STROKES = art.strokes.map((s, i) => {
   // 两个 t 和大写 T 的横竖笔相交，限制各自的遮罩，防止未写的横笔提前漏出来。
   const pairs = s.pairs.map((pair) =>
@@ -74,7 +72,7 @@ export function strokeTimes({ textStart, toStart, mdStart, total }: WritingTimel
   return times
 }
 
-export function letterProgress(shape: typeof MARK, u: number) {
+export function letterProgress(shape: LetterStroke, u: number) {
   if (!shape.last) return progressAt(shape, 0.6 * u + 0.4 * smooth(u))
   // d 的末笔单独留出转弯、上挑和提笔的时间。
   if (u < 0.49) {
@@ -94,8 +92,8 @@ function point(x: number, y: number) {
 }
 
 /** 预存干透的两侧边缘，每帧只重算笔尖附近的截面。 */
-export function brush(poly: SVGPolygonElement, cap: SVGCircleElement, shape: typeof MARK) {
-  const { stride, pad, pressure, trail, last, pairs } = shape
+export function brush(poly: SVGPolygonElement, cap: SVGCircleElement, shape: LetterStroke) {
+  const { pad, pressure, trail, last, pairs } = shape
   const count = pairs.length - 1
   function edge([l, r]: Pair, k: number, behind: number) {
     const width = distance(l, r)
@@ -111,7 +109,7 @@ export function brush(poly: SVGPolygonElement, cap: SVGCircleElement, shape: typ
   }
   const a: string[] = [],
     b: string[] = []
-  for (let j = 0; j <= count; j += stride) {
+  for (let j = 0; j <= count; j++) {
     const [l, r] = edge(pairs[j], j, trail)
     a.push(l)
     b.push(r)
@@ -132,10 +130,10 @@ export function brush(poly: SVGPolygonElement, cap: SVGCircleElement, shape: typ
     const head = pairAt(shape, f)
     const [x, y] = pointAt(shape, f)
     const end = dry * trail
-    const fixed = Math.max(0, Math.ceil((f + end - trail) / stride))
+    const fixed = Math.max(0, Math.ceil(f + end - trail))
     const left = a.slice(0, fixed),
       right = b.slice(0, fixed)
-    for (let j = fixed * stride; j < f; j += stride) {
+    for (let j = fixed; j < f; j++) {
       const [l, r] = edge(pairs[j], j, f - j + end)
       left.push(l)
       right.push(r)
