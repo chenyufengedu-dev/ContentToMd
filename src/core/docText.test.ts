@@ -4,9 +4,7 @@ import { isScanned, LONG_TEXT_CHARS, mergeHardWraps, readDocx, readPdf } from '.
 
 const fixture = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)).buffer as ArrayBuffer
 
-// 第一次读 PDF 要加载 pdf.js，平时 1～2 秒；推送前全量检查同时跑几百个测试和 Rust 编译时会拖到 6 秒以上，
-// 默认的 5 秒上限会误判失败（2026-12-19 两次拦下正常推送）。放宽上限，断言不变。
-describe('readPdf', { timeout: 20_000 }, () => {
+describe('readPdf', () => {
   it('取出文字，按页面宽度硬换行的句子合并成段', async () => {
     const r = await readPdf(fixture(twoPagePdf))
     expect(r.pages).toBe(2)
