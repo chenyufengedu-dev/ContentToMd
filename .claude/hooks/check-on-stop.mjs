@@ -87,12 +87,15 @@ function stop() {
 // 这次会话改过的文件 → 现在的内容指纹（删掉的记为 deleted）。
 // 比较对象：会话开始时就有改动的文件，比当时的指纹；其他文件，比会话开始时那次提交里的内容。
 function changedSince(baseline) {
-  const base = baseline.files ? baseline : { head: null, files: baseline } // 兼容旧格式的基线
+  const base = baseline.files ? baseline : { files: baseline } // 旧基线没有 head，不能当作空仓库
   const now = head()
   const candidates = new Set([...Object.keys(base.files), ...Object.keys(dirtyFiles())])
-  if (base.head && now && base.head !== now) {
-    // 会话期间提交过：把这些提交改过的文件也算进来
-    for (const file of git(['diff', '--name-only', '--no-renames', '-z', base.head, now], undefined, true).split('\0')) {
+  if (now && base.head !== undefined && base.head !== now) {
+    // 从无提交到首次提交时没有可比较的父提交，直接列出当前提交的文件。
+    const committed = base.head === null
+      ? git(['ls-tree', '-r', '--name-only', '-z', now])
+      : git(['diff', '--name-only', '--no-renames', '-z', base.head, now], undefined, true)
+    for (const file of committed.split('\0')) {
       if (file) candidates.add(file)
     }
   }
@@ -152,15 +155,9 @@ function run([bin, ...args]) {
 
 // 工作区里有改动的文件（含未跟踪）→ 内容指纹；删掉的记为 deleted
 function dirtyFiles() {
-  const entries = git(['status', '--porcelain=v1', '-z', '--untracked-files=all']).split('\0')
-  const paths = []
-  for (let i = 0; i < entries.length; i++) {
-    const entry = entries[i]
-    if (!entry) continue
-    if (entry[0] === 'R' || entry[0] === 'C') i++ // 重命名后面跟着原路径
-    paths.push(entry.slice(3))
-  }
-  return contentNow(paths)
+  // 与提交差异保持一致：改名按删除旧路径、新增新路径处理。
+  const entries = git(['status', '--porcelain=v1', '--no-renames', '-z', '--untracked-files=all']).split('\0')
+  return contentNow(entries.filter(Boolean).map((entry) => entry.slice(3)))
 }
 
 // 文件现在的内容指纹，和 git 里存的指纹可以直接比较；不存在的记为 deleted
