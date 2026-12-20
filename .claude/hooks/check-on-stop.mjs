@@ -1,8 +1,20 @@
-// Claude 收工前的快速检查（Claude Code 的 SessionStart / Stop 钩子调用）。
-//   start：记下会话开始时工作区里已有的改动，这些不算这次会话的。
-//   stop：只查这次会话新改的文件：格式、代码规范、类型、相关测试；有 Rust 改动再查 Rust 格式和编译。
-// 没通过就退出码 2，把原因交还给 Claude 继续修；同一状态连续拦 3 次后放行并提醒作者，避免死循环。
-// 全量检查（npm run check）仍由推送前的 git 钩子跑，这里只做《交接》里说的「小改动只跑相关检查」。
+// Claude 收工前的快速检查（Claude Code 的 SessionStart / Stop 钩子调用），通用版。
+//   start：记下会话开始时的提交和工作区里已有的改动，这些不算这次会话的。
+//   stop：找出这次会话改过的文件，包括已经提交的、删掉的，按 .claude/checks.json 检查。
+// 没通过就退出码 2，把原因交还给 Claude 继续修；同一状态连续拦 3 次后放行并提醒负责人，避免死循环。
+// 全量检查仍由推送前的 git 钩子和 CI 跑，这里只做快速检查。
+//
+// .claude/checks.json 的写法：
+// {
+//   "checks": [
+//     { "name": "格式", "command": ["npx", "prettier", "--check", "--ignore-unknown"], "appendFiles": true },
+//     { "name": "类型", "files": "\\.(ts|vue)$", "command": ["npx", "tsc", "--noEmit"] }
+//   ]
+// }
+//   files：正则，改动里（含删掉的文件）有匹配的才跑这一项；不写表示任何改动都跑
+//   appendFiles：true 时把匹配的、还存在的文件路径接在命令后面；只删了文件时这一项跳过，
+//                由不接文件的检查（比如类型检查）去发现删除带来的问题
+//   command：第一个元素是 .js / .cjs / .mjs 文件时用当前 node 运行
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
@@ -10,6 +22,8 @@ import path from 'node:path'
 
 const MAX_BLOCKS = 3
 const OUTPUT_TAIL = 4000
+const DELETED = 'deleted'
+const NO_COLOR_ENV = { NO_COLOR: '1', FORCE_COLOR: '0', CARGO_TERM_COLOR: 'never', PY_COLORS: '0' }
 
 const mode = process.argv[2]
 const input = readInput()
@@ -20,36 +34,35 @@ try {
   if (mode === 'start') start()
   else if (mode === 'stop') stop()
 } catch (error) {
-  // 钩子自己出错时不拦 Claude，只提醒作者
+  // 钩子自己出错时不拦 Claude，只提醒负责人
   say({ systemMessage: `收工检查钩子出错，这次没有检查：${error.message}` })
 }
 
 function start() {
   const file = stateFile('baseline')
   if (fs.existsSync(file)) return // 恢复会话或压缩上下文时保留最初的基线
-  write(file, snapshot())
+  write(file, { head: head(), files: dirtyFiles() })
 }
 
 function stop() {
   const baselineFile = stateFile('baseline')
   if (!fs.existsSync(baselineFile)) {
     // 钩子是会话中途才装上的，分不清哪些是这次改的，先记基线，下次再查
-    write(baselineFile, snapshot())
+    write(baselineFile, { head: head(), files: dirtyFiles() })
     return
   }
-  const baseline = read(baselineFile)
-  const current = snapshot()
-  const changed = Object.keys(current)
-    .filter((file) => current[file] !== baseline[file] && current[file] !== 'deleted')
-    .sort()
-  if (changed.length === 0) return
+  const changed = changedSince(read(baselineFile))
+  const files = Object.keys(changed).sort()
+  if (files.length === 0) return
 
-  const fingerprint = hash(changed.map((file) => `${file}:${current[file]}`).join('\n'))
+  const fingerprint = hash(files.map((file) => `${file}:${changed[file]}`).join('\n'))
   const stateName = stateFile('stop')
   const state = fs.existsSync(stateName) ? read(stateName) : {}
   if (state.passed === fingerprint) return
 
-  const failures = runChecks(changed)
+  const existing = files.filter((file) => changed[file] !== DELETED)
+  const deleted = files.filter((file) => changed[file] === DELETED)
+  const failures = runChecks(existing, deleted)
   if (failures.length === 0) {
     write(stateName, { passed: fingerprint })
     return
@@ -63,83 +76,138 @@ function stop() {
   }
   process.stderr.write(
     [
-      '收工前检查没通过（只查了这次会话改过的文件）：',
+      '收工前检查没通过（只查了这次会话改过的文件，包括已提交和删掉的）：',
       ...failures,
-      '请修好再结束。如果失败和这次改动无关，停下向作者说明原因，不要绕过检查。',
+      '请修好再结束。如果失败和这次改动无关，停下向负责人说明原因，不要绕过检查。',
     ].join('\n\n'),
   )
   process.exit(2)
 }
 
-function runChecks(changed) {
-  const front = changed.filter((file) => /\.(ts|vue|js|mjs)$/.test(file))
-  const rust = changed.filter((file) => file.endsWith('.rs'))
-  const checks = [
-    ['格式', node('prettier/bin/prettier.cjs'), ['--check', '--ignore-unknown', '--no-error-on-unmatched-pattern', ...changed]],
-  ]
-  if (front.length > 0) {
-    checks.push(['代码规范', node('eslint/bin/eslint.js'), ['--no-warn-ignored', ...front]])
-    checks.push(['类型', node('vue-tsc/bin/vue-tsc.js'), ['--noEmit']])
-    checks.push(['相关测试', node('vitest/vitest.mjs'), ['related', '--run', '--passWithNoTests', ...front]])
+// 这次会话改过的文件 → 现在的内容指纹（删掉的记为 deleted）。
+// 比较对象：会话开始时就有改动的文件，比当时的指纹；其他文件，比会话开始时那次提交里的内容。
+function changedSince(baseline) {
+  const base = baseline.files ? baseline : { head: null, files: baseline } // 兼容旧格式的基线
+  const now = head()
+  const candidates = new Set([...Object.keys(base.files), ...Object.keys(dirtyFiles())])
+  if (base.head && now && base.head !== now) {
+    // 会话期间提交过：把这些提交改过的文件也算进来
+    for (const file of git(['diff', '--name-only', '--no-renames', '-z', base.head, now], undefined, true).split('\0')) {
+      if (file) candidates.add(file)
+    }
   }
-  if (rust.length > 0) {
-    const manifest = ['--manifest-path', 'src-tauri/Cargo.toml']
-    checks.push(['Rust 格式', ['cargo'], ['fmt', ...manifest, '--check']])
-    checks.push(['Rust 编译', ['cargo'], ['check', ...manifest, '--quiet']])
+  const paths = [...candidates]
+  const current = contentNow(paths)
+  const atStart = blobsAt(base.head, paths)
+  const changed = {}
+  for (const file of paths) {
+    const before = file in base.files ? base.files[file] : atStart[file] || DELETED
+    if (current[file] !== before) changed[file] = current[file]
   }
+  return changed
+}
+
+function runChecks(existing, deleted) {
+  const configFile = process.env.CLAUDE_CHECKS_CONFIG || path.join(root, '.claude', 'checks.json')
+  if (!fs.existsSync(configFile)) throw new Error(`找不到检查配置 ${configFile}`)
+  const { checks = [] } = read(configFile)
 
   const failures = []
-  for (const [name, command, args] of checks) {
-    const [bin, ...pre] = command
-    const result = spawnSync(bin, [...pre, ...args], {
-      cwd: root,
-      encoding: 'utf8',
-      maxBuffer: 64 * 1024 * 1024,
-      env: { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0', CARGO_TERM_COLOR: 'never' },
-    })
+  for (const check of checks) {
+    const pattern = check.files ? new RegExp(check.files) : null
+    const matches = (file) => !pattern || pattern.test(file)
+    if (![...existing, ...deleted].some(matches)) continue
+    let args = check.command
+    if (check.appendFiles) {
+      const targets = existing.filter(matches)
+      if (targets.length === 0) continue
+      args = [...args, ...targets]
+    }
+    const result = run(args)
     if (result.status !== 0) {
       const output = `${result.stdout || ''}${result.stderr || ''}${result.error ? result.error.message : ''}`.trim()
-      failures.push(`【${name}】\n${output.slice(-OUTPUT_TAIL)}`)
+      failures.push(`【${check.name}】\n${output.slice(-OUTPUT_TAIL)}`)
     }
   }
   return failures
 }
 
-// 工作区里每个改动文件（含未跟踪）的内容指纹；删掉的文件记为 deleted
-function snapshot() {
-  const status = git(['status', '--porcelain=v1', '-z', '--untracked-files=all'])
-  const entries = status.split('\0')
-  const files = {}
-  const present = []
+function run([bin, ...args]) {
+  const options = {
+    cwd: root,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+    env: { ...process.env, ...NO_COLOR_ENV },
+  }
+  if (/\.(c|m)?js$/.test(bin)) return spawnSync(process.execPath, [path.resolve(root, bin), ...args], options)
+  // Windows 上 npx、npm 这类是 .cmd 文件，只能经命令行解释器运行。
+  // 参数逐个加引号；命令名不加，加了 npx.cmd 会找错自己的位置
+  if (process.platform === 'win32') {
+    const quote = (part) => `"${String(part).replace(/"/g, '""')}"`
+    const line = [/\s/.test(bin) ? quote(bin) : bin, ...args.map(quote)].join(' ')
+    return spawnSync(line, { ...options, shell: true })
+  }
+  return spawnSync(bin, args, options)
+}
+
+// 工作区里有改动的文件（含未跟踪）→ 内容指纹；删掉的记为 deleted
+function dirtyFiles() {
+  const entries = git(['status', '--porcelain=v1', '-z', '--untracked-files=all']).split('\0')
+  const paths = []
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i]
     if (!entry) continue
-    const code = entry.slice(0, 2)
-    const file = entry.slice(3)
-    if (code[0] === 'R' || code[0] === 'C') i++ // 重命名后面跟着原路径
-    if (code.includes('D')) files[file] = 'deleted'
-    else present.push(file)
+    if (entry[0] === 'R' || entry[0] === 'C') i++ // 重命名后面跟着原路径
+    paths.push(entry.slice(3))
+  }
+  return contentNow(paths)
+}
+
+// 文件现在的内容指纹，和 git 里存的指纹可以直接比较；不存在的记为 deleted
+function contentNow(paths) {
+  const result = {}
+  const present = []
+  for (const file of paths) {
+    const full = path.join(root, file)
+    if (fs.existsSync(full) && fs.statSync(full).isFile()) present.push(file)
+    else result[file] = DELETED
   }
   if (present.length > 0) {
     const hashes = git(['hash-object', '--stdin-paths'], present.join('\n')).trim().split('\n')
-    present.forEach((file, index) => (files[file] = hashes[index]))
+    present.forEach((file, index) => (result[file] = hashes[index]))
   }
-  return files
+  return result
 }
 
-function git(args, stdin) {
+// 某次提交里这些文件的内容指纹；那次提交里没有的文件不出现在结果里
+function blobsAt(commit, paths) {
+  const result = {}
+  if (!commit || paths.length === 0) return result
+  const listing = git(['ls-tree', '-z', commit, '--', ...paths], undefined, true)
+  for (const line of listing.split('\0')) {
+    const match = /^\d+ blob ([0-9a-f]+)\t(.+)$/.exec(line)
+    if (match) result[match[2]] = match[1]
+  }
+  return result
+}
+
+function head() {
+  const result = spawnSync('git', ['rev-parse', '--verify', '-q', 'HEAD'], { cwd: root, encoding: 'utf8' })
+  return result.status === 0 ? result.stdout.trim() : null // 还没有任何提交时为 null
+}
+
+function git(args, stdin, tolerant = false) {
   const result = spawnSync('git', ['-c', 'core.quotepath=false', ...args], {
     cwd: root,
     input: stdin,
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
   })
-  if (result.status !== 0) throw new Error(`git ${args[0]} 失败：${result.stderr}`)
+  if (result.status !== 0) {
+    if (tolerant) return '' // 比如会话开始时的提交已经不存在（被改写），就只看工作区
+    throw new Error(`git ${args[0]} 失败：${result.stderr}`)
+  }
   return result.stdout
-}
-
-function node(script) {
-  return [process.execPath, path.join(root, 'node_modules', script)]
 }
 
 function stateFile(kind) {

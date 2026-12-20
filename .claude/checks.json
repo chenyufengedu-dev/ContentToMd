@@ -1,0 +1,24 @@
+{
+  "checks": [
+    {
+      "name": "格式",
+      "command": ["node_modules/prettier/bin/prettier.cjs", "--check", "--ignore-unknown", "--no-error-on-unmatched-pattern"],
+      "appendFiles": true
+    },
+    {
+      "name": "代码规范",
+      "files": "\\.(ts|vue|js|mjs)$",
+      "command": ["node_modules/eslint/bin/eslint.js", "--no-warn-ignored"],
+      "appendFiles": true
+    },
+    { "name": "类型", "files": "\\.(ts|vue)$", "command": ["node_modules/vue-tsc/bin/vue-tsc.js", "--noEmit"] },
+    {
+      "name": "相关测试",
+      "files": "\\.(ts|vue|js|mjs)$",
+      "command": ["node_modules/vitest/vitest.mjs", "related", "--run", "--passWithNoTests"],
+      "appendFiles": true
+    },
+    { "name": "Rust 格式", "files": "\\.rs$", "command": ["cargo", "fmt", "--manifest-path", "src-tauri/Cargo.toml", "--check"] },
+    { "name": "Rust 编译", "files": "\\.rs$", "command": ["cargo", "check", "--manifest-path", "src-tauri/Cargo.toml", "--quiet"] }
+  ]
+}
