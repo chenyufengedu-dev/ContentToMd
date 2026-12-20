@@ -8,10 +8,11 @@
     "tauri": "tauri",
     "format": "prettier --write . && cargo fmt --manifest-path src-tauri/Cargo.toml",
     "check": "npm run check:format && npm run check:types && npm run check:lint && npm run test",
+    "postcheck": "node scripts/check-target-size.mjs",
     "check:format": "prettier --check . && cargo fmt --manifest-path src-tauri/Cargo.toml --check",
     "check:types": "vue-tsc --noEmit && cargo check --manifest-path src-tauri/Cargo.toml --quiet",
     "check:lint": "eslint . && cargo clippy --manifest-path src-tauri/Cargo.toml --quiet -- -D warnings",
-    "test": "vitest run --passWithNoTests && cargo test --manifest-path src-tauri/Cargo.toml --quiet"
+    "test": "node --test scripts/check-target-size.test.mjs && vitest run --passWithNoTests && cargo test --manifest-path src-tauri/Cargo.toml --quiet"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.5",

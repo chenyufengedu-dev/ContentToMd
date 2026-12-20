@@ -46,6 +46,10 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["NSPast
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSString", "NSFileManager", "NSError", "NSURL"] }
 rustix = { version = "1", features = ["fs"] }
 
+[profile.dev]
+debug = 1
+incremental = true
+
 [profile.release]
 strip = true
 lto = true
