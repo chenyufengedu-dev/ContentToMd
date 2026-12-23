@@ -681,6 +681,7 @@ describe('外部笔记只加标签时，其余内容逐字保留', () => {
       extra?: string
       content: string
     },
+    change: { title?: string; tags?: string[] } = {},
   ) {
     const f = parseNoteFile({
       originalText,
@@ -702,9 +703,9 @@ describe('外部笔记只加标签时，其余内容逐字保留', () => {
     const { summary, images, body, attachments } = parseNoteBody(f.content)
     return buildMarkdown(
       {
-        title: f.title,
+        title: change.title ?? f.title,
         domainId: 1,
-        tags: [...f.tags, '新标签'],
+        tags: change.tags ?? [...f.tags, '新标签'],
         keywords: f.keywords,
         summary,
         body,
@@ -790,6 +791,36 @@ describe('外部笔记只加标签时，其余内容逐字保留', () => {
     const original = '---\ntitle: 笔记\ntags:\n  - a\n# 备注\n\n  - c\n# 类型说明\ntype: book\n---\n\n正文\n'
     expect(saveWithNewTag(original, { title: '笔记', kind: 'book', tags: ['a', 'c'], content: '\n正文\n' })).toBe(
       '---\ntitle: 笔记\ntags: ["a", "c", "新标签"]\n# 备注\n# 类型说明\ntype: book\n---\n\n正文\n',
+    )
+  })
+
+  it.each([
+    ['行尾备注', 'tags: [旧] # 备注', 'tags: ["旧", "新标签"] # 备注'],
+    ['引号里的 # 不是备注', 'tags: ["旧"] #备注 "x"', 'tags: ["旧", "新标签"] #备注 "x"'],
+    [
+      '列表里缩进的备注和每项后面的备注',
+      'tags: # 总说明\n  # 组一\n  - 旧 # 常用',
+      'tags: ["旧", "新标签"] # 总说明\n  # 组一\n  # 常用',
+    ],
+  ])('改标签时留下%s', (_name, before, after) => {
+    const original = `---\ntitle: 笔记\n${before}\ntype: book\n---\n\n正文\n`
+    expect(saveWithNewTag(original, { title: '笔记', kind: 'book', tags: ['旧'], content: '\n正文\n' })).toBe(
+      original.replace(before, after),
+    )
+  })
+
+  it('标签名里带 # 时，不当成备注', () => {
+    const original = `---\ntags: ["a # b", 'c''s # d', it's]\n---\n\n正文\n`
+    expect(saveWithNewTag(original, { title: '笔记', tags: ['a # b', "c's # d", "it's"], content: '\n正文\n' })).toBe(
+      `---\ntags: ["a # b", "c's # d", "it's", "新标签"]\n---\n\n正文\n`,
+    )
+  })
+
+  it('改标题时，多行标题里带 # 的文字不会被当成备注留下', () => {
+    const original = '---\ntitle: >-\n  旧标题\n  # 第一章\ntype: book\n---\n\n正文\n'
+    const raw = { title: '旧标题 # 第一章', kind: 'book', tags: [], content: '\n正文\n' }
+    expect(saveWithNewTag(original, raw, { title: '新标题', tags: [] })).toBe(
+      '---\ntitle: "新标题"\ntype: book\n---\n\n正文\n',
     )
   })
 

@@ -285,3 +285,116 @@ describe('反复改同一篇、反复打开笔记', () => {
     expect(a.defaults.extensions?.inline?.length).toBe(count)
   })
 })
+
+describe('空行只算间隔', () => {
+  /** 同一个编辑器里改、存，再以存下的内容为准继续（笔记页保存后不关的情形） */
+  function session(md: string) {
+    const editor = new Editor({ extensions: editorExtensions(), content: md, contentType: 'markdown' })
+    editors.push(editor)
+    editor.view.dispatch(editor.state.tr.setMeta('addToHistory', false))
+    let baseline = buildBlockBaseline(editor, md)
+    return {
+      editor,
+      save() {
+        const saved = serializePreservingBlocks(editor, baseline)
+        baseline = buildBlockBaseline(editor, saved)
+        expect(baseline).not.toBeNull()
+        return saved
+      },
+    }
+  }
+  const newlines = (md: string) => /\n*$/.exec(md)![0].length
+
+  it.each([
+    ['段落', '首段\n\n末段'],
+    ['列表', '首段\n\n* 项'],
+    ['待办', '首段\n\n- [ ] 项'],
+    ['表格', '首段\n\n| a |\n|:-:|\n| b |'],
+    ['标题', '首段\n\n## 标题'],
+  ])('末尾是%s，文末按一两次回车后连改连存，文末空行不增加', (_name, md) => {
+    for (const presses of [1, 2]) {
+      const { editor, save } = session(md)
+      editor.commands.setTextSelection(editor.state.doc.content.size - 1)
+      for (let i = 0; i < presses; i++) editor.commands.splitBlock()
+      const first = save()
+      expect(first.trimEnd()).toBe(md)
+      for (let i = 1; i <= 4; i++) {
+        editor.view.dispatch(editor.state.tr.insertText('改', 1))
+        const saved = save()
+        expect(newlines(saved)).toBe(newlines(first))
+        expect(saved.trimEnd()).toBe('改'.repeat(i) + md)
+      }
+    }
+  })
+
+  it.each([
+    ['连续 3 个空行', '\n\n\n\n'],
+    ['连续 5 个空行', '\n\n\n\n\n\n'],
+    ['空行里夹着只有空格的行', '\n\n \n\n'],
+    ['用 &nbsp; 占位的空行', '\n\n&nbsp;\n\n'],
+  ])('%s时，改别处不重排列表、表格和代码块', (_name, gap) => {
+    const md = `首段${gap}* 甲\n* 乙${gap}| a |\n|:-:|\n| b |${gap}~~~\nx\n~~~${gap}末段`
+    const { editor, baseline, save } = create(md)
+    expect(baseline).not.toBeNull()
+    expect(save()).toBe(md)
+    editor.view.dispatch(editor.state.tr.insertText('改', 1))
+    expect(save()).toBe('改' + md)
+    editor.commands.undo()
+    expect(save()).toBe(md)
+  })
+
+  it('连按两次回车再写字，保存后接着改，其余写法不变，写下的空行也在', () => {
+    const { editor, save } = session('首段\n\n* 甲')
+    editor.commands.setTextSelection(3)
+    editor.commands.splitBlock()
+    editor.commands.splitBlock()
+    editor.commands.insertContent('新段')
+    expect(save()).toBe('首段\n\n\n\n新段\n\n* 甲')
+    editor.view.dispatch(editor.state.tr.insertText('改', 1))
+    expect(save()).toBe('改首段\n\n\n\n新段\n\n* 甲')
+  })
+
+  it('在文末按回车会写下空行，删掉后也会收回', () => {
+    const { editor, save } = session('首段\n\n末段')
+    editor.commands.setTextSelection(editor.state.doc.content.size - 1)
+    editor.commands.splitBlock()
+    expect(save()).toBe('首段\n\n末段\n\n')
+    const end = editor.state.doc.content.size
+    editor.view.dispatch(editor.state.tr.delete(end - 2, end))
+    expect(save()).toBe('首段\n\n末段')
+  })
+
+  it('在文末加列表，不把编辑器自动补的空段落写进文件', () => {
+    const { editor, save } = session('首段')
+    editor.commands.insertContentAt(editor.state.doc.content.size, '- 项', { contentType: 'markdown' })
+    expect(save()).toBe('首段\n\n- 项')
+  })
+
+  it.each([
+    ['前', 0, '首段\n\n\n\n同\n==='],
+    ['后', 1, '首段\n\n\n\n# 同'],
+  ])('多个空行后面有两个内容相同、写法不同的标题，删掉%s一个，留下的写法不变', (_name, nth, expected) => {
+    const { editor, save } = create('首段\n\n\n\n# 同\n\n同\n===')
+    const spots: [number, number][] = []
+    editor.state.doc.forEach((n, pos) => {
+      if (n.type.name === 'heading') spots.push([pos, pos + n.nodeSize])
+    })
+    editor.view.dispatch(editor.state.tr.delete(...spots[nth]))
+    expect(save()).toBe(expected)
+  })
+
+  it('删掉中间的空行会真的删掉', () => {
+    const { editor, save } = create('首段\n\n\n\n* 甲')
+    const start = editor.state.doc.child(0).nodeSize
+    editor.view.dispatch(editor.state.tr.delete(start, start + 2))
+    expect(save()).toBe('首段\n\n* 甲')
+  })
+
+  it('缩进 4 格的多层列表下面紧跟正文时，改列表后重新打开，正文不并进列表', () => {
+    const md = '- 甲\n    - 乙\n        - 丙\n正文'
+    const { editor, save } = create(md)
+    expect(editor.state.doc.lastChild!.textContent).toBe('正文')
+    editor.view.dispatch(editor.state.tr.insertText('改', 3))
+    expect(create(save()).editor.state.doc.lastChild!.textContent).toBe('正文')
+  })
+})

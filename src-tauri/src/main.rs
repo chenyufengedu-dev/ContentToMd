@@ -2498,20 +2498,33 @@ impl ReferenceSource {
     }
 }
 
-fn canvas_file_matches(raw: &str, path: &str) -> bool {
-    let raw = raw.split('#').next().unwrap_or(raw).trim();
-    let decoded = percent_decode(raw).unwrap_or_else(|_| raw.to_string());
-    let mut normalized = decoded.replace('\\', "/");
-    while let Some(rest) = normalized
-        .strip_prefix("../")
-        .or_else(|| normalized.strip_prefix("./"))
-        .or_else(|| normalized.strip_prefix('/'))
-    {
-        normalized = rest.to_string();
+/// 引用里的 # 可能是跳到某一节，也可能是文件名的一部分（C# 入门）；% 同理可能是编码。
+/// 各种读法都算，有一种对得上就当作在用，宁可少清理。
+fn reference_readings(raw: &str) -> Vec<String> {
+    let mut out = vec![raw.trim().to_string()];
+    if let Some((before, _)) = raw.split_once('#') {
+        out.push(before.trim().to_string());
     }
+    let decoded: Vec<_> = out.iter().filter_map(|s| percent_decode(s).ok()).collect();
+    out.extend(decoded);
+    out
+}
+
+fn canvas_file_matches(raw: &str, path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
-    normalized.eq_ignore_ascii_case(path)
-        || (!normalized.contains('/') && normalized.eq_ignore_ascii_case(name))
+    reference_readings(raw).iter().any(|reading| {
+        let normalized = reading.replace('\\', "/");
+        let mut normalized = normalized.as_str();
+        while let Some(rest) = normalized
+            .strip_prefix("../")
+            .or_else(|| normalized.strip_prefix("./"))
+            .or_else(|| normalized.strip_prefix('/'))
+        {
+            normalized = rest;
+        }
+        normalized.eq_ignore_ascii_case(path)
+            || (!normalized.contains('/') && normalized.eq_ignore_ascii_case(name))
+    })
 }
 
 /// 删除这条笔记时该一起删的图片：它引用的、文件还在、别的笔记都没用到的
@@ -2574,12 +2587,13 @@ fn note_uses_attachment(text: &str, path: &str) -> bool {
         let Some((target, _)) = tail.split_once("]]") else {
             return false;
         };
-        let target = target.split(['|', '#']).next().unwrap_or_default();
-        let target = percent_decode(target).unwrap_or_else(|_| target.to_string());
-        target
-            .rsplit(['/', '\\'])
-            .next()
-            .is_some_and(|base| base.eq_ignore_ascii_case(name))
+        let target = target.split('|').next().unwrap_or_default();
+        reference_readings(target).iter().any(|reading| {
+            reading
+                .rsplit(['/', '\\'])
+                .next()
+                .is_some_and(|base| base.eq_ignore_ascii_case(name))
+        })
     })
 }
 
@@ -4812,6 +4826,43 @@ aliases:
         for name in ["文件节点", "文字节点", "分组背景"] {
             assert!(v.0.join(format!("附件/2026-10/{name}.png")).exists());
         }
+    }
+
+    #[test]
+    fn 文件名带井号或百分号的图片_白板和别的笔记在用时保留() {
+        let v = TempVault::new("canvas-hash-names");
+        fs::create_dir_all(v.0.join("附件/2026-12")).unwrap();
+        let names = [
+            "C# 文件",
+            "C# 背景",
+            "C# 文字",
+            "C# 笔记",
+            "50%25 图",
+            "C# 闲置",
+        ];
+        for name in names {
+            fs::write(v.0.join(format!("附件/2026-12/{name}.png")), b"img").unwrap();
+        }
+        let body = names
+            .map(|name| format!("![](<../附件/2026-12/{}.png>)", percent_encode(name)))
+            .join("\n\n");
+        let rel = write(&v, "其他", "C# 入门", &body).unwrap();
+        write(&v, "其他", "乙", "![[C# 笔记.png]]").unwrap();
+        fs::write(
+            v.0.join("灵感.canvas"),
+            r#"{"nodes": [
+                {"type": "file", "file": "附件/2026-12/C# 文件.png"},
+                {"type": "group", "background": "附件/2026-12/C# 背景.png"},
+                {"type": "text", "text": "![[C# 文字.png|200]]"},
+                {"type": "file", "file": "附件/2026-12/50%25 图.png"}
+            ]}"#,
+        )
+        .unwrap();
+        assert_eq!(attachment_refs(&body).len(), names.len());
+        assert_eq!(
+            unused_attachments(&v.0, &rel).unwrap(),
+            vec!["附件/2026-12/C# 闲置.png"]
+        );
     }
 
     #[test]

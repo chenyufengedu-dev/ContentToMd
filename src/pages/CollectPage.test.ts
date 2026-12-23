@@ -408,6 +408,19 @@ it('自己点过导入笔记再加图片：不替用户切换，提示先移除�
   expect(chosenMode(root)).toBe('原文精修')
 })
 
+it('本地图片提示等待确认时，加图片不切换整理方式', async () => {
+  const { root, pick } = await mount()
+  pick('含图笔记.md', Promise.resolve(bytes('正文\n\n![图](assets/a.png)')))
+  await flush()
+  root.querySelector<HTMLButtonElement>('.start')!.click()
+  await flush()
+  expect(root.querySelector('[role="alertdialog"]')).not.toBeNull()
+  pick('图.png')
+  await flush()
+  expect(root.querySelector('.thumb-x')).toBeNull()
+  expect(chosenMode(root)).toBe('导入笔记')
+})
+
 it('放入 Markdown 后显示「添加图片」，自己点过导入笔记后隐藏，正在开始时不能点', async () => {
   const { root, pick } = await mount()
   const addImage = () =>

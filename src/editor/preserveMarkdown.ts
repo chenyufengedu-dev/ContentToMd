@@ -288,9 +288,30 @@ function serializeBlock(editor: Editor, node: PmNode): string {
   return blockMarkdown(editor.markdown!.serialize({ type: 'doc', content: [node.toJSON()] }))
 }
 
+/**
+ * 顶层的块和空行分开算：空段落只是空行，记成「后面有几个空段落」，不当成一段。
+ * 编辑器在末尾的列表、表格、标题等后面自动补的那个空段落不算
+ */
+function readBlocks(doc: PmNode) {
+  const blocks: { node: PmNode; index: number; blanks: number }[] = []
+  let leading = 0
+  doc.forEach((node, _offset, index) => {
+    if (!isEmptyParagraph(node)) blocks.push({ node, index, blanks: 0 })
+    else if (blocks.length) blocks[blocks.length - 1].blanks++
+    else leading++
+  })
+  const last = blocks.at(-1)
+  if (last && last.blanks > 0 && last.node.type.name !== 'paragraph') last.blanks--
+  return { blocks, leading: last ? leading : 0 }
+}
+
+const blankLines = (count: number) => '\n\n'.repeat(count)
+
 interface OrigUnit {
   raw: string
   sepAfter: string
+  /** 和下一块之间（最后一块则是文末）有几个空段落 */
+  blanks: number
   canonicals: string[]
   /** 第一个块的类型，用来判断改过的块能不能沿用原来不空行的间隔 */
   type: string
@@ -301,7 +322,7 @@ export interface BlockBaseline {
   leadingSpace: string
   trailingSpace: string
   units: OrigUnit[]
-  syntheticTrailingPara: boolean
+  leadingBlanks: number
 }
 
 /**
@@ -314,41 +335,48 @@ export function buildBlockBaseline(editor: Editor, originalBody: string): BlockB
   const tokens = manager.instance.lexer(originalBody)
   const units: OrigUnit[] = []
   let leadingSpace = ''
+  const addSpace = (raw: string) => {
+    if (units.length === 0) leadingSpace += raw
+    else units[units.length - 1].sepAfter += raw
+  }
 
   for (const token of tokens) {
     if (token.type === 'space') {
-      if (units.length === 0) leadingSpace += token.raw
-      else units[units.length - 1].sepAfter += token.raw
+      addSpace(token.raw)
       continue
     }
     if (token.type === 'def') return null
     // 待办清单会把前面的空行也算进自己的原文，要还给上一段的间隔，否则每存一次就多出空行
     const lead = /^\n*/.exec(token.raw)![0]
-    if (units.length === 0) leadingSpace += lead
-    else units[units.length - 1].sepAfter += lead
+    addSpace(lead)
     const rawTrimmed = token.raw.slice(lead.length).replace(/\n+$/, '')
     const tail = token.raw.slice(lead.length + rawTrimmed.length)
     const parsed = manager.parse(rawTrimmed)
     const nodes = parsed.content ?? []
     if (nodes.length === 0) return null
+    // &nbsp; 占位的空行，读进来是空段落
+    const blank = nodes.filter((n) => n.type === 'paragraph' && !n.content?.length).length
+    if (blank === nodes.length) {
+      addSpace(token.raw.slice(lead.length))
+      continue
+    }
+    if (blank) return null
     const canonicals = nodes.map((n) => blockMarkdown(manager.serialize({ type: 'doc', content: [n] })))
-    units.push({ raw: rawTrimmed, sepAfter: tail, canonicals, type: nodes[0].type ?? '' })
+    units.push({ raw: rawTrimmed, sepAfter: tail, blanks: 0, canonicals, type: nodes[0].type ?? '' })
   }
 
-  const flatExpected = units.flatMap((u) => u.canonicals)
-  const doc = editor.state.doc
-  const syntheticTrailingPara = doc.childCount === flatExpected.length + 1 && isEmptyParagraph(doc.lastChild)
-  const realCount = syntheticTrailingPara ? doc.childCount - 1 : doc.childCount
-  if (flatExpected.length !== realCount) return null
+  const { blocks, leading } = readBlocks(editor.state.doc)
+  if (blocks.length !== units.reduce((sum, u) => sum + u.canonicals.length, 0)) return null
 
   const initialMap = new Map<number, number>()
-  let nodeIdx = 0
-  for (let u = 0; u < units.length; u++) {
-    for (let c = 0; c < units[u].canonicals.length; c++) {
-      const actual = serializeBlock(editor, doc.child(nodeIdx))
-      if (actual !== units[u].canonicals[c]) return null
-      initialMap.set(nodeIdx, u)
-      nodeIdx++
+  let pos = 0
+  for (const [u, unit] of units.entries()) {
+    for (const [c, canonical] of unit.canonicals.entries()) {
+      const { node, index, blanks } = blocks[pos++]
+      if (serializeBlock(editor, node) !== canonical) return null
+      if (c === unit.canonicals.length - 1) unit.blanks = blanks
+      else if (blanks) return null
+      initialMap.set(index, u)
     }
   }
 
@@ -362,7 +390,7 @@ export function buildBlockBaseline(editor: Editor, originalBody: string): BlockB
     if (!originalBody.endsWith(trailingSpace)) trailingSpace = /\n*$/.exec(originalBody)![0]
   }
 
-  return { originalBody, leadingSpace, trailingSpace, units, syntheticTrailingPara }
+  return { originalBody, leadingSpace, trailingSpace, units, leadingBlanks: leading }
 }
 
 /** 导出正文 Markdown：未改动块按原文本写回，改动/新增/拆合块重新序列化。 */
@@ -370,21 +398,18 @@ export function serializePreservingBlocks(editor: Editor, baseline: BlockBaselin
   const fullFallback = () => fixSpecialBlocks(editor.getMarkdown())
   if (!baseline) return fullFallback()
 
-  const doc = editor.state.doc
-  // 编辑器在非段落块末尾自动补出的虚拟空段落不写进文件
-  const dropTrailingEmpty =
-    doc.childCount > 1 &&
-    isEmptyParagraph(doc.lastChild) &&
-    doc.child(doc.childCount - 2).type.name !== 'paragraph' &&
-    (baseline.syntheticTrailingPara || doc.child(doc.childCount - 2).type.name !== 'heading')
-  const count = dropTrailingEmpty ? doc.childCount - 1 : doc.childCount
-
-  const curr: string[] = []
-  for (let i = 0; i < count; i++) curr.push(serializeBlock(editor, doc.child(i)))
-
+  const { blocks, leading } = readBlocks(editor.state.doc)
+  const curr = blocks.map(({ node }) => serializeBlock(editor, node))
   const { units } = baseline
-  const origFlat = units.flatMap((u) => u.canonicals)
-  if (curr.length === origFlat.length && curr.every((c, i) => c === origFlat[i])) return baseline.originalBody
+  const flat = units.flatMap((u) =>
+    u.canonicals.map((text, i) => ({ text, blanks: i < u.canonicals.length - 1 ? 0 : u.blanks })),
+  )
+  if (
+    leading === baseline.leadingBlanks &&
+    curr.length === flat.length &&
+    flat.every((o, i) => o.text === curr[i] && o.blanks === blocks[i].blanks)
+  )
+    return baseline.originalBody
 
   const originMap = blockOriginKey.getState(editor.state) ?? new Map<number, number>()
   const matchedAt = new Map<number, { unit: number; span: number }>()
@@ -396,6 +421,7 @@ export function serializePreservingBlocks(editor: Editor, baseline: BlockBaselin
     if (pos + cs.length > curr.length) return false
     for (let k = 0; k < cs.length; k++) {
       if (claimedCurr.has(pos + k) || curr[pos + k] !== cs[k]) return false
+      if (k < cs.length - 1 && blocks[pos + k].blanks) return false
     }
     return true
   }
@@ -410,12 +436,12 @@ export function serializePreservingBlocks(editor: Editor, baseline: BlockBaselin
   // 1) StepMap 追踪到的精确来源（区分重复块被改或删了哪一块）
   for (let pos = 0; pos < curr.length; pos++) {
     if (claimedCurr.has(pos)) continue
-    const u = originMap.get(pos)
+    const u = originMap.get(blocks[pos].index)
     if (u === undefined || usedUnits.has(u)) continue
     const span = units[u].canonicals.length
     let allTracked = true
     for (let k = 0; k < span; k++) {
-      if (originMap.get(pos + k) !== u) {
+      if (originMap.get(blocks[pos + k]?.index) !== u) {
         allTracked = false
         break
       }
@@ -508,14 +534,15 @@ export function serializePreservingBlocks(editor: Editor, baseline: BlockBaselin
     }
   }
 
-  const out: { text: string; type: string; unit?: number; slot?: number }[] = []
+  const out: { text: string; type: string; blanks: number; unit?: number; slot?: number }[] = []
   for (let pos = 0; pos < curr.length;) {
     const m = matchedAt.get(pos)
     if (m) {
-      out.push({ text: units[m.unit].raw, type: units[m.unit].type, unit: m.unit, slot: m.unit })
       pos += m.span
+      const { blanks } = blocks[pos - 1]
+      out.push({ text: units[m.unit].raw, type: units[m.unit].type, blanks, unit: m.unit, slot: m.unit })
     } else {
-      out.push({ text: curr[pos], type: doc.child(pos).type.name })
+      out.push({ text: curr[pos], type: blocks[pos].node.type.name, blanks: blocks[pos].blanks })
       pos++
     }
   }
@@ -535,19 +562,25 @@ export function serializePreservingBlocks(editor: Editor, baseline: BlockBaselin
     i = end
   }
   const separator = (prev: (typeof out)[number], next: (typeof out)[number]) => {
-    if (prev.slot === undefined || next.slot !== prev.slot + 1) return '\n\n'
+    const plain = blankLines(prev.blanks + 1)
+    if (prev.slot === undefined || next.slot !== prev.slot + 1 || units[prev.slot].blanks !== prev.blanks) return plain
     const sep = units[prev.slot].sepAfter
     if (/\n[ \t]*\n/.test(sep) || (sep && prev.unit !== undefined && next.unit !== undefined)) return sep
     // 原文中间没有空行（如标题紧跟正文）：改过的块类型没变、不会和相邻的块粘成一段时才照旧
     const sameType = prev.type === units[prev.slot].type && next.type === units[next.slot].type
-    const apart = next.unit !== undefined || prev.type === 'heading' || next.type === 'heading'
-    return sep && prev.text && next.text && sameType && apart ? sep : '\n\n'
+    // 列表改过后缩进会变，下面紧跟的正文可能被并进列表，只有紧跟 # 标题才不会
+    const apart =
+      prev.type === 'heading' ||
+      (next.type === 'heading' && next.text.startsWith('#')) ||
+      (prev.type === 'paragraph' && next.unit !== undefined)
+    return sep && prev.text && next.text && sameType && apart ? sep : plain
   }
 
-  let result = baseline.leadingSpace
+  let result = leading === baseline.leadingBlanks ? baseline.leadingSpace : blankLines(leading)
   for (let i = 0; i < out.length; i++) {
     if (i > 0) result += separator(out[i - 1], out[i])
     result += out[i].text
   }
-  return result + baseline.trailingSpace
+  const trailing = out.at(-1)?.blanks ?? 0
+  return result + (trailing === (units.at(-1)?.blanks ?? 0) ? baseline.trailingSpace : blankLines(trailing))
 }

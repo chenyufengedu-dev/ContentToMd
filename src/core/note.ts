@@ -391,6 +391,33 @@ function splitFrontmatter(text: string): { open: string; lines: string[]; close:
   }
 }
 
+/** YAML 一行里的备注（# 前面是空白，且不在引号里），没有返回空串 */
+function yamlComment(line: string): string {
+  let quote = ''
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i]
+    if (quote) {
+      // 双引号里用反斜杠转义，单引号里连写两个表示一个
+      if ((c === '\\' && quote === '"') || (c === "'" && quote === c && line[i + 1] === c)) i++
+      else if (c === quote) quote = ''
+    } else if (/["']/.test(c) && /(?:^\s*(?:-\s+)*|[:[,{])\s*$/.test(line.slice(0, i))) quote = c
+    else if (c === '#' && /^\s*$|\s$/.test(line.slice(0, i))) return line.slice(i).trimEnd()
+  }
+  return ''
+}
+
+/** 换掉一个属性的值，夹在里面的备注都留下：行尾的仍在行尾，其余各占一行 */
+function replaceProperty(line: string, old: string[], isList: boolean): string[] {
+  const comment = yamlComment(old[0])
+  const kept = old.slice(1).flatMap((l) => {
+    if (l.startsWith('#')) return [l]
+    // 其他属性可能是多行文字，缩进行里的 # 是内容
+    const inner = isList ? yamlComment(l) : ''
+    return inner ? [`  ${inner}`] : []
+  })
+  return [comment ? `${line} ${comment}` : line, ...kept]
+}
+
 /** 在原有 YAML 属性区里只替换真正改动过的键，保留原有键顺序、引号、注释和未知字段 */
 function patchFrontmatter(d: NoteDraft, m: NoteMeta): string | null {
   if (!m.originalText || !m.originalDraft) return null
@@ -449,8 +476,7 @@ function patchFrontmatter(d: NoteDraft, m: NoteMeta): string | null {
   const next = blocks.filter((b) => b.key !== 'extract_texts')
   for (const { key, line, addIfMissing } of updates) {
     const existing = next.find((b) => b.key === key)
-    // 值整个换掉，夹在中间的顶格备注留下
-    if (existing) existing.lines = [line, ...existing.lines.slice(1).filter((l) => l.startsWith('#'))]
+    if (existing) existing.lines = replaceProperty(line, existing.lines, key === 'tags' || key === 'keywords')
     else if (addIfMissing) next.push({ key, lines: [line] })
   }
   return [fm.open, ...next.flatMap((b) => b.lines), fm.close].join('\n')
