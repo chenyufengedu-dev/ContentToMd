@@ -2387,8 +2387,8 @@ fn attachment_refs(text: &str) -> Vec<String> {
     out
 }
 
-/// 清理附件时也检查未显示在收藏库列表里的笔记。
-fn all_note_paths(root: &std::path::Path) -> Result<Vec<String>, String> {
+/// 遍历收藏库里指定扩展名的文件（跳过隐藏项和顶层「附件」目录）。
+fn all_vault_paths(root: &std::path::Path, extensions: &[&str]) -> Result<Vec<String>, String> {
     let mut v = Vec::new();
     let mut directories = vec![root.to_path_buf()];
     let mut visited = std::collections::HashSet::new();
@@ -2409,9 +2409,11 @@ fn all_note_paths(root: &std::path::Path) -> Result<Vec<String>, String> {
             if meta.is_dir() {
                 directories.push(path);
             } else if meta.is_file()
-                && path
-                    .extension()
-                    .is_some_and(|x| x.eq_ignore_ascii_case("md"))
+                && path.extension().is_some_and(|x| {
+                    extensions
+                        .iter()
+                        .any(|expected| x.eq_ignore_ascii_case(expected))
+                })
             {
                 let rel = path.strip_prefix(root).map_err(|_| "笔记的位置不合法")?;
                 v.push(rel.to_string_lossy().replace('\\', "/"));
@@ -2419,6 +2421,97 @@ fn all_note_paths(root: &std::path::Path) -> Result<Vec<String>, String> {
         }
     }
     Ok(v)
+}
+
+/// 清理附件时也检查未显示在收藏库列表里的笔记。
+fn all_note_paths(root: &std::path::Path) -> Result<Vec<String>, String> {
+    all_vault_paths(root, &["md"])
+}
+
+enum ReferenceSource {
+    Note(String),
+    Canvas {
+        files: Vec<String>,
+        texts: Vec<String>,
+    },
+}
+
+impl ReferenceSource {
+    fn read(root: &Path, rel: &str) -> Result<Self, String> {
+        let path = inside_root(root, rel)?;
+        let text = fs::read_to_string(&path).map_err(|e| io_msg(&path, e))?;
+        if Path::new(rel)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("canvas"))
+        {
+            Self::parse_canvas(&text)
+        } else {
+            Ok(Self::Note(text))
+        }
+    }
+
+    fn parse_canvas(text: &str) -> Result<Self, String> {
+        let parsed: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+            .map_err(|_| "白板文件格式损坏".to_string())?;
+        let obj = parsed
+            .as_object()
+            .ok_or_else(|| "白板文件格式损坏".to_string())?;
+        let mut files = Vec::new();
+        let mut texts = Vec::new();
+        if let Some(nodes_val) = obj.get("nodes") {
+            let nodes = nodes_val
+                .as_array()
+                .ok_or_else(|| "白板文件格式损坏".to_string())?;
+            for node in nodes {
+                let node = node
+                    .as_object()
+                    .ok_or_else(|| "白板文件格式损坏".to_string())?;
+                for key in ["file", "background"] {
+                    if let Some(val) = node.get(key) {
+                        if let Some(s) = val.as_str() {
+                            files.push(s.to_string());
+                        } else if !val.is_null() {
+                            return Err("白板文件格式损坏".into());
+                        }
+                    }
+                }
+                if let Some(val) = node.get("text") {
+                    if let Some(s) = val.as_str() {
+                        texts.push(s.to_string());
+                    } else if !val.is_null() {
+                        return Err("白板文件格式损坏".into());
+                    }
+                }
+            }
+        }
+        Ok(Self::Canvas { files, texts })
+    }
+
+    fn uses_attachment(&self, path: &str) -> bool {
+        match self {
+            Self::Note(text) => note_uses_attachment(text, path),
+            Self::Canvas { files, texts } => {
+                files.iter().any(|raw| canvas_file_matches(raw, path))
+                    || texts.iter().any(|text| note_uses_attachment(text, path))
+            }
+        }
+    }
+}
+
+fn canvas_file_matches(raw: &str, path: &str) -> bool {
+    let raw = raw.split('#').next().unwrap_or(raw).trim();
+    let decoded = percent_decode(raw).unwrap_or_else(|_| raw.to_string());
+    let mut normalized = decoded.replace('\\', "/");
+    while let Some(rest) = normalized
+        .strip_prefix("../")
+        .or_else(|| normalized.strip_prefix("./"))
+        .or_else(|| normalized.strip_prefix('/'))
+    {
+        normalized = rest.to_string();
+    }
+    let name = path.rsplit('/').next().unwrap_or(path);
+    normalized.eq_ignore_ascii_case(path)
+        || (!normalized.contains('/') && normalized.eq_ignore_ascii_case(name))
 }
 
 /// 删除这条笔记时该一起删的图片：它引用的、文件还在、别的笔记都没用到的
@@ -2445,18 +2538,15 @@ fn unreferenced_paths(
     if candidates.is_empty() || !can_scan_attachment_scope(root) {
         return Ok(Vec::new());
     }
-    let others = all_note_paths(root)?
+    let others = all_vault_paths(root, &["md", "canvas"])?
         .into_iter()
         .filter(|p| p != excluded_note)
-        .map(|p| {
-            let path = inside_root(root, &p)?;
-            fs::read_to_string(&path).map_err(|e| io_msg(&path, e))
-        })
+        .map(|p| ReferenceSource::read(root, &p))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(candidates
         .into_iter()
         .filter(|a| inside_root(root, a).is_ok_and(|p| p.is_file()))
-        .filter(|a| !others.iter().any(|text| note_uses_attachment(text, a)))
+        .filter(|a| !others.iter().any(|source| source.uses_attachment(a)))
         .collect())
 }
 
@@ -2767,29 +2857,35 @@ fn images_only_in_domain(root: &std::path::Path, domain: &str) -> Vec<String> {
         return Vec::new();
     }
     let prefix = format!("{domain}/");
-    let Ok(paths) = all_note_paths(root) else {
+    let Ok(paths) = all_vault_paths(root, &["md", "canvas"]) else {
         return Vec::new();
     };
     let (inside, outside): (Vec<String>, Vec<String>) =
         paths.into_iter().partition(|p| p.starts_with(&prefix));
-    let Ok(outside_text) = outside
+    let Ok(outside_sources) = outside
         .iter()
-        .map(|p| fs::read_to_string(root.join(p)))
+        .map(|p| ReferenceSource::read(root, p))
         .collect::<Result<Vec<_>, _>>()
     else {
         return Vec::new();
     };
     let mut images: Vec<String> = Vec::new();
     for p in inside {
+        if !Path::new(&p)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+        {
+            continue;
+        }
         let Ok(text) = fs::read_to_string(root.join(&p)) else {
             continue;
         };
         for a in attachment_refs(&text) {
             if !images.contains(&a)
                 && inside_root(root, &a).is_ok_and(|p| p.is_file())
-                && !outside_text
+                && !outside_sources
                     .iter()
-                    .any(|text| note_uses_attachment(text, &a))
+                    .any(|source| source.uses_attachment(&a))
             {
                 images.push(a);
             }
@@ -4655,6 +4751,102 @@ aliases:
         let sized = "<img width='220' src='../%E9%99%84%E4%BB%B6/%E5%85%B1%E4%BA%AB%20(%E5%8E%9F%E5%9B%BE).png' />";
         write(&v, "设计UI", "乙", sized).unwrap();
         assert!(unused_attachments(&v.0, &target).unwrap().is_empty());
+    }
+
+    #[test]
+    fn 白板在用的图片在删笔记换图删领域时都保留_闲置图片照常清理() {
+        let v = TempVault::new("canvas-attachment-refs");
+        fs::create_dir_all(v.0.join("附件/2026-10")).unwrap();
+        for name in ["文件节点", "文字节点", "分组背景", "闲置"] {
+            fs::write(v.0.join(format!("附件/2026-10/{name}.png")), b"img").unwrap();
+        }
+        let body = [
+            "![](../附件/2026-10/文件节点.png)",
+            "![](../附件/2026-10/文字节点.png)",
+            "![](../附件/2026-10/分组背景.png)",
+            "![](../附件/2026-10/闲置.png)",
+        ]
+        .join("\n\n");
+        let rel = write(&v, "其他", "甲", &body).unwrap();
+        fs::write(
+            v.0.join("灵感.canvas"),
+            r#"{
+              "nodes": [
+                {"id": "1", "type": "file", "file": "附件/2026-10/文件节点.png"},
+                {"id": "2", "type": "text", "text": "说明 ![[文字节点.png]]"},
+                {"id": "3", "type": "group", "background": "附件/2026-10/分组背景.png"}
+              ],
+              "edges": []
+            }"#,
+        )
+        .unwrap();
+
+        // 删笔记路径：只清理闲置图，白板在用的三张全部留下
+        assert_eq!(
+            unused_attachments(&v.0, &rel).unwrap(),
+            vec!["附件/2026-10/闲置.png"]
+        );
+
+        // 删领域路径：白板在领域外，领域外的白板在用的三张图不能清理
+        assert_eq!(
+            images_only_in_domain(&v.0, "其他"),
+            vec!["附件/2026-10/闲置.png"]
+        );
+
+        // 换图路径：把笔记里的四张图全部换掉，白板在用的三张仍保留，只有闲置图待清理
+        save_note_at(&v.0, &rel, "其他", "甲", "换图后的正文", &body).unwrap();
+        assert_eq!(
+            unreferenced_paths(&v.0, attachment_refs(&body), "").unwrap(),
+            vec!["附件/2026-10/闲置.png"]
+        );
+        // 确认白板引用的图片不会在 clean_attachments_at 中被移走
+        clean_attachments_at(
+            &v.0,
+            vec![
+                "附件/2026-10/文件节点.png".into(),
+                "附件/2026-10/文字节点.png".into(),
+                "附件/2026-10/分组背景.png".into(),
+            ],
+            &[],
+        );
+        for name in ["文件节点", "文字节点", "分组背景"] {
+            assert!(v.0.join(format!("附件/2026-10/{name}.png")).exists());
+        }
+    }
+
+    #[test]
+    fn 白板损坏或无法读取时不清理任何图片() {
+        let v = TempVault::new("corrupted-canvas-protects-attachments");
+        fs::create_dir_all(v.0.join("附件/2026-10")).unwrap();
+        fs::write(v.0.join("附件/2026-10/图.png"), b"img").unwrap();
+        let body = "![](../附件/2026-10/图.png)";
+        let rel = write(&v, "其他", "甲", body).unwrap();
+
+        // 1. JSON 损坏的白板
+        fs::write(v.0.join("损坏.canvas"), "{ \"nodes\": [").unwrap();
+        assert!(unused_attachments(&v.0, &rel).is_err());
+        assert!(images_only_in_domain(&v.0, "其他").is_empty());
+        save_note_at(&v.0, &rel, "其他", "甲", "正文", body).unwrap();
+        assert!(unreferenced_paths(&v.0, attachment_refs(body), "").is_err());
+        clean_attachments_at(&v.0, attachment_refs(body), &[]);
+        assert!(v.0.join("附件/2026-10/图.png").exists());
+
+        // 2. nodes 结构异常的白板
+        fs::write(v.0.join("损坏.canvas"), r#"{"nodes": "not-an-array"}"#).unwrap();
+        assert!(unreferenced_paths(&v.0, attachment_refs(body), "").is_err());
+
+        // 3. 无法按 UTF-8 读取的白板
+        fs::write(v.0.join("损坏.canvas"), [0xff, 0xfe]).unwrap();
+        assert!(unreferenced_paths(&v.0, attachment_refs(body), "").is_err());
+        clean_attachments_at(&v.0, attachment_refs(body), &[]);
+        assert!(v.0.join("附件/2026-10/图.png").exists());
+
+        // 4. 正常的空白板不影响清理闲置图片
+        fs::write(v.0.join("损坏.canvas"), r#"{"nodes": [], "edges": []}"#).unwrap();
+        assert_eq!(
+            unreferenced_paths(&v.0, attachment_refs(body), "").unwrap(),
+            vec!["附件/2026-10/图.png"]
+        );
     }
 
     #[test]
