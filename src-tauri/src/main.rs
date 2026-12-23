@@ -1726,6 +1726,10 @@ fn extra_frontmatter(fm: &str, preserved: &[String]) -> String {
     let mut keep = false;
     let mut out: Vec<&str> = Vec::new();
     for line in fm.lines() {
+        if line.starts_with('#') {
+            out.push(line);
+            continue;
+        }
         let top = !line.starts_with([' ', '\t', '-', '#']) && !line.is_empty();
         if top {
             let key = line
@@ -1811,6 +1815,11 @@ fn parse_note_snapshot(rel: &str, text: String) -> Result<NoteFile, String> {
                 }
             }
             if let Some(value) = properties.get(key) {
+                if key == "author" && value.is_array() {
+                    preserved.insert(key.into(), value.clone());
+                    properties.remove(key);
+                    continue;
+                }
                 let valid = match key {
                     "tags" | "keywords" => value
                         .as_array()
@@ -3128,6 +3137,35 @@ fn unsupported_property_value_keeps_its_original_yaml() {
     .unwrap();
     assert_eq!(note.property_issues, ["tags"]);
     assert_eq!(note.extra, "tags:\n  source: Obsidian\ncustom: '照原样'");
+}
+
+#[test]
+fn frontmatter_comments_are_preserved_in_extra() {
+    let sample = "---\n# 顶部备注\ntitle: 笔记\n# 跟在标题后的备注\ntags: [读书]\n# 跟在标签后的备注\n---\n\n正文\n";
+    let note = parse_note_snapshot("其他/笔记.md", sample.into()).unwrap();
+    assert!(note.property_issues.is_empty());
+    assert_eq!(
+        note.extra,
+        "# 顶部备注\n# 跟在标题后的备注\n# 跟在标签后的备注"
+    );
+}
+
+#[test]
+fn web_clipper_author_list_is_preserved_and_valid() {
+    let sample = "---\ntitle: \"文章标题\"\nsource: \"https://example.com/post\"\nauthor:\n  - \"[[作者甲]]\"\n  - \"[[作者乙]]\"\npublished: 2026-12-01\ncreated: 2026-12-22\ntags:\n  - \"clippings\"\n---\n\n正文\n";
+    let note = parse_note_snapshot("其他/文章标题.md", sample.into()).unwrap();
+    assert!(note.property_issues.is_empty());
+    assert_eq!(note.author, "");
+    assert_eq!(
+        note.extra,
+        "author:\n  - \"[[作者甲]]\"\n  - \"[[作者乙]]\"\npublished: 2026-12-01"
+    );
+    assert!(validate_note_output(sample).is_ok());
+
+    let json_sample = "---\n{\"title\":\"剪藏\",\"author\":[\"[[作者甲]]\"],\"tags\":[\"clippings\"]}\n---\n\n正文\n";
+    let json_note = parse_note_snapshot("其他/剪藏.md", json_sample.into()).unwrap();
+    assert!(json_note.property_issues.is_empty());
+    assert!(json_note.extra.contains("\"author\": [\"[[作者甲]]\"]"));
 }
 
 #[test]

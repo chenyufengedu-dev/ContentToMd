@@ -324,10 +324,24 @@ export function parseAiResult(
   }
 }
 
+export interface OriginalNoteFields {
+  title: string
+  domain: string
+  tags: string[]
+  keywords: string[]
+  source: string
+  cover: string
+  video: string
+  transcript: string
+}
+
 export interface NoteMeta {
   domain: string
   type: SourceType
   mode: NoteMode
+  /** 打开已有笔记时原文件里的 type / mode 原文，不认识的值写回时原样保留 */
+  rawType?: string
+  rawMode?: string
   source: string
   platform: string
   author: string
@@ -344,6 +358,83 @@ export interface NoteMeta {
    * 不给别的程序写的笔记补上软件猜的类型、整理方式和空字段（文件说了算）。新笔记不给，照常全写
    */
   presentKeys?: string[]
+  /** 打开已有笔记时原文件全文与初始属性，用于只原地更新改动过的属性行 */
+  originalText?: string
+  originalDraft?: OriginalNoteFields
+}
+
+/** 简单不含 YAML 特殊字符的值不加引号，避免改写 type: book 这类原有写法 */
+const PLAIN_YAML_SCALAR = /^[^\s:#"'[\]{},&*?|>!%@`-][^\r\n:#"'[\]{},]*$/
+const YAML_RESERVED = /^(?:true|false|yes|no|on|off|null|~)$/i
+function yamlScalar(s: string): string {
+  return s && PLAIN_YAML_SCALAR.test(s) && !YAML_RESERVED.test(s) && s.trim() === s ? s : q(s)
+}
+
+function sameStringList(a: string[], b: string[]): boolean {
+  return a.length === b.length && a.every((item, index) => item === b[index])
+}
+
+/** 在原有 YAML 属性区里只替换真正改动过的键，保留原有键顺序、引号、注释和未知字段 */
+function patchFrontmatter(d: NoteDraft, m: NoteMeta): string | null {
+  if (!m.originalText || !m.originalDraft) return null
+  const match = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(m.originalText)
+  if (!match) return null
+  const raw = match[1]
+  if (raw.trimStart().startsWith('{')) return null
+
+  const rawLines = raw.split(/\r?\n/)
+  const isContinuation = (line: string) => /^[ \t]+\S/.test(line) || /^-(?:\s|$)/.test(line)
+  const blocks: { key?: string; lines: string[] }[] = []
+  let i = 0
+  while (i < rawLines.length) {
+    const line = rawLines[i]
+    const keyMatch = /^["']?([^\s:"'#-][^:"']*)["']?\s*:/.exec(line)
+    if (!keyMatch) {
+      blocks.push({ lines: [line] })
+      i++
+      continue
+    }
+    const lines = [line]
+    i++
+    while (i < rawLines.length) {
+      if (isContinuation(rawLines[i])) {
+        lines.push(rawLines[i])
+        i++
+      } else if (/^\s*$/.test(rawLines[i])) {
+        let peek = i + 1
+        while (peek < rawLines.length && /^\s*$/.test(rawLines[peek])) peek++
+        if (peek < rawLines.length && isContinuation(rawLines[peek])) {
+          while (i < peek) lines.push(rawLines[i++])
+        } else break
+      } else break
+    }
+    blocks.push({ key: keyMatch[1].trim(), lines })
+  }
+
+  const orig = m.originalDraft
+  const updates: { key: string; line: string; addIfMissing: boolean }[] = []
+  if (d.title !== orig.title) updates.push({ key: 'title', line: `title: ${q(d.title)}`, addIfMissing: !!d.title })
+  if (m.domain !== orig.domain)
+    updates.push({ key: 'domain', line: `domain: ${q(m.domain)}`, addIfMissing: !!m.domain })
+  if (!m.preservedLabels?.includes('tags') && !sameStringList(d.tags, orig.tags))
+    updates.push({ key: 'tags', line: `tags: ${list(d.tags)}`, addIfMissing: d.tags.length > 0 })
+  if (!m.preservedLabels?.includes('keywords') && !sameStringList(d.keywords, orig.keywords))
+    updates.push({ key: 'keywords', line: `keywords: ${list(d.keywords)}`, addIfMissing: d.keywords.length > 0 })
+  if (m.source !== orig.source)
+    updates.push({ key: 'source', line: `source: ${q(m.source)}`, addIfMissing: !!m.source })
+  if (m.cover !== orig.cover) updates.push({ key: 'cover', line: `cover: ${q(m.cover)}`, addIfMissing: !!m.cover })
+  if ((m.video ?? '') !== orig.video)
+    updates.push({ key: 'video', line: `video: ${q(m.video ?? '')}`, addIfMissing: !!m.video })
+  if ((m.transcript ?? '') !== orig.transcript)
+    updates.push({ key: 'transcript', line: `transcript: ${q(m.transcript ?? '')}`, addIfMissing: !!m.transcript })
+
+  const next = blocks.filter((b) => b.key !== 'extract_texts')
+  for (const { key, line, addIfMissing } of updates) {
+    const existing = next.find((b) => b.key === key)
+    if (existing) existing.lines = [line]
+    else if (addIfMissing) next.push({ key, lines: [line] })
+  }
+  return ['---', ...next.flatMap((b) => b.lines), '---'].join('\n')
 }
 
 /** 属性区（YAML）里出现的顶层键；没有属性区返回 []，属性区是 JSON 等读不出键的写法时返回 undefined */
@@ -459,37 +550,45 @@ const imageLine = (i: NoteImage) => {
 
 /** 拼成笔记（方案第 10.3 节）。图片放在正文前面，第一张也是封面（由调用方填 meta.cover） */
 export function buildMarkdown(d: NoteDraft, m: NoteMeta, images: NoteImage[] = [], attachments: string[] = []): string {
-  // 旧笔记可能带着上一版写进属性的识别初稿；保存时去掉，只留用户确认过的正文
-  const extra = m.extra
-    ?.split('\n')
-    .filter((line) => !/^extract_texts\s*:/.test(line))
-    .join('\n')
-    .trimEnd()
-  // 新笔记全写；已有笔记只写原来有的键和这次有值的键
-  const had = (key: string, hasValue = false) => !m.presentKeys || m.presentKeys.includes(key) || hasValue
-  const fm = [
-    '---',
-    `title: ${q(d.title)}`,
-    `domain: ${q(m.domain)}`,
-    ...(had('type') ? [`type: ${m.type}`] : []),
-    ...(had('mode') ? [`mode: ${m.mode}`] : []),
-    ...(m.preservedLabels?.includes('tags') || !had('tags', d.tags.length > 0) ? [] : [`tags: ${list(d.tags)}`]),
-    ...(m.preservedLabels?.includes('keywords') || !had('keywords', d.keywords.length > 0)
-      ? []
-      : [`keywords: ${list(d.keywords)}`]),
-    ...(had('source', !!m.source) ? [`source: ${q(m.source)}`] : []),
-    ...(had('platform', !!m.platform) ? [`platform: ${q(m.platform)}`] : []),
-    ...(had('author', !!m.author) ? [`author: ${q(m.author)}`] : []),
-    ...(m.created ? [`created: ${/^\d{4}-\d{2}-\d{2}$/.test(m.created) ? m.created : q(m.created)}`] : []),
-    ...(m.collectedAt ? [`collected_at: ${q(m.collectedAt)}`] : []),
-    ...(had('cover', !!m.cover) ? [`cover: ${q(m.cover)}`] : []),
-    ...(m.transcript ? [`transcript: ${q(m.transcript)}`] : []),
-    ...(m.video ? [`video: ${q(m.video)}`] : []),
-    ...(had('schema') ? ['schema: 1'] : []),
-    ...(extra ? [extra] : []),
-    '---',
-  ]
-  const parts = [fm.join('\n')]
+  const patched = patchFrontmatter(d, m)
+  let head: string
+  if (patched !== null) {
+    head = patched
+  } else {
+    // 旧笔记可能带着上一版写进属性的识别初稿；保存时去掉，只留用户确认过的正文
+    const extra = m.extra
+      ?.split('\n')
+      .filter((line) => !/^extract_texts\s*:/.test(line))
+      .join('\n')
+      .trimEnd()
+    const inExtra = (key: string) => !!extra && new RegExp(`^["']?${key}["']?\\s*:`, 'm').test(extra)
+    // 新笔记全写；已有笔记只写原来有的键和这次有值的键
+    const had = (key: string, hasValue = false) => !m.presentKeys || m.presentKeys.includes(key) || hasValue
+    const fm = [
+      '---',
+      `title: ${q(d.title)}`,
+      `domain: ${q(m.domain)}`,
+      ...(had('type') && !inExtra('type') ? [`type: ${yamlScalar(m.rawType || m.type)}`] : []),
+      ...(had('mode') && !inExtra('mode') ? [`mode: ${yamlScalar(m.rawMode || m.mode)}`] : []),
+      ...(m.preservedLabels?.includes('tags') || !had('tags', d.tags.length > 0) ? [] : [`tags: ${list(d.tags)}`]),
+      ...(m.preservedLabels?.includes('keywords') || !had('keywords', d.keywords.length > 0)
+        ? []
+        : [`keywords: ${list(d.keywords)}`]),
+      ...(had('source', !!m.source) ? [`source: ${q(m.source)}`] : []),
+      ...(had('platform', !!m.platform) ? [`platform: ${q(m.platform)}`] : []),
+      ...(had('author', !!m.author) && !inExtra('author') ? [`author: ${q(m.author)}`] : []),
+      ...(m.created ? [`created: ${/^\d{4}-\d{2}-\d{2}$/.test(m.created) ? m.created : q(m.created)}`] : []),
+      ...(m.collectedAt ? [`collected_at: ${q(m.collectedAt)}`] : []),
+      ...(had('cover', !!m.cover) ? [`cover: ${q(m.cover)}`] : []),
+      ...(m.transcript ? [`transcript: ${q(m.transcript)}`] : []),
+      ...(m.video ? [`video: ${q(m.video)}`] : []),
+      ...(had('schema') ? ['schema: 1'] : []),
+      ...(extra ? [extra] : []),
+      '---',
+    ]
+    head = fm.join('\n')
+  }
+  const parts = [head]
   if (d.summary) parts.push(`> [!summary] 这条讲什么\n> ${d.summary.replace(/\n+/g, ' ')}`)
   // 来源说明由程序加，不交给 AI；提取内容和导入笔记只留原文，不加说明
   if (m.mode !== '提取内容' && m.mode !== '导入笔记') {
@@ -569,6 +668,8 @@ export function parseNoteFile(raw: unknown) {
     title: appNote ? noteTitle(f.title, f.stem) : f.title,
     kind: SOURCE_TYPES.find((t) => t === f.kind) ?? ('文字' as SourceType),
     mode: NOTE_MODES.find((m) => m === f.mode) ?? ('要点提炼' as NoteMode),
+    rawKind: f.kind,
+    rawMode: f.mode,
   }
 }
 export type NoteFile = ReturnType<typeof parseNoteFile>
@@ -612,13 +713,9 @@ export function parseNoteBody(content: string): {
     const wiki = readWikiImage(image)
     const inline = IMAGE_LINE.exec(image)
     const localHtml = html && !html.title && /^(?:\.\.\/|\.\/)?附件\//.test(imageFilePath(html.src)) ? html : null
-    const lines = b.split('\n')
-    if (b.startsWith('> [!summary]') && !summary) {
-      summary = lines
-        .slice(1)
-        .map((l) => l.replace(/^>\s?/, ''))
-        .join(' ')
-        .trim()
+    const lines = b.split(/\r?\n/)
+    if (!summary && lines.length === 2 && lines[0].trim() === '> [!summary] 这条讲什么' && /^>\s*\S/.test(lines[1])) {
+      summary = lines[1].replace(/^>\s?/, '').trim()
     } else if (b === '> [!note] 内容来自语音转写，没有分析画面。' || b === '> [!note] 仅根据图片整理。') {
       continue
     } else if (wiki?.markup === image) {

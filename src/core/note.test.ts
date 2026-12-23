@@ -666,3 +666,211 @@ it('笔记标题在截短后也能作为 Windows 文件名', () => {
   expect(safeFileTitle('LPT2')).toBe('_LPT2')
   expect(safeFileTitle('字'.repeat(59) + '.后缀')).toBe('字'.repeat(59))
 })
+
+describe('外部笔记只加标签时，其余内容逐字保留', () => {
+  function saveWithNewTag(
+    originalText: string,
+    raw: {
+      title: string
+      kind?: string
+      mode?: string
+      tags?: string[]
+      source?: string
+      author?: string
+      created?: string
+      extra?: string
+      content: string
+    },
+  ) {
+    const f = parseNoteFile({
+      originalText,
+      title: raw.title,
+      domain: '其他',
+      stem: raw.title,
+      kind: raw.kind ?? '',
+      mode: raw.mode ?? '',
+      tags: raw.tags ?? ['读书'],
+      keywords: [],
+      source: raw.source ?? '',
+      platform: '',
+      author: raw.author ?? '',
+      created: raw.created ?? '',
+      cover: '',
+      extra: raw.extra ?? '',
+      content: raw.content,
+    })
+    const { summary, images, body, attachments } = parseNoteBody(f.content)
+    return buildMarkdown(
+      {
+        title: f.title,
+        domainId: 1,
+        tags: [...f.tags, '新标签'],
+        keywords: f.keywords,
+        summary,
+        body,
+        image_captions: [],
+      },
+      {
+        domain: f.domain,
+        type: f.kind,
+        mode: f.mode,
+        source: f.source,
+        platform: f.platform,
+        author: f.author,
+        created: f.created,
+        cover: f.cover,
+        extra: f.extra,
+        presentKeys: frontmatterKeys(f.originalText),
+        originalText: f.originalText,
+        originalDraft: {
+          title: f.title,
+          domain: f.domain,
+          tags: f.tags,
+          keywords: f.keywords,
+          source: f.source,
+          cover: f.cover,
+          video: f.video,
+          transcript: f.transcript,
+        },
+        rawType: f.rawKind || undefined,
+        rawMode: f.rawMode || undefined,
+      },
+      images,
+      attachments,
+    )
+  }
+
+  it('不认识的 type（如 book）加标签保存后原样保留', () => {
+    const original = '---\ntitle: 读书笔记\ntype: book\ntags: ["读书"]\n---\n\n正文内容\n'
+    const saved = saveWithNewTag(original, { title: '读书笔记', kind: 'book', content: '\n正文内容\n' })
+    expect(saved).toBe(original.replace('tags: ["读书"]', 'tags: ["读书", "新标签"]'))
+  })
+
+  it('不认识的 mode（如 精读）加标签保存后原样保留', () => {
+    const original = '---\ntitle: 读书笔记\nmode: 精读\ntags: ["读书"]\n---\n\n正文内容\n'
+    const saved = saveWithNewTag(original, { title: '读书笔记', mode: '精读', content: '\n正文内容\n' })
+    expect(saved).toBe(original.replace('tags: ["读书"]', 'tags: ["读书", "新标签"]'))
+  })
+
+  it('属性里跟在已知字段后面的注释行加标签保存后原样保留', () => {
+    const original = '---\ntitle: 读书笔记\n# 备注\ntags: ["读书"]\n# 标签说明\n---\n\n正文内容\n'
+    const saved = saveWithNewTag(original, {
+      title: '读书笔记',
+      extra: '# 备注\n# 标签说明',
+      content: '\n正文内容\n',
+    })
+    expect(saved).toBe(original.replace('tags: ["读书"]', 'tags: ["读书", "新标签"]'))
+  })
+
+  it('不是本软件写出的开头总结框留在正文，原样保留；本软件写出的单行概括照常拆出', () => {
+    const customCallout = '> [!summary] 我的结论\n> - 第一条\n> - 第二条\n\n正文内容'
+    const original = `---\ntitle: 读书笔记\ntags: ["读书"]\n---\n\n${customCallout}\n`
+    expect(parseNoteBody(customCallout).summary).toBe('')
+    expect(parseNoteBody(customCallout).body).toBe(customCallout)
+    expect(parseNoteBody('> [!summary] 我的结论\n> 单行结论\n\n正文').summary).toBe('')
+    expect(parseNoteBody('> [!summary] 这条讲什么\n> 第一行\n> 第二行\n\n正文').summary).toBe('')
+    expect(parseNoteBody('> [!summary]- 这条讲什么\n> 折叠摘要\n\n正文').summary).toBe('')
+    expect(parseNoteBody('> [!summary] 这条讲什么\n> 一句话概括\n\n正文')).toMatchObject({
+      summary: '一句话概括',
+      body: '正文',
+    })
+    const saved = saveWithNewTag(original, { title: '读书笔记', content: `\n${customCallout}\n` })
+    expect(saved).toBe(original.replace('tags: ["读书"]', 'tags: ["读书", "新标签"]'))
+  })
+
+  it('官方剪藏插件存的笔记（author 为列表）加标签保存后其余内容逐字相同', () => {
+    const original = [
+      '---',
+      'title: "文章标题"',
+      'source: "https://example.com/post"',
+      'author:',
+      '  - "[[作者甲]]"',
+      '  - "[[作者乙]]"',
+      'published: 2026-12-01',
+      'created: 2026-12-22',
+      'description: "简介"',
+      'tags: ["clippings"]',
+      '---',
+      '',
+      '剪藏正文',
+      '',
+    ].join('\n')
+    const saved = saveWithNewTag(original, {
+      title: '文章标题',
+      source: 'https://example.com/post',
+      created: '2026-12-22',
+      tags: ['clippings'],
+      extra: 'author:\n  - "[[作者甲]]"\n  - "[[作者乙]]"\npublished: 2026-12-01\ndescription: "简介"',
+      content: '\n剪藏正文\n',
+    })
+    expect(saved).toBe(original.replace('tags: ["clippings"]', 'tags: ["clippings", "新标签"]'))
+  })
+
+  it('不传原文直接生成时，不认识的 type/mode 与 extra 里的 author 列表也能正确写回不重复', () => {
+    const md = buildMarkdown(
+      { title: '外文', domainId: 1, tags: ['新标签'], keywords: [], summary: '', body: '正文', image_captions: [] },
+      {
+        domain: '其他',
+        type: '文字',
+        mode: '要点提炼',
+        rawType: 'book',
+        rawMode: '精读',
+        source: '',
+        platform: '',
+        author: '',
+        created: '',
+        cover: '',
+        extra: 'author:\n  - "[[作者甲]]"',
+        presentKeys: ['title', 'type', 'mode', 'author', 'tags'],
+      },
+    )
+    expect(md).toContain('type: book\n')
+    expect(md).toContain('mode: 精读\n')
+    expect(md).toContain('author:\n  - "[[作者甲]]"')
+    expect(md.match(/^author:/gm)).toHaveLength(1)
+  })
+
+  it('多行列表写法的 tags 加标签后整块替换，不残留旧行；本软件自己的笔记行为不变', () => {
+    const multiline = '---\ntitle: 外部\ntype: book\ntags:\n  - 读书\n# 紧跟标签后的备注\n---\n\n正文\n'
+    const saved = saveWithNewTag(multiline, {
+      title: '外部',
+      kind: 'book',
+      tags: ['读书'],
+      extra: '# 紧跟标签后的备注',
+      content: '\n正文\n',
+    })
+    expect(saved).toBe('---\ntitle: 外部\ntype: book\ntags: ["读书", "新标签"]\n# 紧跟标签后的备注\n---\n\n正文\n')
+
+    const own = [
+      '---',
+      'title: "软件笔记"',
+      'domain: "其他"',
+      'type: 文字',
+      'mode: 要点提炼',
+      'tags: ["读书"]',
+      'keywords: []',
+      'source: ""',
+      'platform: ""',
+      'author: ""',
+      'created: 2026-12-22',
+      'cover: ""',
+      'schema: 1',
+      '---',
+      '',
+      '> [!summary] 这条讲什么',
+      '> 一句话概括',
+      '',
+      '正文',
+      '',
+    ].join('\n')
+    const ownSaved = saveWithNewTag(own, {
+      title: '软件笔记',
+      kind: '文字',
+      mode: '要点提炼',
+      tags: ['读书'],
+      created: '2026-12-22',
+      content: '\n> [!summary] 这条讲什么\n> 一句话概括\n\n正文\n',
+    })
+    expect(ownSaved).toBe(own.replace('tags: ["读书"]', 'tags: ["读书", "新标签"]'))
+  })
+})

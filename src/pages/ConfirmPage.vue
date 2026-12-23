@@ -559,6 +559,8 @@ let savedImages = props.edit?.images.map((img) => ({ ...img })) ?? []
 let savedCrops = pics.map((p) => (p.crop ? { ...p.crop } : null))
 let savedCover = props.edit?.meta.cover ?? ''
 let savedFileContent = props.edit?.originalText ?? ''
+let savedFrontmatterText = props.edit?.meta.originalText
+let savedFrontmatterDraft = props.edit?.meta.originalDraft
 const picUrls = pics.map((p) => URL.createObjectURL(p.file))
 function pictureVisible(i: number) {
   const p = pics[i]
@@ -1534,7 +1536,14 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
     index: p.noteImageIndex ?? i,
     changed: JSON.stringify(submittedCrops[i]) !== JSON.stringify(savedCrops[i]),
   }))
-  const meta = { ...e.meta, domain, cover: savedCover, source: sourceLink.value }
+  const meta = {
+    ...e.meta,
+    domain,
+    cover: savedCover,
+    source: sourceLink.value,
+    originalText: savedFrontmatterText,
+    originalDraft: savedFrontmatterDraft,
+  }
   const written: string[] = []
   try {
     for (const p of pictures) {
@@ -1651,6 +1660,17 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
       if (image) image.stored = stored
     }
     savedFileContent = md
+    savedFrontmatterText = md
+    savedFrontmatterDraft = {
+      title: submitted.title,
+      domain,
+      tags: [...submitted.tags],
+      keywords: [...submitted.keywords],
+      source: meta.source,
+      cover: meta.cover,
+      video: meta.video ?? '',
+      transcript: meta.transcript ?? '',
+    }
     const previousRecoveryPath = recoveryPath
     recoveryPath = rel
     await clearEditRecovery(root, previousRecoveryPath).catch(reportRecoveryError)
