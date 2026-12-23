@@ -309,8 +309,63 @@ it('导入 Markdown 保留本次手动选择，移除后下一份文件恢复推
   root.querySelector<HTMLButtonElement>('[aria-label=移除文件]')!.click()
   pick('下一份.md', Promise.resolve(bytes('下一份测试正文')))
   await flush()
+  expect(root.querySelector('button.mode[aria-pressed=true]')?.textContent?.trim()).toBe('导入笔记')
+  expect(root.querySelector('.mode-summary')?.textContent).toBe('保留笔记正文')
+})
+
+it('5-6：放入 Markdown 文件默认选中导入笔记，TXT 保持原文精修，且可手动切换', async () => {
+  const { root, pick } = await mount()
+  pick('旧笔记.md', Promise.resolve(bytes('# 标题\n\n正文内容')))
+  await flush()
+  expect(root.querySelector('button.mode[aria-pressed=true]')?.textContent?.trim()).toBe('导入笔记')
+  expect(root.querySelector('.mode-summary')?.textContent).toBe('保留笔记正文')
+  vi.mocked(runJob).mockImplementationOnce(async (job) => {
+    expect(job.mode).toBe('导入笔记')
+    const { AppError } = await import('../core/errors')
+    throw new AppError('cancelled', '已取消')
+  })
+  root.querySelector<HTMLButtonElement>('.start')!.click()
+  await vi.waitFor(() => expect(runJob).toHaveBeenCalledTimes(1))
+  await vi.waitFor(() => expect(root.querySelector('input[type="file"]')).not.toBeNull())
+  expect(prepareImportNote).toHaveBeenCalledTimes(1)
+
+  // 换成 .markdown 同样默认导入笔记
+  pick('另一篇.markdown', Promise.resolve(bytes('# 标题二\n\n正文二')))
+  await flush()
+  expect(root.querySelector('button.mode[aria-pressed=true]')?.textContent?.trim()).toBe('导入笔记')
+
+  // 换成 .txt 仍默认原文精修
+  pick('纯文本.txt', Promise.resolve(bytes('普通文字')))
+  await flush()
   expect(root.querySelector('button.mode[aria-pressed=true]')?.textContent?.trim()).toBe('原文精修')
-  expect(root.querySelector('.mode-summary')?.textContent).toBe('保留原文表达')
+
+  // 切回 .md 默认导入笔记，但手动切到原文精修后按原文精修处理
+  pick('再试.md', Promise.resolve(bytes('# 标题三\n\n正文三')))
+  await flush()
+  expect(root.querySelector('button.mode[aria-pressed=true]')?.textContent?.trim()).toBe('导入笔记')
+  clickButton(root, '原文精修')
+  await flush()
+  expect(root.querySelector('button.mode[aria-pressed=true]')?.textContent?.trim()).toBe('原文精修')
+  vi.mocked(runJob).mockImplementationOnce(async (job) => {
+    expect(job.mode).toBe('原文精修')
+    throw new Error('测试结束')
+  })
+  root.querySelector<HTMLButtonElement>('.start')!.click()
+  await vi.waitFor(() => expect(runJob).toHaveBeenCalledTimes(2))
+  expect(prepareImportNote).toHaveBeenCalledTimes(1)
+})
+
+it('5-6：Markdown 与配图同时放入时不误停留在导入笔记，移除图片后恢复导入笔记', async () => {
+  const { root, pickFiles } = await mount()
+  const article = new File([], '图文.md')
+  Object.defineProperty(article, 'arrayBuffer', { value: async () => bytes('# 标题\n\n配文') })
+  pickFiles([article, new File([], '图.png', { type: 'image/png' })])
+  await vi.waitFor(() => expect(root.querySelector('.thumb-x')).not.toBeNull())
+  expect(root.querySelector('button.mode[aria-pressed=true]')?.textContent?.trim()).toBe('原文精修')
+
+  root.querySelector<HTMLButtonElement>('.thumb-x')!.click()
+  await flush()
+  expect(root.querySelector('button.mode[aria-pressed=true]')?.textContent?.trim()).toBe('导入笔记')
 })
 
 it('开始处理后丢弃尚未完成的导入，不替换正在处理的内容', async () => {

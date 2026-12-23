@@ -163,15 +163,17 @@ function chooseMode(m: Mode) {
   mode.value = m
   importChosen.value = false
 }
-// 导入笔记（F38）：只对 Markdown 文件出现；正文原样收进来，AI 只补标题、领域、标签等
+// 导入笔记（F38）：只对 Markdown 文件出现，放入 .md 默认选中；正文原样收进来，AI 只补标题、领域、标签等
 const importChosen = ref(false)
 function chooseImport() {
+  manualMode.value = undefined
   importChosen.value = true
   importImagesConfirmed.value = false
   job.value = null
 }
 function chooseImportMode(type: SourceType, suggested = preselectMode(type, usePost.value)) {
   const preferred = manualMode.value
+  importChosen.value = type === '文字' && isMarkdown.value && !preferred
   mode.value =
     preferred && (preferred !== '提取内容' || type === '图片' || type === '视频') && modeAvailable(preferred, type)
       ? preferred
