@@ -12,6 +12,7 @@ import {
   restoreDomain,
   guardClose,
   inspectCollection,
+  canSaveIn,
   pickFolder,
   writeClipboard,
 } from '../shell/tauri'
@@ -32,6 +33,7 @@ vi.mock('../shell/tauri', () => ({
   listSubfolders: vi.fn().mockResolvedValue([]),
   guardClose: vi.fn().mockResolvedValue(() => {}),
   pickFolder: vi.fn(),
+  canSaveIn: vi.fn(async () => true),
   writeClipboard: vi.fn(),
   countDomainNotes: vi.fn(),
   renameDomain: vi.fn().mockResolvedValue([]),
@@ -216,7 +218,7 @@ it('连接失败保持短提示，原文通过复制按钮提供，不再展开�
   if (!copy) throw new Error('缺少复制错误入口')
   const writeText = vi.mocked(writeClipboard).mockResolvedValueOnce(undefined)
   copy.click()
-  for (let i = 0; i < 3; i++) await nextTick()
+  for (let i = 0; i < 6; i++) await nextTick()
   expect(writeText).toHaveBeenCalledExactlyOnceWith('TypeError: Failed to fetch')
   expect(toast).toHaveBeenCalledWith('已复制，反馈问题时可以粘贴给作者。')
 })
@@ -268,7 +270,7 @@ it('切换到已有收藏库时，重建领域后保存，不沿用旧库领域'
   const choose = [...root.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === '选择文件夹')
   if (!choose) throw new Error('缺少选择文件夹按钮')
   choose.click()
-  for (let i = 0; i < 3; i++) await nextTick()
+  for (let i = 0; i < 6; i++) await nextTick()
   expect(await vm.save()).toBe(true)
   expect(inspectCollection).toHaveBeenCalledWith(
     expect.objectContaining({
@@ -291,10 +293,21 @@ it('切换到空收藏库后只有其他，同一收藏库保存设置则保留�
   const choose = [...root.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === '选择文件夹')
   if (!choose) throw new Error('缺少选择文件夹按钮')
   choose.click()
-  for (let i = 0; i < 3; i++) await nextTick()
+  for (let i = 0; i < 6; i++) await nextTick()
   expect(await vm.save()).toBe(true)
   expect(saved.mock.lastCall?.[0].domains).toEqual([{ id: 99, name: '其他' }])
   expect(root.querySelector('[aria-label="删除领域 为人处世"]')).toBeNull()
+})
+
+it('所选文件夹存不了笔记时当场说明，不切换收藏库', async () => {
+  const { root } = await mount()
+  vi.mocked(pickFolder).mockResolvedValueOnce('/Volumes/只读盘')
+  vi.mocked(canSaveIn).mockResolvedValueOnce(false)
+  const choose = [...root.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === '选择文件夹')
+  choose?.click()
+  for (let i = 0; i < 6; i++) await nextTick()
+  expect(root.textContent).toContain('此位置无法保存笔记，请选择其他文件夹。')
+  expect(root.textContent).not.toContain('/Volumes/只读盘')
 })
 
 it('新收藏库读取失败时，不保存新配置或清除旧领域', async () => {
@@ -304,7 +317,7 @@ it('新收藏库读取失败时，不保存新配置或清除旧领域', async (
   const choose = [...root.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent === '选择文件夹')
   if (!choose) throw new Error('缺少选择文件夹按钮')
   choose.click()
-  for (let i = 0; i < 3; i++) await nextTick()
+  for (let i = 0; i < 6; i++) await nextTick()
   expect(await vm.save()).toBe(false)
   expect(saved).not.toHaveBeenCalled()
   expect(saveConfig).not.toHaveBeenCalled()

@@ -11,7 +11,8 @@ pub struct OnboardingState {
 
 fn read_state(dir: &Path) -> Result<OnboardingState, String> {
     match fs::read(dir.join("onboarding.json")) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("引导记录读取失败：{e}")),
+        // 只记着引导走没走完，损坏时按没有记录处理，不挡住启动。
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(OnboardingState::default()),
         Err(e) => Err(format!("引导记录读取失败：{e}")),
     }
@@ -25,11 +26,8 @@ pub fn load_onboarding() -> Result<OnboardingState, String> {
 #[tauri::command]
 pub fn save_onboarding(state: OnboardingState) -> Result<(), String> {
     let dir = super::data_dir()?;
-    fs::create_dir_all(&dir).map_err(|e| format!("引导记录保存失败：{e}"))?;
     let bytes = serde_json::to_vec(&state).map_err(|e| format!("引导记录保存失败：{e}"))?;
-    let tmp = dir.join("onboarding.json.tmp");
-    fs::write(&tmp, bytes).map_err(|e| format!("引导记录保存失败：{e}"))?;
-    fs::rename(tmp, dir.join("onboarding.json")).map_err(|e| format!("引导记录保存失败：{e}"))
+    super::write_durable(&dir.join("onboarding.json"), &bytes)
 }
 
 /// 默认目录仅在退出引导时创建；路径来自 Windows 文档目录，不接受前端任意路径。
@@ -63,6 +61,8 @@ mod tests {
         .unwrap();
         let state = read_state(&dir).unwrap();
         assert!(state.finished && state.celebrated);
+        fs::write(dir.join("onboarding.json"), b"\0\0").unwrap();
+        assert!(!read_state(&dir).unwrap().finished);
         fs::remove_file(dir.join("onboarding.json")).unwrap();
         fs::remove_dir(&dir).unwrap();
     }

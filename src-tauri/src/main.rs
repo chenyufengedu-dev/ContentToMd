@@ -1,6 +1,7 @@
 // 发布版不弹出控制台窗口
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod app_log;
 #[cfg(target_os = "macos")]
 #[path = "clipboard_macos.rs"]
 mod clipboard;
@@ -162,8 +163,22 @@ fn data_dir() -> Result<PathBuf, String> {
 
 /// 读取 config.json；还没有配置过时返回 None
 #[tauri::command]
-fn load_config() -> Result<Option<String>, String> {
+fn load_config() -> Result<config_store::Loaded, String> {
     config_store::load(&data_dir()?)
+}
+
+/// 设置损坏且没有备份时重新开始：坏文件改名留着，不删除
+#[tauri::command]
+fn reset_config() -> Result<(), String> {
+    config_store::set_aside(&data_dir()?)
+}
+
+#[tauri::command]
+fn open_data_folder(logs: bool) -> Result<(), String> {
+    let dir = data_dir()?;
+    let dir = if logs { app_log::folder(&dir) } else { dir };
+    fs::create_dir_all(&dir).map_err(|e| io_msg(&dir, e))?;
+    open_system_path(&dir)
 }
 
 /// 先写临时文件再改名，避免写到一半中断导致配置损坏（方案第 10.5 节）
@@ -338,31 +353,31 @@ struct CollectionInfo {
 #[tauri::command]
 fn inspect_collection(root: String) -> Result<CollectionInfo, String> {
     let root = PathBuf::from(root);
-    let entries = fs::read_dir(&root).map_err(|e| io_msg(&root, e))?;
+    let entries = fs::read_dir(&root).map_err(|e| read_msg(&root, e))?;
     let mut info = CollectionInfo {
         domains: Vec::new(),
         has_notes: false,
     };
     for entry in entries {
-        let entry = entry.map_err(|e| io_msg(&root, e))?;
+        let entry = entry.map_err(|e| read_msg(&root, e))?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') || name == "附件" {
             continue;
         }
         let path = entry.path();
-        ensure_inside(&root, &path)?;
+        // 失效的或指向库外的链接不算领域，也不挡住整个收藏库。
+        if ensure_inside(&root, &path).is_err() {
+            continue;
+        }
         if path.is_dir() {
             info.domains.push(name);
-            let files = fs::read_dir(&path).map_err(|e| io_msg(&path, e))?;
+            let files = fs::read_dir(&path).map_err(|e| read_msg(&path, e))?;
             for file in files {
-                let file = file.map_err(|e| io_msg(&path, e))?;
+                let file = file.map_err(|e| read_msg(&path, e))?;
                 let file_path = file.path();
-                if file_path
-                    .extension()
-                    .is_some_and(|x| x.eq_ignore_ascii_case("md"))
-                {
-                    ensure_inside(&root, &file_path)?;
-                    info.has_notes |= file_path.is_file();
+                if is_note_path(&file_path) {
+                    info.has_notes |=
+                        ensure_inside(&root, &file_path).is_ok() && file_path.is_file();
                 }
             }
         } else if path
@@ -398,7 +413,7 @@ fn collection_watcher(
 ) -> Result<CollectionWatcher, String> {
     use notify::{event::ModifyKind, EventKind, RecursiveMode};
     use notify_debouncer_full::{new_debouncer, DebounceEventResult};
-    let location = root.canonicalize().map_err(|e| io_msg(root, e))?;
+    let location = root.canonicalize().map_err(|e| read_msg(root, e))?;
     let pictures = std::sync::Arc::new(WatchedPictures {
         vault: picture_vault(&location).to_path_buf(),
         index: std::sync::Mutex::new(None),
@@ -504,11 +519,11 @@ fn draft_entries(dir: &std::path::Path) -> Result<Vec<String>, String> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
-        Err(e) => return Err(io_msg(dir, e)),
+        Err(e) => return Err(read_msg(dir, e)),
     };
     let mut names = Vec::new();
     for item in entries {
-        let item = item.map_err(|e| io_msg(dir, e))?;
+        let item = item.map_err(|e| read_msg(dir, e))?;
         if let Ok(name) = item.file_name().into_string() {
             names.push(name);
         }
@@ -585,7 +600,7 @@ fn draft_list() -> Result<Vec<String>, String> {
 fn draft_read(name: String) -> Result<tauri::ipc::Response, String> {
     check_segment(&name)?;
     let (_, path) = latest_draft_file(&draft_dir()?, &name)?;
-    let bytes = fs::read(&path).map_err(|e| io_msg(&path, e))?;
+    let bytes = fs::read(&path).map_err(|e| read_msg(&path, e))?;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
@@ -602,17 +617,52 @@ fn draft_clear() -> Result<(), String> {
 // 已有笔记的恢复副本独立于导入草稿；串行更新，避免多个笔记的读改写互相覆盖。
 static EDIT_RECOVERY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// 每篇笔记的恢复副本各存一个文件，一份写坏了不连累其他笔记。键是笔记位置的编号，也是文件名。
 fn read_edit_recoveries_at(
     dir: &std::path::Path,
 ) -> Result<std::collections::BTreeMap<String, String>, String> {
-    let path = dir.join("note-edits.json");
-    match fs::read_to_string(&path) {
-        Ok(text) => {
-            serde_json::from_str(&text).map_err(|_| "笔记恢复副本无法读取，原文件已保留".into())
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(std::collections::BTreeMap::new()),
-        Err(e) => Err(io_msg(&path, e)),
+    split_legacy_recoveries(dir)?;
+    let mut records = std::collections::BTreeMap::new();
+    for name in draft_entries(dir)? {
+        let Some(id) = name.strip_suffix(".json") else {
+            continue;
+        };
+        let path = dir.join(&name);
+        let bytes = fs::read(&path).map_err(|e| read_msg(&path, e))?;
+        // 读不懂的也列出来，由界面提示，并保住它提到的图片。
+        records.insert(id.to_owned(), String::from_utf8_lossy(&bytes).into_owned());
     }
+    Ok(records)
+}
+
+/// 旧版把所有恢复副本放在一个文件里：拆开以后再删旧文件；读不懂就原样留着。
+fn split_legacy_recoveries(dir: &Path) -> Result<(), String> {
+    let legacy = dir.join("note-edits.json");
+    let text = match fs::read(&legacy) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(read_msg(&legacy, e)),
+    };
+    let Ok(records) = serde_json::from_slice::<std::collections::BTreeMap<String, String>>(&text)
+    else {
+        return Ok(());
+    };
+    for (key, json) in records {
+        let target = dir.join(format!("{}.json", recovery_id(&key)));
+        if !target.exists() {
+            write_durable(&target, json.as_bytes())?;
+        }
+    }
+    fs::remove_file(&legacy).map_err(|e| io_msg(&legacy, e))
+}
+
+fn recovery_id(key: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(key.as_bytes()))
+}
+
+fn edit_recovery_id(root: &str, path: &str) -> Result<String, String> {
+    Ok(recovery_id(&edit_recovery_key(root, path)?))
 }
 
 fn edit_recovery_key(root: &str, path: &str) -> Result<String, String> {
@@ -624,12 +674,7 @@ fn edit_recovery_media_dir(
     root: &str,
     path: &str,
 ) -> Result<PathBuf, String> {
-    use sha2::{Digest, Sha256};
-    let key = format!(
-        "{:x}",
-        Sha256::digest(edit_recovery_key(root, path)?.as_bytes())
-    );
-    Ok(dir.join("media").join(key))
+    Ok(dir.join("media").join(edit_recovery_id(root, path)?))
 }
 
 #[tauri::command]
@@ -648,22 +693,20 @@ fn write_edit_recovery_at(
     path: &str,
     json: Option<String>,
 ) -> Result<(), String> {
-    let mut records = read_edit_recoveries_at(dir)?;
-    let key = edit_recovery_key(root, path)?;
-    if let Some(json) = json {
-        records.insert(key, json);
-    } else if records.remove(&key).is_none() {
-        return Ok(());
+    split_legacy_recoveries(dir)?;
+    let target = dir.join(format!("{}.json", edit_recovery_id(root, path)?));
+    if let Some(json) = &json {
+        write_durable(&target, json.as_bytes())?;
+    } else {
+        match fs::remove_file(&target) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            result => result.map_err(|e| io_msg(&target, e))?,
+        }
     }
-    let bytes = serde_json::to_vec(&records).map_err(|_| "无法保存笔记恢复副本".to_string())?;
-    fs::create_dir_all(dir).map_err(|e| io_msg(dir, e))?;
-    let tmp = pending_file(dir, &bytes)?;
-    let target = dir.join("note-edits.json");
-    fs::rename(&tmp, &target).map_err(|e| io_msg(&target, e))?;
     // 发布新记录后再清理，失败时上一份记录和它的附件仍在。
     let media = edit_recovery_media_dir(dir, root, path)?.join("附件/编辑");
     if let Ok(entries) = fs::read_dir(&media) {
-        let current = records.get(&edit_recovery_key(root, path)?);
+        let current = json.as_ref();
         let parsed = current.and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
         if current.is_none() || parsed.is_some() {
             let links = parsed
@@ -759,7 +802,7 @@ fn usage_read() -> Result<String, String> {
     let path = data_dir()?.join("usage.jsonl");
     match fs::read_to_string(&path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
-        r => r.map_err(|e| io_msg(&path, e)),
+        r => r.map_err(|e| read_msg(&path, e)),
     }
 }
 
@@ -813,12 +856,12 @@ fn check_domain_target(name: &str) -> Result<(), String> {
 
 /// 新文件尚不存在时检查最近的已存在上级；目录链接和文件链接都按真实位置判断。
 fn ensure_inside(root: &std::path::Path, path: &std::path::Path) -> Result<(), String> {
-    let canonical_root = root.canonicalize().map_err(|e| io_msg(root, e))?;
+    let canonical_root = root.canonicalize().map_err(|e| read_msg(root, e))?;
     let mut existing = path;
     loop {
         match fs::symlink_metadata(existing) {
             Ok(_) => {
-                let resolved = existing.canonicalize().map_err(|e| io_msg(existing, e))?;
+                let resolved = existing.canonicalize().map_err(|e| read_msg(existing, e))?;
                 return if resolved.starts_with(&canonical_root) {
                     Ok(())
                 } else {
@@ -828,7 +871,7 @@ fn ensure_inside(root: &std::path::Path, path: &std::path::Path) -> Result<(), S
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 existing = existing.parent().ok_or("目标位置不在收藏库里")?;
             }
-            Err(e) => return Err(io_msg(existing, e)),
+            Err(e) => return Err(read_msg(existing, e)),
         }
     }
 }
@@ -854,7 +897,10 @@ fn publish_new_file(tmp: &std::path::Path, target: &std::path::Path) -> std::io:
     #[cfg(target_os = "macos")]
     {
         use rustix::fs::{renameat_with, RenameFlags, CWD};
-        renameat_with(CWD, tmp, CWD, target, RenameFlags::NOREPLACE).map_err(Into::into)
+        match renameat_with(CWD, tmp, CWD, target, RenameFlags::NOREPLACE) {
+            Err(e) if lacks_rename_flags(e) => publish_by_reserving(tmp, target),
+            result => result.map_err(Into::into),
+        }
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
@@ -862,6 +908,48 @@ fn publish_new_file(tmp: &std::path::Path, target: &std::path::Path) -> std::io:
         let _ = fs::remove_file(tmp);
         Ok(())
     }
+}
+
+/// U 盘等磁盘的格式（exFAT、FAT32、部分网络盘）不支持“不覆盖地改名”和“交换”。
+#[cfg(target_os = "macos")]
+fn lacks_rename_flags(error: rustix::io::Errno) -> bool {
+    use rustix::io::Errno;
+    matches!(error, Errno::NOTSUP | Errno::OPNOTSUPP | Errno::NOSYS)
+}
+
+/// 先独占建一个空的占住名字，再把写好的内容换上去：别的程序抢先建了同名文件时报错，不覆盖。
+#[cfg(any(target_os = "macos", test))]
+fn publish_by_reserving(tmp: &Path, target: &Path) -> std::io::Result<()> {
+    // 只改大小写时新旧名字是同一个文件夹，直接改名。
+    if matches!((tmp.canonicalize(), target.canonicalize()), (Ok(a), Ok(b)) if a == b) {
+        return fs::rename(tmp, target);
+    }
+    if fs::symlink_metadata(tmp)?.is_dir() {
+        fs::create_dir(target)?;
+        return fs::rename(tmp, target).inspect_err(|_| {
+            let _ = fs::remove_dir(target);
+        });
+    }
+    fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(target)?;
+    if fs::metadata(target)?.len() != 0 {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
+    fs::rename(tmp, target).inspect_err(|_| {
+        if fs::metadata(target).is_ok_and(|meta| meta.len() == 0) {
+            let _ = fs::remove_file(target);
+        }
+    })
+}
+
+/// 写好并落盘的文件换掉旧的一份，中途断电也不会留下半个文件。
+pub(crate) fn write_durable(target: &Path, bytes: &[u8]) -> Result<(), String> {
+    let dir = target.parent().ok_or("保存位置无效")?;
+    fs::create_dir_all(dir).map_err(|e| io_msg(dir, e))?;
+    let tmp = pending_file(dir, bytes)?;
+    fs::rename(&tmp, target).map_err(|e| io_msg(target, e))
 }
 
 fn pending_file(dir: &std::path::Path, bytes: &[u8]) -> Result<tempfile::TempPath, String> {
@@ -872,6 +960,8 @@ fn pending_file(dir: &std::path::Path, bytes: &[u8]) -> Result<tempfile::TempPat
         .tempfile_in(dir)
         .map_err(|e| io_msg(dir, e))?;
     file.write_all(bytes).map_err(|e| io_msg(dir, e))?;
+    // 改名之前先落盘，否则断电后可能只剩一个空文件。个别网络盘不支持，不影响保存。
+    let _ = file.as_file().sync_all();
     // 临时文件默认只有本人可读，发布成笔记和附件后按普通文件的权限。
     #[cfg(target_os = "macos")]
     {
@@ -1111,14 +1201,14 @@ fn cleanup_attachment_parts_at(root: &std::path::Path) -> Result<(), String> {
     let attachments = root.join("附件");
     let metadata = match fs::symlink_metadata(&attachments) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(io_msg(&attachments, e)),
+        Err(e) => return Err(read_msg(&attachments, e)),
         Ok(metadata) => metadata,
     };
     if !metadata.file_type().is_dir() {
         return Ok(());
     }
     ensure_inside(root, &attachments)?;
-    let months = fs::read_dir(&attachments).map_err(|e| io_msg(&attachments, e))?;
+    let months = fs::read_dir(&attachments).map_err(|e| read_msg(&attachments, e))?;
     for month in months.flatten() {
         let name = month.file_name();
         let Some((year, number)) = name.to_str().and_then(|name| name.split_once('-')) else {
@@ -1211,6 +1301,9 @@ fn write_attachment_chunk(
         let _ = fs::remove_file(&tmp);
         return Err(io_msg(&tmp, e));
     }
+    if last {
+        let _ = file.sync_all();
+    }
     drop(file);
     if !last {
         return Ok(String::new());
@@ -1294,9 +1387,17 @@ fn io_msg(path: &std::path::Path, e: std::io::Error) -> String {
         PermissionDenied => "没有权限".to_string(),
         StorageFull => "磁盘空间不足".to_string(),
         _ if e.raw_os_error() == Some(32) => "文件正在被其他程序使用，请关闭后重试".to_string(),
-        _ => e.to_string(),
+        _ => return format!("无法写入“{}”\n{e}", path.display()),
     };
     format!("无法写入“{}”：{why}", path.display())
+}
+
+/// 第一行给用户看，第二行起是系统给的原因，由界面放进“复制错误信息”。
+fn read_msg(path: &std::path::Path, e: std::io::Error) -> String {
+    format!(
+        "无法读取文件，请检查文件是否已移动或被占用。\n{}：{e}",
+        path.display()
+    )
 }
 
 /// 复用笔记属性解析规则，普通笔记到结束标记就停止，不加载后面的正文。
@@ -1342,6 +1443,15 @@ fn list_vault_tags(vault: String) -> Vec<String> {
 
 // ---------------- 收藏库页（F21） ----------------
 
+/// 隐藏文件不算笔记：Mac 会在 U 盘上给每个文件配一个“._同名”的伴生文件，内容不是文字。
+fn is_note_path(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+        && !path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with('.'))
+}
+
 /// 收藏库页的一条笔记。path 相对存放文件夹（领域/文件名.md），cover 相对存放文件夹（附件/年-月/图.png）
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1371,7 +1481,7 @@ fn visit_notes(
     root: &Path,
     mut visit: impl FnMut(&Path, &str, &str) -> Option<()>,
 ) -> Result<Vec<String>, String> {
-    let domains = fs::read_dir(root).map_err(|e| io_msg(root, e))?;
+    let domains = fs::read_dir(root).map_err(|e| read_msg(root, e))?;
     let mut failed = Vec::new();
     let domain_dirs = domains
         .flatten()
@@ -1396,7 +1506,7 @@ fn visit_notes(
         };
         for f in files.flatten() {
             let p = f.path();
-            if !p.extension().is_some_and(|x| x.eq_ignore_ascii_case("md")) {
+            if !is_note_path(&p) {
                 continue;
             }
             let name = f.file_name().to_string_lossy().into_owned();
@@ -1457,7 +1567,7 @@ fn attachment_path(root: &str, rel_path: &str) -> Result<PathBuf, String> {
 
 fn cover_bytes(root: &str, rel_path: &str) -> Result<Vec<u8>, String> {
     let path = attachment_path(root, rel_path)?;
-    fs::read(&path).map_err(|e| io_msg(&path, e))
+    fs::read(&path).map_err(|e| read_msg(&path, e))
 }
 
 fn is_image_path(path: &std::path::Path) -> bool {
@@ -1535,8 +1645,10 @@ fn note_picture_path(
         return Ok(direct);
     }
     if image_path.components().count() == 1 {
-        let vault = vault.canonicalize().map_err(|e| io_msg(vault, e))?;
-        let note_dir = note_dir.canonicalize().map_err(|e| io_msg(&note_dir, e))?;
+        let vault = vault.canonicalize().map_err(|e| read_msg(vault, e))?;
+        let note_dir = note_dir
+            .canonicalize()
+            .map_err(|e| read_msg(&note_dir, e))?;
         let name = image.to_lowercase();
         let select = |index: &PictureIndex| {
             let paths = index.get(&name)?;
@@ -1578,13 +1690,13 @@ fn read_cover(
     use std::io::{Read, Seek, SeekFrom};
     if let Some(offset) = offset {
         let path = attachment_path(&root, &rel_path)?;
-        let mut file = fs::File::open(&path).map_err(|e| io_msg(&path, e))?;
+        let mut file = fs::File::open(&path).map_err(|e| read_msg(&path, e))?;
         file.seek(SeekFrom::Start(offset))
-            .map_err(|e| io_msg(&path, e))?;
+            .map_err(|e| read_msg(&path, e))?;
         let mut bytes = Vec::new();
         file.take(4 * 1024 * 1024)
             .read_to_end(&mut bytes)
-            .map_err(|e| io_msg(&path, e))?;
+            .map_err(|e| read_msg(&path, e))?;
         return Ok(tauri::ipc::Response::new(bytes));
     }
     if let Some(note) = note_path {
@@ -1600,7 +1712,7 @@ fn read_cover(
             wiki.unwrap_or(false),
             pictures.as_deref(),
         )?;
-        let bytes = fs::read(&path).map_err(|e| io_msg(&path, e))?;
+        let bytes = fs::read(&path).map_err(|e| read_msg(&path, e))?;
         return Ok(tauri::ipc::Response::new(bytes));
     }
     Ok(tauri::ipc::Response::new(cover_bytes(&root, &rel_path)?))
@@ -1927,7 +2039,7 @@ fn note_io_error(path: &std::path::Path, error: std::io::Error) -> String {
     if error.kind() == std::io::ErrorKind::NotFound && path.parent().is_some() {
         "找不到这条笔记了，可能已经被移走或删除".into()
     } else {
-        io_msg(path, error)
+        read_msg(path, error)
     }
 }
 
@@ -2063,6 +2175,20 @@ fn replace_note_file(
     )))
 }
 
+/// 磁盘不支持交换时：先留一份备份并核对原文，再换上新的一份。
+#[cfg(any(target_os = "macos", test))]
+fn replace_after_backup(
+    target: &Path,
+    next: &Path,
+    backup: &Path,
+    expected: &str,
+) -> Result<(), String> {
+    fs::copy(target, backup).map_err(|e| io_msg(target, e))?;
+    check_note_unchanged(backup, expected)?;
+    check_note_unchanged(target, expected)?;
+    fs::rename(next, target).map_err(|e| io_msg(target, e))
+}
+
 #[cfg(target_os = "macos")]
 fn replace_note_file(
     dir: &Path,
@@ -2078,8 +2204,14 @@ fn replace_note_file(
     let backup = staging.path().join("原笔记.md");
     publish_new_file(next, &backup).map_err(|e| io_msg(target, e))?;
     // 交换两条路径后，核对实际被替换的那一份。外部版本有变化时保留备份。
-    renameat_with(CWD, &backup, CWD, target, RenameFlags::EXCHANGE)
-        .map_err(|e| io_msg(target, e.into()))?;
+    match renameat_with(CWD, &backup, CWD, target, RenameFlags::EXCHANGE) {
+        Err(e) if lacks_rename_flags(e) => {
+            let next = staging.path().join("新笔记.md");
+            fs::rename(&backup, &next).map_err(|e| io_msg(target, e))?;
+            replace_after_backup(target, &next, &backup, expected)?;
+        }
+        result => result.map_err(|e| io_msg(target, e.into()))?,
+    }
     if fs::symlink_metadata(&backup).is_ok_and(|entry| entry.file_type().is_file())
         && fs::read_to_string(&backup).ok().as_deref() == Some(expected)
     {
@@ -2393,19 +2525,23 @@ fn all_vault_paths(root: &std::path::Path, extensions: &[&str]) -> Result<Vec<St
     let mut directories = vec![root.to_path_buf()];
     let mut visited = std::collections::HashSet::new();
     while let Some(dir) = directories.pop() {
-        let real = dir.canonicalize().map_err(|e| io_msg(&dir, e))?;
+        let real = dir.canonicalize().map_err(|e| read_msg(&dir, e))?;
         if !visited.insert(real) {
             continue;
         }
-        for file in fs::read_dir(&dir).map_err(|e| io_msg(&dir, e))? {
-            let file = file.map_err(|e| io_msg(&dir, e))?;
+        for file in fs::read_dir(&dir).map_err(|e| read_msg(&dir, e))? {
+            let file = file.map_err(|e| read_msg(&dir, e))?;
             let path = file.path();
             let name = file.file_name();
             if name.to_string_lossy().starts_with('.') || (dir == root && name == "附件") {
                 continue;
             }
+            // 失效的链接里没有内容可查；指向库外的仍然报错，不能当作里面没有引用附件。
+            if matches!(path.try_exists(), Ok(false)) {
+                continue;
+            }
             ensure_inside(root, &path)?;
-            let meta = fs::metadata(&path).map_err(|e| io_msg(&path, e))?;
+            let meta = fs::metadata(&path).map_err(|e| read_msg(&path, e))?;
             if meta.is_dir() {
                 directories.push(path);
             } else if meta.is_file()
@@ -2439,7 +2575,7 @@ enum ReferenceSource {
 impl ReferenceSource {
     fn read(root: &Path, rel: &str) -> Result<Self, String> {
         let path = inside_root(root, rel)?;
-        let text = fs::read_to_string(&path).map_err(|e| io_msg(&path, e))?;
+        let text = fs::read_to_string(&path).map_err(|e| read_msg(&path, e))?;
         if Path::new(rel)
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("canvas"))
@@ -2532,7 +2668,7 @@ fn canvas_file_matches(raw: &str, path: &str) -> bool {
 #[cfg(test)]
 fn unused_attachments(root: &std::path::Path, rel: &str) -> Result<Vec<String>, String> {
     let path = inside_root(root, rel)?;
-    let text = fs::read_to_string(&path).map_err(|e| io_msg(&path, e))?;
+    let text = fs::read_to_string(&path).map_err(|e| read_msg(&path, e))?;
     unreferenced_attachments(root, &text, rel)
 }
 
@@ -2784,7 +2920,7 @@ fn restore_note(
         .zip(&recycle_ids)
         .map(|(rel, id)| {
             let target = inside_root(&root, rel)?;
-            if target.try_exists().map_err(|e| io_msg(&target, e))? {
+            if target.try_exists().map_err(|e| read_msg(&target, e))? {
                 return Err("原位置已有同名文件，请先在资源管理器中检查。".into());
             }
             let key = norm_path(&target);
@@ -2826,14 +2962,14 @@ fn domain_contents(root: &std::path::Path, domain: &str) -> Result<DomainContent
     check_segment(domain)?;
     let dir = root.join(domain);
     ensure_inside(root, &dir)?;
-    if !dir.try_exists().map_err(|err| io_msg(&dir, err))? {
+    if !dir.try_exists().map_err(|err| read_msg(&dir, err))? {
         return Ok(DomainContents::default());
     }
     let mut result = DomainContents::default();
     let mut pending = vec![dir];
     let mut digest = DefaultHasher::new();
     while let Some(path) = pending.pop() {
-        let meta = fs::symlink_metadata(&path).map_err(|err| io_msg(&path, err))?;
+        let meta = fs::symlink_metadata(&path).map_err(|err| read_msg(&path, err))?;
         path.hash(&mut digest);
         meta.len().hash(&mut digest);
         meta.modified().ok().hash(&mut digest);
@@ -2842,17 +2978,13 @@ fn domain_contents(root: &std::path::Path, domain: &str) -> Result<DomainContent
         if meta.is_dir() {
             ensure_inside(root, &path)?;
             let mut entries = fs::read_dir(&path)
-                .map_err(|err| io_msg(&path, err))?
+                .map_err(|err| read_msg(&path, err))?
                 .map(|entry| entry.map(|e| e.path()))
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(|err| io_msg(&path, err))?;
+                .map_err(|err| read_msg(&path, err))?;
             entries.sort();
             pending.extend(entries);
-        } else if meta.is_file()
-            && path
-                .extension()
-                .is_some_and(|x| x.eq_ignore_ascii_case("md"))
-        {
+        } else if meta.is_file() && is_note_path(&path) {
             result.notes += 1;
         } else {
             result.other_files += 1;
@@ -2999,7 +3131,7 @@ fn rename_domain_at(
     let case_only = old != new && old.to_lowercase() == new.to_lowercase();
     match fs::symlink_metadata(&to) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(io_msg(&to, e)),
+        Err(e) => return Err(read_msg(&to, e)),
         Ok(_)
             if case_only
                 && matches!((from.canonicalize(), to.canonicalize()), (Ok(a), Ok(b)) if a == b) => {
@@ -3010,7 +3142,7 @@ fn rename_domain_at(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return persist().map(|()| Vec::new())
         }
-        Err(e) => return Err(io_msg(&from, e)),
+        Err(e) => return Err(read_msg(&from, e)),
         Ok(metadata) => metadata,
     };
     ensure_inside(root, &from)?;
@@ -3026,25 +3158,22 @@ fn rename_domain_at(
     let mut warnings = Vec::new();
     let entries = match fs::read_dir(&to) {
         Ok(entries) => entries,
-        Err(e) => return Ok(vec![io_msg(&to, e)]),
+        Err(e) => return Ok(vec![read_msg(&to, e)]),
     };
     for entry in entries {
         let entry = match entry {
             Ok(entry) => entry,
             Err(e) => {
-                warnings.push(io_msg(&to, e));
+                warnings.push(read_msg(&to, e));
                 continue;
             }
         };
         let path = entry.path();
-        if !path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
-        {
+        if !is_note_path(&path) {
             continue;
         }
         let result = (|| {
-            let metadata = entry.file_type().map_err(|e| io_msg(&path, e))?;
+            let metadata = entry.file_type().map_err(|e| read_msg(&path, e))?;
             if metadata.is_dir() {
                 return Ok(());
             }
@@ -3052,7 +3181,7 @@ fn rename_domain_at(
                 return Err("无法安全修改链接笔记。".into());
             }
             ensure_inside(root, &path)?;
-            let original = fs::read_to_string(&path).map_err(|e| io_msg(&path, e))?;
+            let original = fs::read_to_string(&path).map_err(|e| read_msg(&path, e))?;
             let updated = note_with_domain(&original, new)?;
             let pending = pending_file(&to, updated.as_bytes())?;
             check_note_unchanged(&path, &original)?;
@@ -3078,7 +3207,10 @@ fn replace_domain_note(
         .prefix(".domain-note-")
         .tempdir_in(dir)
         .map_err(|e| io_msg(dir, e))?;
-    let backup = staging.path().join("原笔记.md");
+    // 备份沿用原来的文件名，中途被强行关闭时，下次启动能放回原处。
+    let backup = staging
+        .path()
+        .join(target.file_name().ok_or("笔记的位置不合法")?);
     // 核对实际从原路径移出的版本。原路径若被外部重新发布，后续写入和恢复都不能覆盖它。
     publish_new_file(target, &backup).map_err(|e| io_msg(target, e))?;
     let result = (|| {
@@ -3096,8 +3228,8 @@ fn replace_domain_note(
             options.share_mode(FILE_SHARE_READ.0);
         }
         let mut actual = String::new();
-        let mut file = options.open(&backup).map_err(|e| io_msg(target, e))?;
-        std::io::Read::read_to_string(&mut file, &mut actual).map_err(|e| io_msg(target, e))?;
+        let mut file = options.open(&backup).map_err(|e| read_msg(target, e))?;
+        std::io::Read::read_to_string(&mut file, &mut actual).map_err(|e| read_msg(target, e))?;
         if actual != expected {
             return Err("这条笔记已被其他程序修改，未覆盖文件".into());
         }
@@ -3111,6 +3243,198 @@ fn replace_domain_note(
         return Err(error);
     }
     Ok(())
+}
+
+/// 上次领域改名时被强行关闭，笔记可能还留在隐藏的临时文件夹里：原处空着就放回去，返回放回了几篇。
+/// 原处已经有笔记的不动，可能是当时特意保留的另一份。
+fn restore_renamed_notes_at(root: &Path) -> usize {
+    let folders = |dir: &Path| {
+        fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .map(|entry| entry.path())
+            .collect::<Vec<_>>()
+    };
+    let mut restored = 0;
+    for domain in folders(root) {
+        for staging in folders(&domain) {
+            let leftover = staging
+                .file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with(".domain-note-"));
+            if !leftover {
+                continue;
+            }
+            for entry in fs::read_dir(&staging).into_iter().flatten().flatten() {
+                let backup = entry.path();
+                if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                    continue;
+                }
+                let Some(name) = original_note_name(&backup) else {
+                    continue;
+                };
+                let target = domain.join(&name);
+                if publish_new_file(&backup, &target).is_ok() {
+                    restored += 1;
+                } else if let (Ok(old), Ok(new)) =
+                    (fs::read_to_string(&backup), fs::read_to_string(&target))
+                {
+                    // 新的一份已经写好，只差没来得及清理。
+                    let domain_name = domain.file_name().unwrap_or_default().to_string_lossy();
+                    if note_with_domain(&old, &domain_name).is_ok_and(|text| text == new) {
+                        let _ = fs::remove_file(&backup);
+                    }
+                }
+            }
+            let _ = fs::remove_dir(&staging);
+        }
+    }
+    restored
+}
+
+/// 旧版备份一律叫“原笔记.md”，只能按标题推回原来的文件名。
+fn original_note_name(backup: &Path) -> Option<String> {
+    let name = backup.file_name()?.to_str()?;
+    if name != "原笔记.md" {
+        return Some(name.to_owned());
+    }
+    let note = parse_note_snapshot(name, fs::read_to_string(backup).ok()?).ok()?;
+    let title: String = note
+        .title
+        .chars()
+        .filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') && *c >= ' ')
+        .collect();
+    let file = format!("{}.md", title.trim());
+    check_output_name(&file).is_ok().then_some(file)
+}
+
+#[tauri::command(async)]
+fn restore_renamed_notes(root: String) -> usize {
+    restore_renamed_notes_at(Path::new(&root))
+}
+
+#[test]
+fn interrupted_domain_rename_is_put_back_without_overwriting() {
+    let vault = tempfile::tempdir().unwrap();
+    let dir = vault.path().join("新领域");
+    let stage = |id: &str, name: &str, text: &str| {
+        let staging = dir.join(format!(".domain-note-{id}"));
+        fs::create_dir_all(&staging).unwrap();
+        fs::write(staging.join(name), text).unwrap();
+        staging
+    };
+    let lost = stage("a", "丢失.md", "---\ndomain: 旧\n---\n原文");
+    let old = stage("b", "原笔记.md", "---\ntitle: 旧版:备份\n---\n旧版原文");
+    let done = stage("c", "已写好.md", "---\ndomain: 旧\n---\n甲");
+    fs::write(dir.join("已写好.md"), "---\ndomain: \"新领域\"\n---\n甲").unwrap();
+    let conflict = stage("d", "冲突.md", "另一份");
+    fs::write(dir.join("冲突.md"), "现在的").unwrap();
+    assert_eq!(restore_renamed_notes_at(vault.path()), 2);
+    let read = |name: &str| fs::read_to_string(dir.join(name)).unwrap();
+    assert!(read("丢失.md").ends_with("原文"));
+    assert!(read("旧版备份.md").ends_with("旧版原文"));
+    assert_eq!(read("冲突.md"), "现在的");
+    assert_eq!(
+        fs::read_to_string(conflict.join("冲突.md")).unwrap(),
+        "另一份"
+    );
+    assert!(!lost.exists() && !old.exists() && !done.exists());
+    assert_eq!(restore_renamed_notes_at(vault.path()), 0);
+}
+
+/// 选文件夹时先试一次新建、修改和删除，避免整理完、花了钱才发现存不了。
+fn try_collection_folder(root: &Path) -> Result<(), String> {
+    let probe = tempfile::Builder::new()
+        .prefix(".contenttomd-check-")
+        .tempdir_in(root)
+        .map_err(|e| io_msg(root, e))?;
+    let dir = probe.path();
+    let target = dir.join("检查.md");
+    let first = pending_file(dir, b"1")?;
+    publish_new_file(&first, &target).map_err(|e| io_msg(&target, e))?;
+    let second = pending_file(dir, b"2")?;
+    replace_note_file(dir, &target, &second, "1")?;
+    check_note_unchanged(&target, "2")
+}
+
+#[tauri::command(async)]
+fn check_collection_folder(root: String) -> bool {
+    try_collection_folder(Path::new(&root)).is_ok()
+}
+
+#[test]
+fn notes_can_be_saved_where_exclusive_rename_is_unsupported() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    fs::write(path("新"), "新").unwrap();
+    fs::write(path("已有"), "已有").unwrap();
+    let taken = publish_by_reserving(&path("新"), &path("已有")).unwrap_err();
+    assert_eq!(taken.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read_to_string(path("已有")).unwrap(), "已有");
+    publish_by_reserving(&path("新"), &path("目标")).unwrap();
+    assert_eq!(fs::read_to_string(path("目标")).unwrap(), "新");
+    assert!(!path("新").exists());
+
+    fs::create_dir(path("旧领域")).unwrap();
+    fs::write(path("旧领域/a.md"), "a").unwrap();
+    publish_by_reserving(&path("旧领域"), &path("新领域")).unwrap();
+    assert!(path("新领域/a.md").is_file() && !path("旧领域").exists());
+
+    fs::write(path("改后"), "改后").unwrap();
+    let changed =
+        replace_after_backup(&path("目标"), &path("改后"), &path("备份"), "别的").unwrap_err();
+    assert!(changed.contains("已被其他程序修改"));
+    assert_eq!(fs::read_to_string(path("目标")).unwrap(), "新");
+    replace_after_backup(&path("目标"), &path("改后"), &path("备份"), "新").unwrap();
+    assert_eq!(fs::read_to_string(path("目标")).unwrap(), "改后");
+    assert_eq!(fs::read_to_string(path("备份")).unwrap(), "新");
+}
+
+#[test]
+fn collection_folder_check_leaves_nothing_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(try_collection_folder(dir.path()).is_ok());
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    assert!(try_collection_folder(&dir.path().join("不存在")).is_err());
+}
+
+/// 用真实的外接磁盘格式验证：CONTENTTOMD_DISK_TEST 指向挂载好的临时磁盘。
+#[test]
+#[ignore = "需要手动挂载 exFAT、FAT32 或 HFS+ 临时磁盘"]
+fn external_disk_supports_the_whole_note_lifecycle() {
+    let root = PathBuf::from(std::env::var_os("CONTENTTOMD_DISK_TEST").unwrap());
+    try_collection_folder(&root).unwrap();
+    let vault = root.to_string_lossy().into_owned();
+    fs::create_dir(root.join("旧领域")).unwrap();
+    let text = "---\ntitle: 甲\ndomain: 旧领域\n---\n正文";
+    let write = || write_note(vault.clone(), "旧领域".into(), "甲".into(), text.into()).unwrap();
+    assert_eq!(write(), "旧领域/甲.md");
+    assert_eq!(write(), "旧领域/甲-2.md");
+    save_attachment(&vault, "2026-12", "图.png", b"png").unwrap();
+    save_note_at(&root, "旧领域/甲.md", "旧领域", "甲", "改后", text).unwrap();
+    assert!(save_note_at(&root, "旧领域/甲.md", "旧领域", "甲", "再改", text).is_err());
+    save_note_at(&root, "旧领域/甲.md", "旧领域", "乙", "改名", "改后").unwrap();
+    assert!(!root.join("旧领域/甲.md").exists());
+    assert!(rename_domain_at(&root, "旧领域", "新领域", || Ok(()))
+        .unwrap()
+        .is_empty());
+    rename_domain_at(&root, "新领域", "新领域A", || Ok(())).unwrap();
+    rename_domain_at(&root, "新领域A", "新领域a", || Ok(())).unwrap();
+    assert!(fs::read_to_string(root.join("新领域a/乙.md"))
+        .unwrap()
+        .contains("新领域a"));
+    let listed = list_notes(vault).unwrap();
+    assert_eq!((listed.notes.len(), listed.failed.len()), (2, 0));
+    let hidden = fs::read_dir(root.join("新领域a"))
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            name.starts_with('.') && !name.starts_with("._")
+        })
+        .count();
+    assert_eq!(hidden, 0);
 }
 
 #[tauri::command]
@@ -3996,6 +4320,7 @@ fn main() {
                 .build(),
         )
         .setup(|app| {
+            app_log::start();
             #[cfg(windows)]
             tauri::async_runtime::spawn_blocking(media::cleanup_stale_movies);
             if let Some(window) = app.get_webview_window("main") {
@@ -4045,6 +4370,11 @@ fn main() {
             write_note,
             write_attachment,
             cleanup_attachment_parts,
+            restore_renamed_notes,
+            check_collection_folder,
+            reset_config,
+            open_data_folder,
+            app_log::write_log,
             remove_attachment,
             list_vault_tags,
             open_note,
@@ -5166,14 +5496,14 @@ cover: \"../附件/2026-10/a.png\"
         let records = read_edit_recoveries_at(&dir).unwrap();
         assert_eq!(records.len(), 2);
         assert_eq!(
-            records[&edit_recovery_key("root-a", "note.md").unwrap()],
+            records[&edit_recovery_id("root-a", "note.md").unwrap()],
             "edit-a"
         );
         write_edit_recovery_at(&dir, "root-a", "note.md", None).unwrap();
         let records = read_edit_recoveries_at(&dir).unwrap();
         assert_eq!(records.len(), 1);
         assert_eq!(
-            records[&edit_recovery_key("root-b", "note.md").unwrap()],
+            records[&edit_recovery_id("root-b", "note.md").unwrap()],
             "edit-b"
         );
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
@@ -5185,8 +5515,37 @@ cover: \"../附件/2026-10/a.png\"
         let dir = v.0.join("recovery");
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("note-edits.json"), b"corrupt").unwrap();
-        assert!(write_edit_recovery_at(&dir, "root", "note.md", Some("edit".into())).is_err());
+        write_edit_recovery_at(&dir, "root", "note.md", Some("edit".into())).unwrap();
         assert_eq!(fs::read(dir.join("note-edits.json")).unwrap(), b"corrupt");
+        let records = read_edit_recoveries_at(&dir).unwrap();
+        assert_eq!(
+            records[&edit_recovery_id("root", "note.md").unwrap()],
+            "edit"
+        );
+        assert_eq!(records["note-edits"], "corrupt");
+    }
+
+    #[test]
+    fn edit_recovery_splits_the_old_shared_file_and_isolates_damage() {
+        let v = TempVault::new("edit-recovery-split");
+        let dir = v.0.join("recovery");
+        fs::create_dir_all(&dir).unwrap();
+        let old = serde_json::json!({
+            edit_recovery_key("root", "甲.md").unwrap(): "甲的修改",
+            edit_recovery_key("root", "乙.md").unwrap(): "乙的修改",
+        });
+        fs::write(dir.join("note-edits.json"), old.to_string()).unwrap();
+        assert_eq!(read_edit_recoveries_at(&dir).unwrap().len(), 2);
+        assert!(!dir.join("note-edits.json").exists());
+        let first = edit_recovery_id("root", "甲.md").unwrap();
+        fs::write(dir.join(format!("{first}.json")), b"\xff\0").unwrap();
+        write_edit_recovery_at(&dir, "root", "丙.md", Some("丙的修改".into())).unwrap();
+        let records = read_edit_recoveries_at(&dir).unwrap();
+        assert_eq!(records.len(), 3);
+        assert_eq!(
+            records[&edit_recovery_id("root", "乙.md").unwrap()],
+            "乙的修改"
+        );
     }
 
     #[test]
@@ -5206,7 +5565,7 @@ cover: \"../附件/2026-10/a.png\"
             }
             let records = read_edit_recoveries_at(&dir).unwrap();
             assert_eq!(
-                records[&edit_recovery_key("isolated-vault", "note.md").unwrap()],
+                records[&edit_recovery_id("isolated-vault", "note.md").unwrap()],
                 "unsaved-edit"
             );
             return;

@@ -3,6 +3,7 @@ import App from './App.vue'
 import './style.css'
 import './components/picture.css'
 import { captureEditTarget } from './components/editTarget'
+import { installErrorReport } from './components/unexpectedError'
 import { installContextMenu } from './components/contextMenu'
 import { isMac } from './shell/platform'
 import { onMenuHistory, onMenuPastePlain, onMenuSelectAll, readClipboard } from './shell/tauri'
@@ -36,4 +37,6 @@ if (isMac) {
     // 浏览器预览里没有系统菜单。
   })
 }
-createApp(App).mount('#app')
+const app = createApp(App)
+installErrorReport(app)
+app.mount('#app')

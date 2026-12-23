@@ -9,6 +9,9 @@ import {
   readInterfaceFont,
   cleanupAttachmentParts,
   loadConfigJson,
+  openDataFolder,
+  resetConfig,
+  restoreRenamedNotes,
   dirExists,
   ensurePrompts,
   restoreNote,
@@ -23,6 +26,7 @@ import {
 import type { Prompts } from './core/note'
 import { loadImportedFont } from './core/importedFont'
 import { DEFAULT_PROMPTS } from './core/defaultPrompts'
+import { sentence } from './core/errors'
 import { RECOVERY_CLEAR_ERROR } from './core/noteRecovery'
 import OnboardingPage from './pages/OnboardingPage.vue'
 import WelcomeCelebration from './components/WelcomeCelebration.vue'
@@ -458,9 +462,39 @@ async function leaveNote() {
   if (p) page.value = p
 }
 
-onMounted(async () => {
+/** 设置文件坏了，也没有可用的备份 */
+const configDamaged = ref(false)
+const resettingConfig = ref(false)
+async function startOver() {
+  resettingConfig.value = true
   try {
-    const json = await loadConfigJson()
+    await resetConfig()
+    await saveOnboarding({ finished: false, celebrated: true })
+  } catch (error) {
+    toast(sentence(error), { kind: 'error' })
+    return
+  } finally {
+    resettingConfig.value = false
+  }
+  configDamaged.value = false
+  await start()
+}
+async function showDataFolder() {
+  try {
+    await openDataFolder()
+  } catch {
+    toast('无法打开文件夹，请重试。', { kind: 'error' })
+  }
+}
+
+async function start() {
+  try {
+    const { json, status } = await loadConfigJson()
+    if (status === 'damaged') {
+      configDamaged.value = true
+      return
+    }
+    if (status === 'recovered') toast('设置文件已损坏，已恢复上次可用的设置。')
     let loadedConfig = parseConfig(json)
     onboardingState.value = await loadOnboarding()
     showOnboarding.value = json === null && !onboardingState.value.finished
@@ -469,6 +503,8 @@ onMounted(async () => {
       vaultMissing.value = !(await dirExists(notesRoot(loadedConfig)))
       if (!vaultMissing.value) {
         await cleanupAttachmentParts(notesRoot(loadedConfig)).catch(() => {})
+        const restored = await restoreRenamedNotes(notesRoot(loadedConfig)).catch(() => 0)
+        if (restored) toast('已恢复上次领域改名时中断的笔记。')
         try {
           const collection = await inspectCollection(loadedConfig)
           if (collection.config !== loadedConfig) {
@@ -496,7 +532,8 @@ onMounted(async () => {
   } catch {
     toast('未保存的修改读取失败，请稍后重试。', { kind: 'error' })
   }
-})
+}
+onMounted(start)
 
 async function goToSettings(missing?: ServiceKind[]) {
   page.value = 'settings'
@@ -538,7 +575,24 @@ async function markCelebrated() {
 </script>
 
 <template>
-  <p v-if="loadError" class="fatal">启动失败：配置或整理指令无法读取。{{ loadError }}</p>
+  <template v-if="loadError || configDamaged">
+    <TitleBar page="home" :only-settings="false" hide-navigation />
+    <p v-if="loadError" class="fatal">启动失败：配置或整理指令无法读取。{{ loadError }}</p>
+    <NoticeDialog
+      v-else
+      title="无法读取设置"
+      tone="error"
+      cancel-text="打开所在文件夹"
+      ok-text="重新设置"
+      :busy="resettingConfig"
+      dismiss-to-neutral
+      @cancel="showDataFolder"
+      @ok="startOver"
+    >
+      <p>收藏库里的笔记不受影响。重新设置后，需要再次选择收藏库并填写密钥。</p>
+    </NoticeDialog>
+    <ToastHost />
+  </template>
   <template v-else-if="config">
     <TitleBar :page="page" :only-settings="false" :hide-navigation="showOnboarding" @navigate="navigate" />
     <!-- 标题栏下面的内容区自己滚动，整个窗口不出滚动条，标题栏的宽度和位置就不会跟着页面变 -->

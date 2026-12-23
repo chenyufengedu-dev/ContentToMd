@@ -22,6 +22,8 @@ import {
   notesRoot,
   OTHER_DOMAIN_ID,
 } from '../core/config'
+import { describeError, ShellError } from '../core/errors'
+import CopyErrorButton from '../components/CopyErrorButton.vue'
 import { resolveAttachment } from '../core/library'
 import { frontmatterKeys, parseNoteBody } from '../core/note'
 import { imageFilePath } from '../core/imageMarkup'
@@ -331,6 +333,7 @@ async function restoreEdits(record: NoteRecovery, media?: RecoveryMedia) {
   state.value = 'ready'
 }
 const errorText = ref('')
+const errorDetail = ref('')
 const job = ref<Job>()
 const edit = ref<EditInfo>()
 /** 笔记所在的文件夹不是设置里的领域时，临时加进去，不然领域下拉里没有它，一保存就被改成“其他” */
@@ -997,7 +1000,9 @@ onMounted(async () => {
     }
     if (loading.signal.aborted) return
     if (state.value === 'loading') {
-      errorText.value = String(e)
+      const failure = describeError(e)
+      errorText.value = e instanceof ShellError ? failure.message : String(e)
+      errorDetail.value = failure.detail ?? ''
       state.value = isMissing(e) ? 'gone' : 'error'
     }
   }
@@ -1283,6 +1288,7 @@ async function moveAttachmentsBack(folder: string) {
   >
     <p v-if="state === 'gone'">文件可能已被移动或删除。</p>
     <p v-else>{{ errorText }}</p>
+    <CopyErrorButton v-if="state === 'error' && errorDetail" :detail="errorDetail" />
     <p v-if="recoveryError" class="err">{{ recoveryError }}</p>
     <template v-if="pendingRecovery">
       <p>未保存的正文仍保留，可在下方复制。</p>

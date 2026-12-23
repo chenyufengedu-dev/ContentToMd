@@ -2,7 +2,7 @@
 
 import { isMac } from './platform'
 import { getVersion } from '@tauri-apps/api/app'
-import { Channel, invoke, isTauri, Resource } from '@tauri-apps/api/core'
+import { Channel, invoke as call, isTauri, Resource } from '@tauri-apps/api/core'
 import { check, type DownloadEvent } from '@tauri-apps/plugin-updater'
 import { listen } from '@tauri-apps/api/event'
 import type { HistoryAction } from '../editor/menuHistory'
@@ -14,11 +14,21 @@ import { inspectCollectionDomains, notesRoot } from '../core/config'
 import type { Fetch } from '../core/services'
 import type { Job } from '../core/pipeline'
 import { DRAFT_JSON, toDraft, type DraftData } from '../core/draft'
+import { ShellError } from '../core/errors'
 import { parseUsage, type UsageRecord } from '../core/cost'
 import { parseNoteList } from '../core/library'
 import { parseNoteFile } from '../core/note'
 import { imageMimeType, takeLeadingTitle } from '../core/importNote'
 import { NoteRecoverySchema, type NoteRecovery, type RecoveryAsset, type RecoveryMedia } from '../core/noteRecovery'
+
+/** 外壳的错误带有系统原因时，拆成给用户看的一句和可复制的详情 */
+async function invoke<T>(...request: Parameters<typeof call>): Promise<T> {
+  try {
+    return await call<T>(...request)
+  } catch (error) {
+    throw typeof error === 'string' && error.includes('\n') ? new ShellError(error) : error
+  }
+}
 
 export const readClipboard = (includeHtml = false) =>
   invoke<{ text: string; html?: string }>('read_clipboard', { includeHtml })
@@ -137,7 +147,16 @@ export const loadOnboarding = () => invoke<OnboardingState>('load_onboarding')
 export const saveOnboarding = (state: OnboardingState) => invoke<void>('save_onboarding', { state })
 export const defaultCollectionFolder = (create = false) => invoke<string>('default_collection_folder', { create })
 
-export const loadConfigJson = () => invoke<string | null>('load_config')
+/** recovered：设置文件坏了，已换成上次可用的一份；damaged：没有可用的备份 */
+export type LoadedConfig = { json: string | null; status: 'ok' | 'recovered' | 'damaged' }
+export const loadConfigJson = () => invoke<LoadedConfig>('load_config')
+export const resetConfig = () => invoke<void>('reset_config')
+export const openDataFolder = (logs = false) => invoke<void>('open_data_folder', { logs })
+export const writeLog = (day: string, text: string) => invoke<void>('write_log', { day, text })
+/** 试一次新建、修改和删除，确认这个位置存得了笔记 */
+export const canSaveIn = (root: string) => invoke<boolean>('check_collection_folder', { root })
+/** 放回上次领域改名中断时留下的笔记，返回放回了几篇 */
+export const restoreRenamedNotes = (root: string) => invoke<number>('restore_renamed_notes', { root })
 export const readInterfaceFont = (id: string) => invoke<ArrayBuffer>('read_interface_font', { id })
 export const storeInterfaceFont = (bytes: Uint8Array) => invoke<string>('store_interface_font', bytes)
 export const listSystemFonts = () => invoke<[string, ...string[]][]>('list_system_fonts')

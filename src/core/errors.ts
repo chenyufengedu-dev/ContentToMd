@@ -34,6 +34,23 @@ export class AppError extends Error {
   }
 }
 
+/** 外壳返回的错误：第一行给用户看，其余是系统给的原因，放进「复制错误信息」 */
+export class ShellError extends Error {
+  readonly detail: string
+  constructor(text: string) {
+    const [message, ...detail] = text.split('\n')
+    super(message)
+    this.detail = detail.join('\n')
+  }
+  /** 页面用 String(e) 取文字时只拿到第一行 */
+  override toString() {
+    return this.message
+  }
+}
+
+/** 错误文字接在句子最后时用：保证只有一个句号 */
+export const sentence = (e: unknown) => String(e).replace(/。?$/, '。')
+
 /** 重试多少次结果都一样的错误：不给「重试」，只能改内容或改设置 */
 const FINAL: readonly ErrorCode[] = [
   'decode',
@@ -56,5 +73,6 @@ export function describeError(e: unknown, provider?: string): { code?: ErrorCode
     const message = e.code === 'balance' && provider ? `${provider} 账户余额不足，请先充值。` : e.message
     return { code: e.code, message, detail: e.detail || undefined }
   }
+  if (e instanceof ShellError) return { message: e.message, detail: e.detail || undefined }
   return { message: '操作失败，请重试。', detail: e instanceof Error ? e.message : String(e) }
 }

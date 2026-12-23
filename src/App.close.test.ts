@@ -7,7 +7,7 @@ import { DEFAULT_PROMPTS } from './core/defaultPrompts'
 
 const guards = vi.hoisted(() => new Set<{ shouldAsk: () => boolean; ask: () => void }>())
 vi.mock('./shell/tauri', () => ({
-  loadConfigJson: async () => JSON.stringify(defaultConfig()),
+  loadConfigJson: async () => ({ json: JSON.stringify(defaultConfig()), status: 'ok' }),
   loadOnboarding: async () => ({ finished: true, celebrated: true }),
   ensurePrompts: async () => DEFAULT_PROMPTS,
   dirExists: async () => true,

@@ -7,7 +7,16 @@ import { defaultConfig } from './core/config'
 import { useUpdate } from './components/useUpdate'
 import * as platform from './shell/platform'
 import { current, dismiss } from './components/useToast'
-import { loadConfigJson, loadOnboarding, saveOnboarding, inspectCollection, saveConfig } from './shell/tauri'
+import {
+  loadConfigJson,
+  loadOnboarding,
+  saveOnboarding,
+  inspectCollection,
+  saveConfig,
+  resetConfig,
+  restoreRenamedNotes,
+  type LoadedConfig,
+} from './shell/tauri'
 
 vi.mock('./shell/tauri', () => ({
   closeWindow: vi.fn(),
@@ -29,7 +38,10 @@ vi.mock('./shell/tauri', () => ({
       },
     }
   }),
-  loadConfigJson: vi.fn().mockResolvedValue(null),
+  loadConfigJson: vi.fn(),
+  resetConfig: vi.fn().mockResolvedValue(undefined),
+  openDataFolder: vi.fn().mockResolvedValue(undefined),
+  restoreRenamedNotes: vi.fn().mockResolvedValue(0),
   loadOnboarding: vi.fn().mockResolvedValue({ finished: false, celebrated: false }),
   saveOnboarding: vi.fn().mockResolvedValue(undefined),
   ensurePrompts: vi.fn().mockResolvedValue({}),
@@ -92,6 +104,7 @@ vi.mock('./components/WelcomeCelebration.vue', async () => {
   }
 })
 vi.mock('./components/pageFade', () => ({ vPageFade: {} }))
+const loaded = (json: string | null, status: LoadedConfig['status'] = 'ok') => ({ json, status })
 let app: VueApp | undefined
 async function settle() {
   for (let i = 0; i < 8; i++) await Promise.resolve()
@@ -108,7 +121,7 @@ beforeEach(() => {
   vi.spyOn(platform, 'isWindows', 'get').mockReturnValue(true)
   dismiss()
   vi.clearAllMocks()
-  vi.mocked(loadConfigJson).mockResolvedValue(null)
+  vi.mocked(loadConfigJson).mockResolvedValue(loaded(null))
   vi.mocked(loadOnboarding).mockResolvedValue({ finished: false, celebrated: false })
   vi.stubGlobal('matchMedia', () => ({ matches: true }))
 })
@@ -141,7 +154,7 @@ it('首次进入引导，跳过后挂载真实首页并记录礼花', async () =
 })
 
 it('已有配置的老用户不重新引导或播放礼花', async () => {
-  vi.mocked(loadConfigJson).mockResolvedValue(JSON.stringify(defaultConfig()))
+  vi.mocked(loadConfigJson).mockResolvedValue(loaded(JSON.stringify(defaultConfig())))
   await mount()
   expect(document.body.textContent).not.toContain('跳过引导测试')
   expect(document.querySelector('[data-test="home"]')).not.toBeNull()
@@ -149,7 +162,7 @@ it('已有配置的老用户不重新引导或播放礼花', async () => {
 })
 
 it('跳过后重启保持首页，不因音视频未配置再次引导或庆祝', async () => {
-  vi.mocked(loadConfigJson).mockResolvedValue(JSON.stringify(defaultConfig()))
+  vi.mocked(loadConfigJson).mockResolvedValue(loaded(JSON.stringify(defaultConfig())))
   vi.mocked(loadOnboarding).mockResolvedValue({ finished: true, celebrated: true })
   await mount()
   expect(document.body.textContent).not.toContain('跳过引导测试')
@@ -161,7 +174,7 @@ it('启动时补入已有库领域并保存，页面使用同步后的配置', a
   const config = defaultConfig()
   config.vaultPath = 'C:\\test\\已有库'
   config.domains.unshift({ id: 7, name: '已有分类' })
-  vi.mocked(loadConfigJson).mockResolvedValueOnce(JSON.stringify(config))
+  vi.mocked(loadConfigJson).mockResolvedValueOnce(loaded(JSON.stringify(config)))
   vi.mocked(inspectCollection).mockImplementationOnce(async (c) => ({
     config: { ...c, domains: [c.domains[0], { id: 8, name: '设计UI' }, c.domains[1]] },
     hasNotes: true,
@@ -183,7 +196,7 @@ it('启动时补入已有库领域并保存，页面使用同步后的配置', a
 it('已有领域无变化时启动不重复保存配置', async () => {
   const config = defaultConfig()
   config.vaultPath = 'C:\\test\\空库'
-  vi.mocked(loadConfigJson).mockResolvedValueOnce(JSON.stringify(config))
+  vi.mocked(loadConfigJson).mockResolvedValueOnce(loaded(JSON.stringify(config)))
   await mount()
   expect(inspectCollection).toHaveBeenCalledTimes(1)
   expect(saveConfig).not.toHaveBeenCalled()
@@ -192,7 +205,7 @@ it('已有领域无变化时启动不重复保存配置', async () => {
 it('进入收藏库和窗口重新聚焦时补入新领域', async () => {
   const config = defaultConfig()
   config.vaultPath = 'test-vault'
-  vi.mocked(loadConfigJson).mockResolvedValueOnce(JSON.stringify(config))
+  vi.mocked(loadConfigJson).mockResolvedValueOnce(loaded(JSON.stringify(config)))
   await mount()
   vi.mocked(inspectCollection).mockImplementationOnce(async (c) => ({
     config: { ...c, domains: [...c.domains, { id: 1, name: '首次新增' }] },
@@ -214,7 +227,7 @@ it('进入收藏库和窗口重新聚焦时补入新领域', async () => {
 it('推荐更新等任务结束再提醒，稍后只影响同一次运行', async () => {
   vi.useFakeTimers()
   updateLevel = 'recommended'
-  vi.mocked(loadConfigJson).mockResolvedValue(JSON.stringify(defaultConfig()))
+  vi.mocked(loadConfigJson).mockResolvedValue(loaded(JSON.stringify(defaultConfig())))
   hasUnsaved.mockReturnValue(true)
   await mount()
   expect(document.querySelector('[role=alertdialog]')).toBeNull()
@@ -233,7 +246,7 @@ it('推荐更新等任务结束再提醒，稍后只影响同一次运行', asyn
 it('强制更新不能点遮罩跳过，撤回后解除限制', async () => {
   vi.useFakeTimers()
   updateLevel = 'required'
-  vi.mocked(loadConfigJson).mockResolvedValue(JSON.stringify(defaultConfig()))
+  vi.mocked(loadConfigJson).mockResolvedValue(loaded(JSON.stringify(defaultConfig())))
   await mount()
   await vi.advanceTimersByTimeAsync(5000)
   document.querySelector<HTMLElement>('.mask')!.click()
@@ -249,7 +262,7 @@ it('签名无效时只允许主动打开普通更新', async () => {
   updateLevel = 'required'
   const { verifyUpdatePolicy } = await import('./shell/tauri')
   vi.mocked(verifyUpdatePolicy).mockResolvedValueOnce(false)
-  vi.mocked(loadConfigJson).mockResolvedValue(JSON.stringify(defaultConfig()))
+  vi.mocked(loadConfigJson).mockResolvedValue(loaded(JSON.stringify(defaultConfig())))
   await mount()
   await vi.advanceTimersByTimeAsync(5000)
   expect(document.querySelector('.dialog')).toBeNull()
@@ -261,7 +274,7 @@ it('签名无效时只允许主动打开普通更新', async () => {
 it('强制更新下载失败可重试，Esc 不能跳过', async () => {
   vi.useFakeTimers()
   updateLevel = 'required'
-  vi.mocked(loadConfigJson).mockResolvedValue(JSON.stringify(defaultConfig()))
+  vi.mocked(loadConfigJson).mockResolvedValue(loaded(JSON.stringify(defaultConfig())))
   download.mockRejectedValueOnce(new Error('offline'))
   await mount()
   await vi.advanceTimersByTimeAsync(5000)
@@ -279,7 +292,7 @@ it('强制更新下载失败可重试，Esc 不能跳过', async () => {
 })
 
 it('有未保存内容时不下载更新，保存后可以继续', async () => {
-  vi.mocked(loadConfigJson).mockResolvedValueOnce(JSON.stringify(defaultConfig()))
+  vi.mocked(loadConfigJson).mockResolvedValueOnce(loaded(JSON.stringify(defaultConfig())))
   hasUnsaved.mockReturnValue(true)
   try {
     await mount()
@@ -306,7 +319,7 @@ it.each(['normal', 'recommended', 'required'] as const)(
   '%s 更新下载中只有取消下载，迟到的完成回调不能触发安装',
   async (level) => {
     updateLevel = level
-    vi.mocked(loadConfigJson).mockResolvedValueOnce(JSON.stringify(defaultConfig()))
+    vi.mocked(loadConfigJson).mockResolvedValueOnce(loaded(JSON.stringify(defaultConfig())))
     let finish = () => {}
     download.mockImplementationOnce(
       () =>
@@ -344,7 +357,7 @@ it.each(['normal', 'recommended', 'required'] as const)(
 )
 
 it('安装期间无按钮，Esc 和遮罩无法关闭，安装失败可直接重试', async () => {
-  vi.mocked(loadConfigJson).mockResolvedValueOnce(JSON.stringify(defaultConfig()))
+  vi.mocked(loadConfigJson).mockResolvedValueOnce(loaded(JSON.stringify(defaultConfig())))
   let fail = () => {}
   install.mockImplementationOnce(
     () =>
@@ -377,7 +390,7 @@ it('安装期间无按钮，Esc 和遮罩无法关闭，安装失败可直接重
 it('启动检查失败后短期重试，网络恢复后解除已撤回的限制', async () => {
   vi.useFakeTimers()
   const { checkAppUpdate } = await import('./shell/tauri')
-  vi.mocked(loadConfigJson).mockResolvedValue(JSON.stringify(defaultConfig()))
+  vi.mocked(loadConfigJson).mockResolvedValue(loaded(JSON.stringify(defaultConfig())))
   updateLevel = 'required'
   await mount()
   await vi.advanceTimersByTimeAsync(5000)
@@ -397,7 +410,7 @@ it('启动检查失败后短期重试，网络恢复后解除已撤回的限制'
 it('离线超过一天，已知更新仍能手动打开，但不再强制且不会空安装', async () => {
   vi.useFakeTimers()
   const { checkAppUpdate } = await import('./shell/tauri')
-  vi.mocked(loadConfigJson).mockResolvedValue(JSON.stringify(defaultConfig()))
+  vi.mocked(loadConfigJson).mockResolvedValue(loaded(JSON.stringify(defaultConfig())))
   updateLevel = 'required'
   await mount()
   await vi.advanceTimersByTimeAsync(5000)
@@ -414,4 +427,32 @@ it('离线超过一天，已知更新仍能手动打开，但不再强制且不�
   await settle()
   expect(install).not.toHaveBeenCalled()
   expect(document.querySelector('.dialog')?.textContent).toContain('更新下载失败')
+})
+
+it('设置损坏时换用上次可用的设置，并提示放回了改名中断的笔记', async () => {
+  const config = { ...defaultConfig(), vaultPath: '/tmp/临时库' }
+  vi.mocked(loadConfigJson).mockResolvedValueOnce(loaded(JSON.stringify(config), 'recovered'))
+  await mount()
+  expect(current.value?.text).toBe('设置文件已损坏，已恢复上次可用的设置。')
+  expect(document.querySelector('[data-test="home"]')).not.toBeNull()
+  app?.unmount()
+
+  vi.mocked(restoreRenamedNotes).mockResolvedValueOnce(2)
+  vi.mocked(loadConfigJson).mockResolvedValueOnce(loaded(JSON.stringify(config)))
+  await mount()
+  expect(current.value?.text).toBe('已恢复上次领域改名时中断的笔记。')
+})
+
+it('设置损坏又没有备份时，可以打开文件夹或重新设置，标题栏一直在', async () => {
+  vi.mocked(loadConfigJson).mockResolvedValueOnce(loaded(null, 'damaged'))
+  await mount()
+  expect(document.body.textContent).toContain('无法读取设置')
+  expect(document.querySelector('[data-test="library-link"]')).not.toBeNull()
+  const button = [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === '重新设置')
+  button?.click()
+  await settle()
+  await settle()
+  expect(resetConfig).toHaveBeenCalledOnce()
+  expect(saveOnboarding).toHaveBeenCalledWith({ finished: false, celebrated: true })
+  expect(document.body.textContent).toContain('跳过引导测试')
 })

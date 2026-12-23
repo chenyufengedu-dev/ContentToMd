@@ -15,11 +15,13 @@ import {
   joinCollectionPath,
   notesRoot,
   type ServiceKind,
+  FOLDER_NOT_WRITABLE,
 } from '../core/config'
 import OnboardingBrand from '../components/OnboardingBrand.vue'
 import {
   listObsidianVaults,
   listSubfolders,
+  canSaveIn,
   pickFolder,
   defaultCollectionFolder,
   ensureSubfolder,
@@ -37,7 +39,7 @@ import { isMac } from '../shell/platform'
 import { today } from '../core/note'
 import { testService } from '../core/services'
 import CopyErrorButton from '../components/CopyErrorButton.vue'
-import { describeError } from '../core/errors'
+import { describeError, sentence } from '../core/errors'
 import { toast } from '../components/useToast'
 import type { Config } from '../core/config'
 
@@ -286,7 +288,7 @@ async function finish(skip = false) {
           buildWelcomeNote(domain, date, isMac ? 'macOS' : 'Windows'),
         )
       } catch (error) {
-        welcomeFailure = `配置已保存，但欢迎笔记写入失败：${String(error)}。`
+        welcomeFailure = `配置已保存，但欢迎笔记写入失败：${sentence(error)}`
       }
     }
     result.value = true
@@ -346,9 +348,8 @@ function onModeKey(event: KeyboardEvent) {
 async function openFolderPicker() {
   try {
     const path = await pickFolder(folder.value)
-    if (!path) return
+    if (!path || !(await usableFolder(path))) return
     folder.value = path
-    saveError.value = ''
   } catch (error) {
     saveError.value = String(error)
   }
@@ -372,7 +373,12 @@ onBeforeUnmount(() => {
   disposed = true
   unguard?.()
 })
-function chooseVault(path: string) {
+async function usableFolder(path: string) {
+  saveError.value = (await canSaveIn(path).catch(() => false)) ? '' : FOLDER_NOT_WRITABLE
+  return !saveError.value
+}
+async function chooseVault(path: string) {
+  if (!(await usableFolder(path))) return
   vault.value = path
   vaultOpen.value = false
   void nextTick(() => vaultToggle.value?.focus({ preventScroll: true }))

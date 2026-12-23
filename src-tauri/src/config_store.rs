@@ -105,7 +105,27 @@ fn stored_secrets(dir: &Path) -> Result<impl Secrets, String> {
     native_secrets(dir)
 }
 
-pub fn load(dir: &Path) -> Result<Option<String>, String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Status {
+    Ok,
+    /// 设置文件坏了，已换成上次可用的一份
+    Recovered,
+    /// 设置文件坏了，也没有可用的备份
+    Damaged,
+}
+
+#[derive(serde::Serialize)]
+pub struct Loaded {
+    pub json: Option<String>,
+    pub status: Status,
+}
+
+const FILE: &str = "config.json";
+/// 每次写好设置后同样存一份，设置文件损坏时用它
+const BACKUP: &str = "config.backup.json";
+
+pub fn load(dir: &Path) -> Result<Loaded, String> {
     let _guard = CONFIG_LOCK
         .lock()
         .map_err(|_| "配置正忙，请重启软件后重试。")?;
@@ -122,6 +142,35 @@ pub fn save(dir: &Path, json: &str) -> Result<(), String> {
 #[cfg(any(windows, test))]
 pub fn clear_secrets(dir: &Path) -> Result<(), String> {
     native_secrets(dir)?.write(None)
+}
+
+pub fn set_aside(dir: &Path) -> Result<(), String> {
+    let _guard = CONFIG_LOCK
+        .lock()
+        .map_err(|_| "配置正忙，请重启软件后重试。")?;
+    set_aside_at(dir)
+}
+
+/// 损坏的设置改名留在原处，方便找回里面的内容。
+fn set_aside_at(dir: &Path) -> Result<(), String> {
+    let source = dir.join(FILE);
+    for n in 1.. {
+        let target = dir.join(format!("config.damaged-{n}.json"));
+        match super::publish_new_file(&source, &target) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            result => return result.map_err(|e| format!("无法保留损坏的配置文件：{e}")),
+        }
+    }
+    Ok(())
+}
+
+/// 内容不完整或不是配置时返回 None；读不到文件是另一回事，照常报错。
+fn read_valid(path: &Path) -> std::io::Result<Option<Value>> {
+    let bytes = fs::read(path)?;
+    Ok(std::str::from_utf8(&bytes)
+        .ok()
+        .and_then(|json| parse(json).ok()))
 }
 
 trait Secrets {
@@ -240,13 +289,27 @@ fn font_ids(config: &Value) -> BTreeSet<&str> {
         .collect()
 }
 
-fn load_at(dir: &Path, secrets: &impl Secrets) -> Result<Option<String>, String> {
-    let json = match fs::read_to_string(dir.join("config.json")) {
-        Ok(json) => json,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+fn load_at(dir: &Path, secrets: &impl Secrets) -> Result<Loaded, String> {
+    let mut status = Status::Ok;
+    let mut config = match read_valid(&dir.join(FILE)) {
+        Ok(Some(config)) => config,
+        Ok(None) => {
+            let Ok(Some(config)) = read_valid(&dir.join(BACKUP)) else {
+                return Ok(Loaded {
+                    json: None,
+                    status: Status::Damaged,
+                });
+            };
+            set_aside_at(dir)?;
+            write_config(dir, &pretty(&config)?)?;
+            status = Status::Recovered;
+            config
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Loaded { json: None, status })
+        }
         Err(e) => return Err(format!("无法读取配置文件：{e}")),
     };
-    let mut config = parse(&json)?;
     let legacy = take_keys(&mut config)?;
     let previous = secrets.read()?;
     let mut keys: BTreeMap<String, String> = match &previous {
@@ -259,10 +322,10 @@ fn load_at(dir: &Path, secrets: &impl Secrets) -> Result<Option<String>, String>
         keys.extend(legacy);
         persist(dir, &config, &keys, previous.as_deref(), secrets)?;
     } else if migrated {
-        write_config(
-            dir,
-            &serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?,
-        )?;
+        write_config(dir, &pretty(&config)?)?;
+    } else if !dir.join(BACKUP).is_file() {
+        // 旧版没有备份，第一次打开时补上。
+        let _ = super::write_durable(&dir.join(BACKUP), pretty(&config)?.as_bytes());
     }
     if let Some(services) = config.get_mut("services").and_then(Value::as_object_mut) {
         for (kind, service) in services {
@@ -274,7 +337,14 @@ fn load_at(dir: &Path, secrets: &impl Secrets) -> Result<Option<String>, String>
             }
         }
     }
-    Ok(Some(config.to_string()))
+    Ok(Loaded {
+        json: Some(config.to_string()),
+        status,
+    })
+}
+
+fn pretty(config: &Value) -> Result<String, String> {
+    serde_json::to_string_pretty(config).map_err(|_| "无法保存配置。".into())
 }
 
 fn save_at(dir: &Path, json: &str, secrets: &impl Secrets) -> Result<(), String> {
@@ -304,7 +374,7 @@ fn persist(
 ) -> Result<(), String> {
     let keys: BTreeMap<_, _> = keys.iter().filter(|(_, value)| !value.is_empty()).collect();
     let encoded = serde_json::to_string(&keys).map_err(|_| "无法保存密钥。")?;
-    let json = serde_json::to_string_pretty(config).map_err(|_| "无法保存配置。")?;
+    let json = pretty(config)?;
     fs::create_dir_all(dir).map_err(|e| format!("无法创建配置目录：{e}"))?;
     secrets.write(if keys.is_empty() {
         None
@@ -323,9 +393,19 @@ fn persist(
 }
 
 fn write_config(dir: &Path, json: &str) -> Result<(), String> {
+    use std::io::Write;
     let tmp = dir.join("config.json.tmp");
-    fs::write(&tmp, json).map_err(|e| format!("无法写入配置文件：{e}"))?;
-    fs::rename(tmp, dir.join("config.json")).map_err(|e| format!("无法写入配置文件：{e}"))
+    fs::File::create(&tmp)
+        .and_then(|mut file| {
+            file.write_all(json.as_bytes())?;
+            // 先落盘再改名，断电后不会只剩一个空的设置文件。
+            file.sync_all()
+        })
+        .and_then(|()| fs::rename(&tmp, dir.join(FILE)))
+        .map_err(|e| format!("无法写入配置文件：{e}"))?;
+    // 备份写不进去不影响这次保存，下次保存时再写。
+    let _ = super::write_durable(&dir.join(BACKUP), json.as_bytes());
+    Ok(())
 }
 
 #[cfg(test)]
@@ -394,7 +474,7 @@ mod tests {
         ]);
         fs::write(dir.0.join("config.json"), config.to_string()).unwrap();
         let loaded: serde_json::Value =
-            serde_json::from_str(&load_at(&dir.0, &secrets).unwrap().unwrap()).unwrap();
+            serde_json::from_str(&load_at(&dir.0, &secrets).unwrap().json.unwrap()).unwrap();
         assert_eq!(loaded["services"]["text"]["apiKey"], "test-only-text");
         for key in [
             "interfaceFont",
@@ -410,10 +490,38 @@ mod tests {
         assert!(!disk.contains("test-only"));
         assert!(!dir.0.join("config.json.tmp").exists());
         let again: serde_json::Value =
-            serde_json::from_str(&load_at(&dir.0, &secrets).unwrap().unwrap()).unwrap();
+            serde_json::from_str(&load_at(&dir.0, &secrets).unwrap().json.unwrap()).unwrap();
         assert_eq!(again, loaded);
         assert_eq!(again["services"]["vision"]["apiKey"], "test-only-vision");
         assert_eq!(again["vaultPath"], "test-vault");
+    }
+
+    #[test]
+    fn damaged_config_falls_back_to_last_saved_settings_and_is_kept() {
+        let dir = TempConfig::new();
+        let secrets = FakeSecrets::default();
+        save_at(&dir.0, LEGACY, &secrets).unwrap();
+        for damage in [&b""[..], b"\0\0\0", b"{\"schema\":1", b"\xff"] {
+            fs::write(dir.0.join("config.json"), damage).unwrap();
+            let loaded = load_at(&dir.0, &secrets).unwrap();
+            assert_eq!(loaded.status, Status::Recovered);
+            let json = loaded.json.unwrap();
+            assert!(json.contains("test-vault") && json.contains("test-only-text"));
+            assert_eq!(load_at(&dir.0, &secrets).unwrap().status, Status::Ok);
+        }
+        assert_eq!(
+            fs::read(dir.0.join("config.damaged-4.json")).unwrap(),
+            b"\xff"
+        );
+        fs::write(dir.0.join("config.json"), "坏").unwrap();
+        fs::write(dir.0.join("config.backup.json"), "也坏").unwrap();
+        let loaded = load_at(&dir.0, &secrets).unwrap();
+        assert!(loaded.json.is_none() && loaded.status == Status::Damaged);
+        assert_eq!(fs::read_to_string(dir.0.join("config.json")).unwrap(), "坏");
+        set_aside_at(&dir.0).unwrap();
+        let loaded = load_at(&dir.0, &secrets).unwrap();
+        assert!(loaded.json.is_none() && loaded.status == Status::Ok);
+        assert!(dir.0.join("config.damaged-5.json").is_file());
     }
 
     #[test]
@@ -437,12 +545,12 @@ mod tests {
         let secrets = FakeSecrets::default();
         save_at(&dir.0, LEGACY, &secrets).unwrap();
         let mut config: serde_json::Value =
-            serde_json::from_str(&load_at(&dir.0, &secrets).unwrap().unwrap()).unwrap();
+            serde_json::from_str(&load_at(&dir.0, &secrets).unwrap().json.unwrap()).unwrap();
         config["services"]["text"]["apiKey"] = "changed-test-key".into();
         config["services"]["vision"]["apiKey"] = "".into();
         save_at(&dir.0, &config.to_string(), &secrets).unwrap();
         let loaded: serde_json::Value =
-            serde_json::from_str(&load_at(&dir.0, &secrets).unwrap().unwrap()).unwrap();
+            serde_json::from_str(&load_at(&dir.0, &secrets).unwrap().json.unwrap()).unwrap();
         assert_eq!(loaded, config);
         let disk = fs::read_to_string(dir.0.join("config.json")).unwrap();
         assert!(!disk.contains("apiKey"));
@@ -452,17 +560,11 @@ mod tests {
     #[test]
     fn missing_config_does_not_access_credentials() {
         let dir = TempConfig::new();
-        assert_eq!(
-            load_at(
-                &dir.0,
-                &FakeSecrets {
-                    fail_read: true,
-                    ..Default::default()
-                }
-            )
-            .unwrap(),
-            None
-        );
+        let secrets = FakeSecrets {
+            fail_read: true,
+            ..Default::default()
+        };
+        assert!(load_at(&dir.0, &secrets).unwrap().json.is_none());
     }
 
     #[test]
@@ -490,7 +592,7 @@ mod tests {
         save_at(&dir.0, &empty, &secrets).unwrap();
         assert_eq!(secrets.read().unwrap(), None);
         let loaded: Value =
-            serde_json::from_str(&load_at(&dir.0, &secrets).unwrap().unwrap()).unwrap();
+            serde_json::from_str(&load_at(&dir.0, &secrets).unwrap().json.unwrap()).unwrap();
         assert_eq!(loaded["services"]["text"]["apiKey"], "");
     }
 
@@ -499,7 +601,7 @@ mod tests {
         let dir = TempConfig::new();
         let secrets = FakeSecrets::default();
         fs::write(dir.0.join("config.json"), "not-json").unwrap();
-        assert!(load_at(&dir.0, &secrets).is_err());
+        assert_eq!(load_at(&dir.0, &secrets).unwrap().status, Status::Damaged);
         assert_eq!(secrets.read().unwrap(), None);
         assert_eq!(
             fs::read_to_string(dir.0.join("config.json")).unwrap(),
@@ -524,7 +626,7 @@ mod tests {
         })();
         clear_secrets(&dir.0).unwrap();
         let (loaded, credential, disk) = outcome.unwrap();
-        let loaded: Value = serde_json::from_str(&loaded.unwrap()).unwrap();
+        let loaded: Value = serde_json::from_str(&loaded.json.unwrap()).unwrap();
         assert_eq!(loaded["services"]["text"]["apiKey"], "test-only-text");
         assert!(credential.unwrap().contains("test-only-text"));
         assert!(!disk.contains("apiKey"));
@@ -542,7 +644,7 @@ mod tests {
             serde_json::json!({"interfaceFont":"ctmd-font-copy","importedFonts":[font, duplicate]});
         fs::write(dir.path().join("config.json"), old.to_string()).unwrap();
         let config: Value =
-            serde_json::from_str(&load_at(dir.path(), &secrets).unwrap().unwrap()).unwrap();
+            serde_json::from_str(&load_at(dir.path(), &secrets).unwrap().json.unwrap()).unwrap();
         let asset = config["importedFonts"][0]["fileId"]
             .as_str()
             .expect("配置只保留字体文件引用");

@@ -166,6 +166,8 @@ export function parseConfig(json: string | null): Config {
   return ConfigSchema.parse(json ? JSON.parse(json) : {})
 }
 
+export const FOLDER_NOT_WRITABLE = '此位置无法保存笔记，请选择其他文件夹。'
+
 /** 接口地址只允许 HTTPS：密钥和内容不能明文传输（《代码规范》第 7 节第 8 条）。没问题时返回 null */
 export function checkBaseUrl(url: string): string | null {
   return /^https:\/\/[^\s/]+/i.test(url.trim()) ? null : '接口地址须以 https:// 开头。'

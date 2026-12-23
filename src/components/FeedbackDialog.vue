@@ -4,7 +4,7 @@ import { ChevronRight } from './icons'
 import { vPress } from './pressFeedback'
 import { toast } from './useToast'
 import { FEEDBACK_EMAIL, GITHUB_URL, REPO_PUBLIC } from '../core/projectInfo'
-import { openLink, writeClipboard } from '../shell/tauri'
+import { openDataFolder, openLink, writeClipboard } from '../shell/tauri'
 
 defineProps<{ version: string }>()
 const emit = defineEmits<{ close: [] }>()
@@ -26,6 +26,14 @@ async function openIssues() {
     toast('GitHub 页面打开失败，请稍后重试。', { kind: 'error' })
   }
 }
+
+async function openLogs() {
+  try {
+    await openDataFolder(true)
+  } catch {
+    toast('无法打开日志文件夹，请重试。', { kind: 'error' })
+  }
+}
 </script>
 
 <template>
@@ -45,6 +53,10 @@ async function openIssues() {
         <button v-press class="feedback-action" aria-label="打开 GitHub 问题页" @click="openIssues">
           打开<ChevronRight :size="14" aria-hidden="true" />
         </button>
+      </div>
+      <div class="feedback-row">
+        <span>错误日志</span>
+        <button v-press class="feedback-action feedback-logs" @click="openLogs">打开日志文件夹</button>
       </div>
     </NoticeDialog>
   </Teleport>
@@ -78,6 +90,9 @@ async function openIssues() {
 .feedback-action:focus-visible {
   outline: calc(var(--sp-1) / 2) solid var(--accent);
   outline-offset: calc(var(--sp-1) / 2);
+}
+.feedback-logs {
+  flex: none;
 }
 .feedback-email {
   overflow-wrap: anywhere;

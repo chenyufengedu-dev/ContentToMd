@@ -22,6 +22,7 @@ vi.mock('../shell/tauri', () => ({
   listObsidianVaults: vi.fn().mockResolvedValue([]),
   listSubfolders: vi.fn().mockResolvedValue([]),
   pickFolder: vi.fn(),
+  canSaveIn: vi.fn(async () => true),
   ensureSubfolder: vi.fn(),
   dirExists: vi.fn().mockResolvedValue(true),
   inspectCollection: vi.fn(async (config: Config) => ({ config, hasNotes: false })),

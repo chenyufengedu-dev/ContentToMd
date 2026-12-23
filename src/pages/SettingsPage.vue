@@ -24,14 +24,16 @@ import {
   defaultConfig,
   annotationBaseColor,
   annotationCss,
+  FOLDER_NOT_WRITABLE,
 } from '../core/config'
 import { testService } from '../core/services'
 import CopyErrorButton from '../components/CopyErrorButton.vue'
 import AnnotationColorPicker from '../components/AnnotationColorPicker.vue'
-import { describeError } from '../core/errors'
+import { describeError, sentence } from '../core/errors'
 import { bundledFontOption, defaultFontLabel, isMac, systemTrashName, trashName } from '../shell/platform'
 import {
   saveConfig,
+  canSaveIn,
   pickFolder,
   countDomainNotes,
   renameDomain,
@@ -733,6 +735,7 @@ const vaultStatus = computed(() => {
 })
 
 function setVaultKind(kind: Config['vault']['kind']) {
+  vaultProblem.value = ''
   Object.assign(draft, switchVaultKind(draft, kind))
   pickedHere.value = false
   newFolder.value = false
@@ -750,12 +753,23 @@ function chooseObsidianVault(path: string) {
 }
 async function pickObsidianFolder() {
   const p = await selectVaultFolder()
-  if (p) chooseObsidianVault(p)
+  if (p) await connectObsidianVault(p)
+}
+
+const vaultProblem = ref('')
+async function usableFolder(path: string) {
+  vaultProblem.value = ''
+  if (await canSaveIn(path).catch(() => false)) return true
+  vaultProblem.value = FOLDER_NOT_WRITABLE
+  return false
+}
+async function connectObsidianVault(path: string) {
+  if (await usableFolder(path)) chooseObsidianVault(path)
 }
 
 async function chooseVault() {
   const p = await selectVaultFolder()
-  if (p) draft.vaultPath = p
+  if (p && (await usableFolder(p))) draft.vaultPath = p
 }
 
 async function selectVaultFolder() {
@@ -875,7 +889,7 @@ async function persistDomains(): Promise<boolean> {
     await saveConfig(base)
   } catch (e) {
     draft.domains = (JSON.parse(saved.value) as Config).domains // 没存成就恢复成存好的样子
-    domainError.value = `领域列表保存失败：${String(e)}。`
+    domainError.value = `领域列表保存失败：${sentence(e)}`
     return false
   } finally {
     domainBusy.value = wasBusy
@@ -993,7 +1007,7 @@ async function removeDomain(id: number) {
     const contents = root ? await countDomainNotes(root, d.name) : { notes: 0, otherFiles: 0, revision: '' }
     askRemove.value = { domain: d, root, contents }
   } catch (e) {
-    domainError.value = `无法读取领域文件夹“${d.name}”：${String(e)}。`
+    domainError.value = `无法读取领域文件夹“${d.name}”：${sentence(e)}`
   } finally {
     domainBusy.value = false
   }
@@ -1031,11 +1045,11 @@ async function confirmRemove() {
           askRemove.value = { domain: d, root, contents: await countDomainNotes(root, d.name), changed: true }
           return
         } catch (error) {
-          domainError.value = `无法读取领域文件夹“${d.name}”：${String(error)}`
+          domainError.value = `无法读取领域文件夹“${d.name}”：${sentence(error)}`
           return
         }
       }
-      domainError.value = `领域文件夹删除失败：${String(e)}。`
+      domainError.value = `领域文件夹删除失败：${sentence(e)}`
       return
     }
     draft.domains.splice(at, 1)
@@ -1081,7 +1095,7 @@ async function confirmRemove() {
                       domainError.value += ' 文件已恢复。请点击“保存设置”更新领域列表。'
                     }
                   } catch (e) {
-                    toast(`撤销失败：${String(e)}。`, { kind: 'error' })
+                    toast(`撤销失败：${sentence(e)}`, { kind: 'error' })
                   } finally {
                     domainBusy.value = false
                   }
@@ -1323,7 +1337,8 @@ onMounted(() => {
         <span class="path" :class="{ missing: !draft.vaultPath }">{{ draft.vaultPath || '未配置' }}</span>
         <button v-press class="soft" @click="chooseVault">选择文件夹</button>
       </div>
-      <div v-else class="obsidian">
+      <p v-if="vaultProblem" class="err" role="alert">{{ vaultProblem }}</p>
+      <div v-if="draft.vault.kind !== 'folder'" class="obsidian">
         <div v-if="showVaultList" class="field">
           <span v-if="obsidianVaults.length">找到 {{ obsidianVaults.length }} 个 Obsidian 仓库，请选择一个。</span>
           <span v-else>未找到 Obsidian 仓库，请手动选择仓库文件夹。</span>
@@ -1334,7 +1349,7 @@ onMounted(() => {
                 class="vault-item"
                 role="radio"
                 :aria-checked="draft.vaultPath === v.path"
-                @click="chooseObsidianVault(v.path)"
+                @click="connectObsidianVault(v.path)"
               >
                 <component
                   :is="draft.vaultPath === v.path ? CircleCheck : Circle"
