@@ -302,9 +302,4 @@ function restore() {
 .body-pic .pic-tools {
   line-height: normal;
 }
-/* 正文里是阅读区：图片上的操作只在鼠标移上或键盘聚焦时出现，不常驻挡住图 */
-.body-pic:not(:hover, :focus-within, .pic-menu-open) .pic-tools,
-.body-pic:not(:hover, :focus-within) .pic-menu {
-  display: none;
-}
 </style>

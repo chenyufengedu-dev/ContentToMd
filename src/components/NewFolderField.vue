@@ -68,17 +68,15 @@ async function create() {
   height: var(--h-md);
   box-sizing: border-box;
   padding: 0 var(--px-sm);
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
-  background: var(--card);
+  background: var(--card-muted);
   color: var(--fg);
   font: inherit;
   outline: none;
 }
-.new-folder input:hover {
-  border-color: var(--line-strong);
-}
 .new-folder input:focus {
+  background: var(--card);
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
 }

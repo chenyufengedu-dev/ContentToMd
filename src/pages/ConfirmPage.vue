@@ -9,6 +9,7 @@ import {
   Pencil,
   Folder,
   Video,
+  Globe,
   Clock,
   FileText,
   Mic,
@@ -1300,13 +1301,28 @@ const duration = computed(() => {
 // 右栏两个标签页：「属性信息」（默认，所有修改在这里做）和「原文对照」。
 // 对照原文时，标题下多出一行属性（只看不改），点它回到属性信息。
 const comparing = ref(false)
+const sourceIcon = computed(() =>
+  props.job.type === '音频'
+    ? AudioLines
+    : props.job.type === '视频'
+      ? Video
+      : props.job.type === '图片'
+        ? ImageIcon
+        : FileText,
+)
 const activeImage = ref<number | null>(null)
 watch(imageCompare, (enabled) => {
   if (!enabled) setComparing(false)
 })
 function setComparing(on: boolean) {
   if (on === comparing.value) return
+  // 对照时标题下多一行属性：滚动跟着补上，正在读的正文留在原来的高度
+  const paper = paperEl.value
+  const body = paper?.querySelector('.tiptap')
+  const top = body?.getBoundingClientRect().top
   comparing.value = on
+  if (paper && body && top !== undefined)
+    void nextTick(() => (paper.scrollTop += body.getBoundingClientRect().top - top))
   activeImage.value = null
   if (!on) clearLink()
   else if (textCompare.value) refreshCoverage()
@@ -2025,7 +2041,7 @@ onBeforeUnmount(() => {
           <span v-for="t in form.tags" :key="t" class="meta-chip">{{ t }}</span>
           <span class="meta-sep" aria-hidden="true" />
           <span class="meta meta-source"
-            ><Video :size="14" aria-hidden="true" /><span class="meta-source-parts"
+            ><component :is="sourceIcon" :size="14" aria-hidden="true" /><span class="meta-source-parts"
               ><span
                 v-for="(part, idx) in [job.fileName, duration, fromSpeech && mediaSource, created].filter(Boolean)"
                 :key="idx"
@@ -2255,7 +2271,7 @@ onBeforeUnmount(() => {
               <div v-if="videoUrl" class="video-unit" :style="{ '--video-aspect': videoAspect }">
                 <video
                   ref="videoPlayer"
-                  :src="videoUrl"
+                  :src="`${videoUrl}#t=0.1`"
                   :muted="muted"
                   :volume.prop="volume"
                   preload="metadata"
@@ -2569,13 +2585,11 @@ onBeforeUnmount(() => {
                   <dd>{{ pics.length }} 张</dd>
                 </div>
                 <div v-else-if="!edit" class="fact">
-                  <dt>
-                    <AudioLines v-if="job.type === '音频'" :size="16" /><Video v-else :size="16" />{{ job.type }}文件
-                  </dt>
+                  <dt><component :is="sourceIcon" :size="16" />{{ job.type }}文件</dt>
                   <dd class="file">{{ job.fileName }}</dd>
                 </div>
                 <div v-if="edit && edit.meta.platform" class="fact">
-                  <dt><Video :size="16" />平台</dt>
+                  <dt><Globe :size="16" />平台</dt>
                   <dd>{{ edit.meta.platform }}</dd>
                 </div>
                 <div v-if="edit && edit.meta.author" class="fact">
@@ -3073,7 +3087,7 @@ onBeforeUnmount(() => {
   border-top: 1px solid var(--line);
   margin: var(--sp-5) 0;
 }
-/* 一、二级标题（导入的笔记常有）：比小标题大一档，不编号 */
+/* 一、二级标题（导入的笔记常有）：都比小标题（三级）大，不编号 */
 .body :deep(h1),
 .body :deep(h2) {
   margin: var(--sp-5) 0 var(--sp-2);
@@ -3081,6 +3095,9 @@ onBeforeUnmount(() => {
   font-weight: var(--fw-heading);
   line-height: 1.4;
   color: var(--fg-strong);
+}
+.body :deep(h2) {
+  font-size: calc(var(--fs-xl) + var(--sp-1) / 2);
 }
 .body :deep(h1) {
   font-size: calc(var(--fs-xl) + var(--sp-1));
@@ -4092,6 +4109,7 @@ button.reference-add:hover:not(:disabled) {
     0 0 0 4px var(--accent-soft);
 }
 .name-input input {
+  text-overflow: ellipsis;
   flex: 1;
   min-width: 0;
   border: 0;

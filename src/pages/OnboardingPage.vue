@@ -1077,8 +1077,8 @@ h1 {
   gap: var(--sp-4);
   height: var(--h-md);
   padding: 0 var(--sp-4);
-  border: 1px solid var(--line);
   border-radius: var(--radius-md);
+  background: var(--card-muted);
   flex: 1;
   min-width: 0;
   box-sizing: border-box;
@@ -1379,21 +1379,21 @@ input:not([type='checkbox']) {
   height: var(--h-md);
   width: 100%;
   box-sizing: border-box;
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
   padding: 0 var(--sp-4);
-  background: var(--card);
+  background: var(--card-muted);
   color: var(--fg);
   font: inherit;
 }
 input:disabled {
-  background: var(--card-muted);
   color: var(--muted);
 }
 input::placeholder {
   color: var(--faint);
 }
 input:focus-visible {
+  background: var(--card);
   outline: 1px solid var(--accent);
   box-shadow: 0 0 0 var(--sp-1) var(--accent-soft);
 }

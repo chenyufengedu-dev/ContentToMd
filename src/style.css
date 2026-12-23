@@ -62,7 +62,7 @@
   --fg: #2a3140; /* 正文 */
   --fg-strong: #12161f; /* 标题 */
   --muted: #5d6576; /* 次要文字 */
-  --faint: #8d94a3; /* 辅助文字、占位符 */
+  --faint: #69707f; /* 辅助文字、占位符 */
   --line: #e7e9ee; /* 分隔线、边框 */
   --line-strong: #d3d7df; /* 虚线框、悬停边框 */
   --chip-bg: #f3f4f7; /* 标签、关键词 */
@@ -81,6 +81,7 @@
   --highlight-green: rgb(123 194 154 / 33%);
   --highlight-blue: rgb(109 175 224 / 31%);
   --warn-bg: #fff5e8;
+  --pop-border: transparent; /* 弹窗、提示条、保存条的边：深色下和卡片同色，靠细线分开 */
   --shadow-pop: 0 8px 28px rgb(16 24 40 / 12%), 0 1px 3px rgb(16 24 40 / 6%); /* 下拉菜单、编辑栏、提示气泡 */
 
   /* ---- 圆角（调节页：圆角） ---- */
@@ -155,9 +156,10 @@
     --fg: #dde1e8;
     --fg-strong: #f2f4f8;
     --muted: #a0a7b4;
-    --faint: #6f7684;
+    --faint: #8b92a0;
     --line: #2a2e36;
     --line-strong: #3a3f49;
+    --pop-border: var(--line-strong);
     --chip-bg: #242830;
     --primary: #e5e7eb;
     --primary-hover: #ffffff;
@@ -200,6 +202,15 @@
 .tiptap mark::selection {
   background: color-mix(in srgb, var(--annotation-fill, var(--annotation-ink)), var(--accent) 26%);
   color: var(--fg-strong);
+}
+/* 看起来不变、能点的范围放大：加在 18～20px 的小图标按钮上（按钮自己要有定位） */
+.hit-area {
+  position: relative;
+}
+.hit-area::after {
+  content: '';
+  position: absolute;
+  inset: calc(var(--sp-1) * -1.25);
 }
 body {
   margin: 0;

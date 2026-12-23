@@ -5,6 +5,8 @@ import { Check, CircleAlert } from './icons'
 import { current, dismiss } from './useToast'
 import { ref, watch } from 'vue'
 
+/** 收藏库页：放到搜索框下面，不挡住搜索 */
+defineProps<{ belowSearch?: boolean }>()
 const host = ref<HTMLElement>()
 watch(
   current,
@@ -27,7 +29,7 @@ function runAction(event: MouseEvent) {
 </script>
 
 <template>
-  <div ref="host" class="toast-host" popover="manual">
+  <div ref="host" class="toast-host" :class="{ 'below-search': belowSearch }" popover="manual">
     <Transition name="toast">
       <div v-if="current" :key="current.id" class="toast" role="status" aria-live="polite">
         <component
@@ -56,6 +58,10 @@ function runAction(event: MouseEvent) {
   overflow: visible;
   transform: translateX(-50%);
 }
+/* 标题栏 + 收藏库页上边距 + 搜索框高 + 间隔 */
+.toast-host.below-search {
+  top: calc(var(--titlebar-h) + var(--sp-6) + var(--h-md) + var(--sp-3));
+}
 .toast {
   display: flex;
   align-items: center;
@@ -64,6 +70,7 @@ function runAction(event: MouseEvent) {
   padding: var(--sp-1) var(--sp-4);
   border-radius: 999px;
   background: var(--card);
+  border: 1px solid var(--pop-border);
   box-shadow: var(--shadow-pop);
   color: var(--fg-strong);
   font-size: var(--fs-md);

@@ -1469,7 +1469,9 @@ onMounted(() => {
           <Transition name="fade">
             <span v-if="priceJustSaved[k]" class="price-saved"><Check :size="14" aria-hidden="true" />已保存</span>
           </Transition>
-          <span v-if="test[k].status === 'ok'" class="ok">✓ {{ test[k].message }}</span>
+          <span v-if="test[k].status === 'ok'" class="ok"
+            ><Check :size="14" aria-hidden="true" />{{ test[k].message }}</span
+          >
           <span v-if="test[k].status === 'fail'" class="err">{{ test[k].message }}</span>
           <CopyErrorButton v-if="test[k].status === 'fail' && test[k].detail" :detail="test[k].detail" />
           <span v-if="spendText(k)" class="spend">{{ spendText(k) }}</span>
@@ -1530,7 +1532,7 @@ onMounted(() => {
             <button
               v-if="d.id !== OTHER_DOMAIN_ID"
               v-press="'icon'"
-              class="chip-x"
+              class="chip-x hit-area"
               :aria-label="`删除领域 ${d.name}`"
               @click="removeDomain(d.id)"
             >
@@ -1606,7 +1608,7 @@ onMounted(() => {
           {{ mode }}<ChevronRight :size="14" aria-hidden="true" />
         </button>
       </div>
-      <span v-else>管理四种整理方式的指令 ›</span>
+      <span v-else class="prompts-summary">管理四种整理方式的指令<ChevronRight :size="14" aria-hidden="true" /></span>
     </SettingCard>
     <NoticeDialog
       v-if="editingPrompts"
@@ -2143,7 +2145,8 @@ p.prompt-warning {
   min-width: 0;
   width: 100%;
   padding: var(--sp-2);
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
+  background: var(--card-muted);
   border-radius: var(--radius-md);
   color: inherit;
   font: inherit;
@@ -2323,21 +2326,22 @@ input {
   height: var(--h-md);
   box-sizing: border-box;
   padding: 0 var(--px-sm);
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: var(--radius-md);
   font: inherit;
-  background: var(--card);
+  background: var(--card-muted);
   color: var(--fg);
   outline: none;
   transition:
+    background var(--ease),
     border-color var(--ease),
     box-shadow var(--ease);
 }
-input:hover {
-  border-color: var(--line-strong);
-}
-input:focus {
+input:focus,
+.custom-settings textarea:focus {
+  background: var(--card);
   border-color: var(--accent);
+  outline: none;
   box-shadow: 0 0 0 3px var(--accent-soft);
 }
 .grow {
@@ -2575,6 +2579,12 @@ input:focus {
   font-size: var(--fs-xs);
   color: var(--muted);
 }
+.ok,
+.prompts-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
 .ok {
   color: var(--ok);
   font-size: var(--fs-sm);
@@ -2654,6 +2664,7 @@ input:focus {
   padding: var(--sp-2) var(--sp-2) var(--sp-2) var(--sp-5);
   border-radius: var(--panel-radius);
   background: var(--card);
+  border: 1px solid var(--pop-border);
   box-shadow: var(--shadow-pop);
   transform: translateX(-50%);
 }

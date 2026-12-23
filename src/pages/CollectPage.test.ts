@@ -815,6 +815,7 @@ it('图片的提取内容可框选识别范围，开始处理时随任务带上�
   Object.defineProperties(img, { naturalWidth: { value: 400 }, naturalHeight: { value: 300 } })
   img.dispatchEvent(new Event('load'))
   await flush()
+  expect(document.querySelector('.dialog h2')?.textContent).toBe('框选处理范围')
   const left = document.querySelector<HTMLButtonElement>('.dialog .handle.w')
   const done = document.querySelector<HTMLButtonElement>('.dialog .buttons button.primary')
   if (!left || !done) throw new Error('缺少框选控件')

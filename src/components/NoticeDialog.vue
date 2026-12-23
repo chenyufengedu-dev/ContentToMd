@@ -107,6 +107,7 @@ watch(
   width: min(420px, 100%);
   padding: var(--sp-5) var(--sp-5) var(--sp-4);
   background: var(--card);
+  border: 1px solid var(--pop-border);
   border-radius: var(--panel-radius);
   box-shadow: var(--shadow-pop);
 }

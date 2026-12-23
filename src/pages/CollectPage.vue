@@ -1908,6 +1908,7 @@ onBeforeUnmount(() => {
     v-if="regionEditing !== null"
     :images="images.map((i) => ({ url: i.url, crop: i.region ?? null }))"
     :start="regionEditing"
+    title="框选处理范围"
     @done="onRegionDone"
     @cancel="regionEditing = null"
   />
@@ -2250,6 +2251,11 @@ button.thumb-region {
   display: block;
   padding: 0;
   border: 0;
+}
+/* 白底截图和白卡片分得开 */
+.thumb-region,
+video.thumb {
+  box-shadow: 0 0 0 1px var(--line-strong);
 }
 .thumb-item:not(:only-of-type) .thumb-region {
   cursor: grab;

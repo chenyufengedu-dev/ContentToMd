@@ -149,6 +149,10 @@ export const Clock = icon(
   'Clock',
   '<circle class="soft l2" cx="9" cy="9" r="7"/><g class="a clock-hands"><path d="M9 5.5V9l2.25 1.5"/></g>',
 )
+export const Globe = icon(
+  'Globe',
+  '<circle class="soft" cx="9" cy="9" r="6.5"/><path class="l2" d="M2.5 9h13M9 2.5c2 1.9 2.9 4 2.9 6.5S11 13.6 9 15.5C7 13.6 6.1 11.5 6.1 9S7 4.4 9 2.5z"/>',
+)
 export const Video = icon(
   'Video',
   '<rect class="soft l2" x="2.5" y="4.5" width="8.6" height="9" rx="2.5"/>' +

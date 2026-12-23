@@ -27,7 +27,7 @@ const hide = () => (pos.value = null)
     <button
       ref="btn"
       type="button"
-      class="tip-btn"
+      class="tip-btn hit-area"
       :aria-label="text"
       @mouseenter="show"
       @mouseleave="hide"

@@ -7,7 +7,10 @@ import { X } from './icons'
 import type { Rect } from '../core/image'
 import { useModal } from './useModal'
 
-const props = defineProps<{ images: { url: string; crop: Rect | null }[]; start: number }>()
+const props = withDefaults(
+  defineProps<{ images: { url: string; crop: Rect | null }[]; start: number; title?: string }>(),
+  { title: '裁剪图片' },
+)
 const emit = defineEmits<{ done: [(Rect | null)[]]; cancel: [] }>()
 const dialog = ref<HTMLElement>()
 useModal(dialog, () => emit('cancel'))
@@ -233,13 +236,13 @@ onBeforeUnmount(() => {
       class="dialog"
       role="dialog"
       aria-modal="true"
-      aria-label="裁剪图片"
+      :aria-label="title"
       tabindex="-1"
       @keydown.space="holdSpace"
       @keyup.space="releaseSpace"
     >
       <header class="head">
-        <h2>裁剪图片</h2>
+        <h2>{{ title }}</h2>
         <button v-press="'icon'" class="close" aria-label="关闭" @click="emit('cancel')"><X :size="18" /></button>
       </header>
 
@@ -347,6 +350,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   background: var(--card);
+  border: 1px solid var(--pop-border);
   border-radius: var(--panel-radius);
   box-shadow: var(--shadow-pop);
   overflow: hidden;

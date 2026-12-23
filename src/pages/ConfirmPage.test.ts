@@ -2066,3 +2066,21 @@ it('修改正文一个字后，未动过的双链、嵌入、公式、脚注、�
   const savedBody = saved.replace(/^---[\s\S]*?\n---\n\n/, '').trimEnd()
   expect(savedBody).toBe('新' + body)
 })
+
+it('切到原文对照时，标题下多出一行，滚动跟着补上，正文留在原来的高度', async () => {
+  const view = await mount('图文合并', false, undefined, undefined, undefined, '', '原文精修', '文字', '帖子正文')
+  const paper = view.root.querySelector<HTMLElement>('.paper')!
+  const body = paper.querySelector<HTMLElement>('.tiptap')!
+  // 属性行高 38：出现后正文下移 38，滚动多少就上移多少
+  body.getBoundingClientRect = () =>
+    new DOMRect(0, 200 + (paper.querySelector('.meta-row') ? 38 : 0) - paper.scrollTop, 600, 900)
+  paper.scrollTop = 60
+  const tabs = [...view.root.querySelectorAll<HTMLButtonElement>('.tab')]
+  tabs.find((tab) => tab.textContent?.includes('原文对照'))!.click()
+  await view.flush()
+  expect(paper.querySelector('.meta-row')).not.toBeNull()
+  expect(paper.scrollTop).toBe(98)
+  tabs.find((tab) => tab.textContent?.includes('属性信息'))!.click()
+  await view.flush()
+  expect(paper.scrollTop).toBe(60)
+})

@@ -194,7 +194,7 @@ createApp({
       onlySettings: false,
     }),
     body(),
-    h(ToastHost),
+    h(ToastHost, { belowSearch: p === 'library' }),
   ],
 }).mount('#app')
 

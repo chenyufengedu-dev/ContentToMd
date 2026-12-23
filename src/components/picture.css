@@ -60,6 +60,12 @@
   background: transparent;
   font-size: var(--fs-sm);
 }
+/* 图片上的操作只在鼠标移上或键盘聚焦时出现，不常驻挡住图 */
+.pic:not(:hover, :focus-within, .pic-menu-open) .pic-tools,
+.pic:not(:hover, :focus-within, .pic-menu-open) button.pic-menu {
+  opacity: 0;
+  pointer-events: none;
+}
 @container picture (min-width: 11rem) {
   .pic button.pic-menu {
     display: none;

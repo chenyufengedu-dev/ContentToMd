@@ -170,18 +170,18 @@ onBeforeUnmount(close)
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  border: 1px solid var(--line);
-  background: var(--card);
+  border: 1px solid transparent;
+  background: var(--card-muted);
   color: var(--fg);
   text-align: left;
 }
 .trigger:hover:not(:disabled) {
-  background: var(--card);
-  border-color: var(--line-strong);
+  background: var(--hover);
 }
 .select.open .trigger,
 .trigger:focus-visible {
   outline: none;
+  background: var(--card);
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-soft);
 }

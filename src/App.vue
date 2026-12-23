@@ -724,7 +724,7 @@ async function markCelebrated() {
       @played="markCelebrated"
       @finished="celebrationPending = false"
     />
-    <ToastHost />
+    <ToastHost :below-search="page === 'library' && !notePath" />
     <TooltipHost />
     <UnsavedDialog
       v-if="askSettings"

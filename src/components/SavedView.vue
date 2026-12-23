@@ -3,7 +3,7 @@
 // 右侧只在正文和图片都存好后显示成功，缺图时保留补存入口。
 import { vPress } from './pressFeedback'
 import { computed } from 'vue'
-import { Check, CircleAlert, Coins, ExternalLink, Folder } from './icons'
+import { Check, CircleAlert, Coins, FileText, Folder } from './icons'
 import type { SavedNote } from '../pages/ConfirmPage.vue'
 import { formatYuan } from '../core/cost'
 import { COST_MISSED } from '../core/pipeline'
@@ -72,7 +72,7 @@ const lines = computed(() =>
           {{ retrying ? '补存中…' : `补存 ${missing} 张图片` }}
         </button>
         <button v-press class="soft" :disabled="retrying" @click="emit('open')">
-          <ExternalLink :size="14" aria-hidden="true" />打开笔记
+          <FileText :size="14" aria-hidden="true" />打开笔记
         </button>
         <button
           v-press="missing ? 'surface' : 'tactile'"

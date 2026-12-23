@@ -145,7 +145,7 @@ const TIPS = {
       <TransitionGroup v-else tag="div" name="chip" class="chips" @before-leave="holdPlace">
         <span v-for="t in tags" :key="t" class="chip">
           {{ t }}
-          <button v-press="'icon'" class="chip-x" :aria-label="`删除标签 ${t}`" @click="removeTag(t)">
+          <button v-press="'icon'" class="chip-x hit-area" :aria-label="`删除标签 ${t}`" @click="removeTag(t)">
             <X :size="13" />
           </button>
           <span v-if="!known.has(t)" class="new-dot" title="新标签，保存笔记后生效。" />
@@ -187,7 +187,7 @@ const TIPS = {
       <TransitionGroup v-else tag="div" name="chip" class="chips" @before-leave="holdPlace">
         <span v-for="k in keywords" :key="k" class="chip">
           {{ k }}
-          <button v-press="'icon'" class="chip-x" :aria-label="`删除关键词 ${k}`" @click="removeKeyword(k)">
+          <button v-press="'icon'" class="chip-x hit-area" :aria-label="`删除关键词 ${k}`" @click="removeKeyword(k)">
             <X :size="13" />
           </button>
         </span>
