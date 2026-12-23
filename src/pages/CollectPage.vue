@@ -28,7 +28,7 @@ import {
 import { resolvePrompts } from '../core/defaultPrompts'
 import { type Job, newImageJob, newJob, newTextJob, runJob, supportsVideoFrames } from '../core/pipeline'
 import { parseShareText, type ShareInfo } from '../core/shareText'
-import { probeVideoSound, readAudioInput } from '../core/audio'
+import { formatDuration, probeVideoSound, readAudioInput } from '../core/audio'
 import { decodeText } from '../core/textFile'
 import { m4aAudioSeconds } from '../core/m4aDuration'
 import FileTypeIcon from '../components/FileTypeIcon.vue'
@@ -110,8 +110,6 @@ const MAX_AUDIO_BYTES = 1024 ** 3
 const MAX_VIDEO_BYTES = 500 * 1024 ** 2
 const MAX_TEXT_BYTES = 10 * 1024 ** 2
 const MODE_ICONS = { 要点提炼: ModeKeyPoints, 原文精修: ModeRefine, 视觉收藏: ModeVisual, 提取内容: ModeExtract }
-/** 缩略图下面的时长：5:12 */
-const fmtDuration = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}`
 
 const file = shallowRef<File | null>(null)
 const fileType = ref<SourceType | null>(null)
@@ -251,8 +249,13 @@ function cancelImport() {
   readingPost.value = false
 }
 
-function accept(files: File[]) {
-  if (!files.length || (starting.value && !importChosen.value)) return
+const isHeic = (f: File) => /\.hei[cf]$/i.test(f.name)
+function accept(chosen: File[]) {
+  if (!chosen.length || (starting.value && !importChosen.value)) return
+  // Windows 不认识 HEIC，给的文件类型是空的；补上类型才会按图片处理
+  const files = chosen.map((f) =>
+    isHeic(f) && !f.type ? new File([f], f.name, { type: 'image/heic', lastModified: f.lastModified }) : f,
+  )
   if (pendingDraft.value && waitingForMedia.value) {
     const old = pendingDraft.value.data.job
     const f = files[0]
@@ -333,7 +336,12 @@ async function acceptPost(signal: AbortSignal) {
         chooseImportMode('图片')
       } catch {
         if (signal.aborted) return
-        errors.value.push(importFailed(file.name, '图片无法读取。如果来自压缩包，请先解压再导入。'))
+        errors.value.push(
+          importFailed(
+            file.name,
+            isHeic(file) ? '无法读取 HEIC 照片，请转为 JPG 后导入。' : '图片无法读取。如果来自压缩包，请先解压再导入。',
+          ),
+        )
       }
     }
   }
@@ -386,6 +394,13 @@ function acceptFile(f: File, signal: AbortSignal) {
 function probeMedia(f: File, type: SourceType, signal: AbortSignal) {
   const el = document.createElement(type === '视频' ? 'video' : 'audio')
   el.preload = 'metadata'
+  el.addEventListener(
+    'loadedmetadata',
+    () => {
+      if (file.value === f && Number.isFinite(el.duration) && el.duration > 0) duration.value = el.duration
+    },
+    { once: true },
+  )
   if (type === '视频') {
     videoHasPicture = new Promise((resolve) => {
       const finish = (readable: boolean) => {
@@ -393,14 +408,7 @@ function probeMedia(f: File, type: SourceType, signal: AbortSignal) {
         resolve(readable)
       }
       const timer = window.setTimeout(() => finish(false), 3000)
-      el.addEventListener(
-        'loadedmetadata',
-        () => {
-          if (file.value === f && Number.isFinite(el.duration) && el.duration > 0) duration.value = el.duration
-          finish((el as HTMLVideoElement).videoWidth > 0)
-        },
-        { once: true },
-      )
+      el.addEventListener('loadedmetadata', () => finish((el as HTMLVideoElement).videoWidth > 0), { once: true })
       el.addEventListener('error', () => finish(false), { once: true })
     })
   }
@@ -822,7 +830,7 @@ const itemInfo = computed(() =>
         textFile.value.encoding && `${textFile.value.encoding} 编码`,
       ].filter((x): x is string => !!x)
     : [
-        duration.value ? fmtDuration(duration.value) : '',
+        duration.value ? formatDuration(duration.value) : '',
         file.value ? `${(file.value.size / 1048576).toFixed(0)} MB` : '',
       ].filter(Boolean),
 )
@@ -1080,7 +1088,7 @@ async function run(useDefault = false) {
     }
     // 长视频先按块送入系统转换器，避免同时持有整个视频和解码缓冲区。
     // 两端按各自的桌面实测选择分界（见进度中的取声对照）。
-    const longVideo = (isMac || isWindows) && (duration.value ?? 0) >= (isMac ? 5 : 2) * 60
+    const longVideo = job.value.type === '视频' && (isMac || isWindows) && (duration.value ?? 0) >= (isMac ? 5 : 2) * 60
     // Mac 的网页内核读不完整声音数据超过约 32 MB 的 m4a。mp3 不走系统转换：它会照着文件里可能写错的总时长提前停。
     const macRecording = isMac && job.value.type === '音频' && !!f && isM4a(f)
     const systemFirst = longVideo || macRecording

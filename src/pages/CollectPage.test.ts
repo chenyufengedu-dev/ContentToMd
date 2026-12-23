@@ -1152,30 +1152,46 @@ it.each([
   [true, '播客.mp3', undefined, undefined],
   [false, '讲座.m4a', undefined, 3625],
 ] as const)(
-  'm4a 录音在 Mac 走系统转换，并带上文件自己的时长（Mac %s，%s）',
+  '选好录音后显示时长；只有 Mac 的 m4a 走系统转换（Mac %s，%s）',
   async (isMac, name, preferred, expected) => {
     const platform = await import('../shell/platform')
     const mac = vi.spyOn(platform, 'isMac', 'get').mockReturnValue(isMac)
     const win = vi.spyOn(platform, 'isWindows', 'get').mockReturnValue(!isMac)
     const length = vi.spyOn(await import('../core/m4aDuration'), 'm4aAudioSeconds').mockResolvedValue(3625)
+    const create = vi.spyOn(document, 'createElement')
     vi.stubGlobal('isTauri', true)
     try {
       const { root, pick, config } = await mount()
       config.services.asr.apiKey = 'test'
       pick(name)
+      const probe = create.mock.results.find((r) => r.value instanceof HTMLAudioElement)!.value as HTMLAudioElement
+      Object.defineProperty(probe, 'duration', { value: 3625 })
+      probe.dispatchEvent(new Event('loadedmetadata'))
       await flush()
+      expect(root.querySelector('.item-info')?.textContent).toContain('60:25')
       root.querySelector<HTMLButtonElement>('.actions .primary')!.click()
       await flush()
       const context = vi.mocked(runJob).mock.calls[0][1]
       expect(context.systemAudio?.preferred).toBe(preferred)
       expect(await context.audioSeconds).toBe(expected)
     } finally {
+      create.mockRestore()
       length.mockRestore()
       win.mockRestore()
       mac.mockRestore()
     }
   },
 )
+
+it('打不开的 HEIC 照片说明要转成 JPG，一次放几张也逐张说明', async () => {
+  vi.mocked(createImageBitmap).mockRejectedValue(new Error('unsupported'))
+  const { root, pickFiles } = await mount()
+  // 系统不认识这个格式时，文件类型是空的
+  pickFiles([new File(['a'], 'IMG_1.HEIC'), new File(['b'], 'IMG_2.heic', { type: 'image/heic' })])
+  await flush()
+  expect(root.textContent).toContain('「IMG_1.HEIC」导入失败：无法读取 HEIC 照片，请转为 JPG 后导入。')
+  expect(root.textContent).toContain('「IMG_2.heic」导入失败：无法读取 HEIC 照片，请转为 JPG 后导入。')
+})
 
 it('立即开始时等待同一视频的元数据，再选系统解码', async () => {
   const platform = await import('../shell/platform')

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { vPress } from '../components/pressFeedback'
+import { formatDuration } from '../core/audio'
 import { captureReference, previewVideoFrames } from '../core/videoFrames'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useEditor, EditorContent } from '@tiptap/vue-3'
@@ -1272,8 +1273,8 @@ function flushDraft() {
 watch([form, videoFrames, removedDraftPictures], rememberEdits, { deep: true })
 
 const duration = computed(() => {
-  const s = Math.round(props.job.duration ?? 0)
-  return s ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : ''
+  const seconds = props.job.duration ?? 0
+  return seconds >= 0.5 ? formatDuration(seconds) : ''
 })
 
 // ---------------- 对照原文 ----------------

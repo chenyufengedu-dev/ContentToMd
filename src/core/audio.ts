@@ -28,9 +28,19 @@ export const DECODE_FAILED = '无法读取声音，请转为 MP4 或 MP3 后重�
 /** 编码器会在首尾各补一小段，解出的时长和文件标的时长相差不到一秒 */
 const DURATION_TOLERANCE = 2
 
+/** 5:12；超过一小时仍按分钟写，如 60:25 */
+export function formatDuration(seconds: number): string {
+  const whole = Math.round(seconds)
+  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`
+}
+
 /** 网页内核遇到大的 m4a 会提前结束而不报错，所以解出的声音要和文件自己标的时长核对 */
 export function checkComplete(duration: number, expected: number | undefined) {
-  if (expected !== undefined && duration < expected - DURATION_TOLERANCE) throw new AppError('decode', DECODE_FAILED)
+  if (expected !== undefined && duration < expected - DURATION_TOLERANCE)
+    throw new AppError(
+      'decode',
+      `只能读出录音的前 ${formatDuration(duration)}，全长 ${formatDuration(expected)}。请重新传输或导出文件后重试。`,
+    )
 }
 
 // 只接受原生的 16 kHz 单声道 PCM16 或浮点 WAV，其他 WAV 仍交给系统解码。

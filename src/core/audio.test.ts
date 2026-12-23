@@ -1,5 +1,15 @@
 import { describe, expect, it, vi } from 'vitest'
-import { windowsPcm, cleanTranscript, hasSpeech, SAMPLE_RATE, splitChunks, toWav, wavSeconds } from './audio'
+import {
+  checkComplete,
+  formatDuration,
+  windowsPcm,
+  cleanTranscript,
+  hasSpeech,
+  SAMPLE_RATE,
+  splitChunks,
+  toWav,
+  wavSeconds,
+} from './audio'
 
 describe('toWav', () => {
   it('生成 16kHz 单声道 16 位的 WAV 文件头和数据', async () => {
@@ -22,6 +32,18 @@ describe('splitChunks', () => {
     const tenMin = 600 * SAMPLE_RATE
     expect(splitChunks(new Float32Array(tenMin * 2 + 5)).map((c) => c.length)).toEqual([tenMin, tenMin, 5])
     expect(splitChunks(new Float32Array(100)).map((c) => c.length)).toEqual([100])
+  })
+})
+
+describe('录音是否读完整', () => {
+  it('短了两秒以上时说清读出多少、全长多少，不到两秒不算', () => {
+    expect(() => checkComplete(2060, 3625)).toThrow('只能读出录音的前 34:20，全长 60:25。请重新传输或导出文件后重试。')
+    expect(() => checkComplete(3623.5, 3625)).not.toThrow()
+    expect(() => checkComplete(5, undefined)).not.toThrow()
+  })
+
+  it('时长先取整秒再换算，不会出现 0:60', () => {
+    expect([5, 59.7, 312, 3625.05].map(formatDuration)).toEqual(['0:05', '1:00', '5:12', '60:25'])
   })
 })
 
