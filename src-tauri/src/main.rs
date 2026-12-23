@@ -3190,6 +3190,20 @@ fn rename_domain_at(
     Ok(warnings)
 }
 
+/// 改写没成功时把笔记放回原处，返回要告诉用户的话；原处已有别的文件就不覆盖，留下备份并说明位置。
+fn put_back_domain_note(
+    staging: tempfile::TempDir,
+    backup: &Path,
+    target: &Path,
+    error: String,
+) -> String {
+    if publish_new_file(backup, target).is_ok() {
+        return error;
+    }
+    let _ = staging.keep();
+    add_notice(&error, &format!("另一份已保留在「{}」。", backup.display()))
+}
+
 fn replace_domain_note(
     dir: &std::path::Path,
     target: &std::path::Path,
@@ -3229,14 +3243,7 @@ fn replace_domain_note(
         publish_new_file(next, target).map_err(|e| io_msg(target, e))
     })();
     if let Err(error) = result {
-        if publish_new_file(&backup, target).is_err() {
-            let _ = staging.keep();
-            return Err(add_notice(
-                &error,
-                &format!("另一份已保留在「{}」。", backup.display()),
-            ));
-        }
-        return Err(error);
+        return Err(put_back_domain_note(staging, &backup, target, error));
     }
     Ok(())
 }
@@ -3844,6 +3851,34 @@ fn new_other_note_creates_the_other_folder() {
     let rel = write_note(name, "其他".into(), "新笔记".into(), "正文".into()).unwrap();
     assert_eq!(rel, "其他/新笔记.md");
     assert_eq!(fs::read_to_string(root.join("笔记.md")).unwrap(), "旧");
+}
+
+#[test]
+fn domain_note_that_cannot_go_back_says_where_it_is() {
+    let vault = tempfile::tempdir().unwrap();
+    let target = vault.path().join("笔记.md");
+    let put_back = || {
+        let staging = tempfile::tempdir_in(vault.path()).unwrap();
+        let backup = staging.path().join("笔记.md");
+        fs::write(&backup, "原文").unwrap();
+        let message =
+            put_back_domain_note(staging, &backup, &target, "没有写入\nos error 5".into());
+        (backup, message)
+    };
+    let (backup, message) = put_back();
+    assert_eq!(message, "没有写入\nos error 5");
+    assert_eq!(fs::read_to_string(&target).unwrap(), "原文");
+    assert!(!backup.exists());
+
+    fs::write(&target, "别处新写的").unwrap();
+    let (backup, message) = put_back();
+    let first = message.lines().next().unwrap();
+    assert_eq!(
+        first,
+        format!("没有写入。另一份已保留在「{}」。", backup.display())
+    );
+    assert_eq!(fs::read_to_string(&backup).unwrap(), "原文");
+    assert_eq!(fs::read_to_string(&target).unwrap(), "别处新写的");
 }
 
 #[cfg(windows)]

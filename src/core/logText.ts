@@ -11,10 +11,18 @@ function frame(line: string): string | null {
 }
 
 export function describeForLog(error: unknown): string {
-  const system = /\(os error (\d+)\)/.exec(String(error))
+  // 外壳返回的错误，系统编号在详情里
+  const detail = error instanceof Error && 'detail' in error ? String(error.detail) : ''
+  const system = /\(os error (\d+)\)/.exec(`${String(error)} ${detail}`)
   const number = system ? ` os error ${system[1]}` : ''
   if (!(error instanceof Error)) return `${typeof error}${number}`
   const code = 'code' in error && typeof error.code === 'string' ? ` ${error.code}` : ''
-  const frames = (error.stack ?? '').split('\n').map(frame).filter(Boolean).slice(0, 12)
+  // 有的系统会把错误原文写在堆栈开头，先去掉
+  const frames = (error.stack ?? '')
+    .replace(error.message, () => '')
+    .split('\n')
+    .map(frame)
+    .filter(Boolean)
+    .slice(0, 12)
   return [`${error.name}${code}${number}`, ...frames].join(' | ').slice(0, MAX)
 }

@@ -56,7 +56,8 @@ export function alignListIndent(src: string, item: RegExp, step: number): { line
   }
   let fence: { mark: string; lead: string; width: number; target: number } | undefined
   let blank = false
-  let owner: { raw: number; cut: number; moved: number; shift?: number } | undefined
+  // 当前这一行外面的各层列表项：原来的缩进、下面的内容会切掉多少、自己移了多少、内容再左移多少
+  const owners: { raw: number; cut: number; moved: number; shift?: number }[] = []
   // 编号项各层的缩进：原文里的，和整理后的
   const levels: { raw: number; to: number }[] = []
   for (let i = 0; i < lines.length; i++) {
@@ -83,7 +84,19 @@ export function alignListIndent(src: string, item: RegExp, step: number): { line
       if (new RegExp(`^ {0,3}${fence.mark}+\\s*$`).test(body)) fence = undefined
       continue
     }
+    // 回到外层时，接着用外层的移法，同级的内容才会对齐
+    let left: (typeof owners)[number] | undefined
+    while (owners.length && owners.at(-1)!.raw >= width) left = owners.pop()
+    if (!marker && !owners.length && left) owners.push(step === 1 ? left : { ...left, moved: 0 })
+    const owner = owners.at(-1)
     let aligned = width
+    if (owner && width) {
+      // 列表项下面的内容，官方只把第一行的缩进去干净，后面几行会多出空格、错开一层，太深的还会被当成代码。
+      // 整体左移，让第一行正好对齐到会切掉的宽度
+      const w = Math.max(1, width + owner.moved)
+      owner.shift ??= Math.max(0, w - owner.cut)
+      aligned = Math.max(Math.min(w, owner.cut), w - owner.shift)
+    }
     if (marker) {
       if (step === 1) {
         // 比上一层浅、又不和任何一层对齐的，算最近那一层的同级项
@@ -91,27 +104,19 @@ export function alignListIndent(src: string, item: RegExp, step: number): { line
         while (levels.length && levels.at(-1)!.raw > width) last = levels.pop()
         if (last && levels.at(-1)?.raw !== width) levels.push({ raw: width, to: last.to })
         else if (levels.at(-1)?.raw !== width)
-          levels.push({ raw: width, to: Math.max(width, (levels.at(-1)?.to ?? -1) + 1) })
+          levels.push({ raw: width, to: Math.max(aligned, (levels.at(-1)?.to ?? -1) + 1) })
         aligned = levels.at(-1)!.to
       }
       // 先凑成倍数再记下移了多少，下面的内容才会跟着移
       aligned = Math.ceil(aligned / step) * step
-      owner = { raw: width, cut: aligned + marker[2].length, moved: aligned - width }
-    } else if (owner && width) {
-      // 列表项下面的内容，官方只把第一行的缩进去干净，后面几行会多出空格、错开一层，太深的还会被当成代码。
-      // 整体左移，让第一行正好对齐到会切掉的宽度
-      // 不比待办深的内容属于上一层，从这一行起都不跟着移
-      if (step !== 1 && width <= owner.raw) owner.moved = 0
-      const w = Math.max(1, width + owner.moved)
-      owner.shift ??= Math.max(0, w - owner.cut)
-      aligned = Math.max(Math.min(w, owner.cut), w - owner.shift)
+      owners.push({ raw: width, cut: aligned + marker[2].length, moved: aligned - width })
     }
     aligned = Math.ceil(aligned / step) * step
     const text = expanded.slice(marker ? marker[0].length : width)
     const mark = /^(`{3,}|~{3,})/.exec(text)?.[1]
     if (mark && marker) {
       // 「1. ```」「- [ ] ```」官方会当成普通文字，挪到下一行才认得出是代码块
-      const target = Math.ceil(owner!.cut / step) * step
+      const target = Math.ceil(owners.at(-1)!.cut / step) * step
       push(' '.repeat(aligned) + expanded.slice(width, marker[0].length), i)
       push(' '.repeat(target) + text, i)
       const far = marker[0].length

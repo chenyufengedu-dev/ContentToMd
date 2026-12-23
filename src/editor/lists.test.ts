@@ -591,4 +591,38 @@ describe('混着套的列表里，后面的内容不丢', () => {
     editor.commands.insertContent('改')
     expect(shape(open(save()).editor)).toBe(shape(editor))
   })
+
+  const UNITS = [
+    ['2 格', '  '],
+    ['3 格', '   '],
+    ['4 格', '    '],
+    ['Tab', '\t'],
+  ] as const
+  const deep = UNITS.flatMap(([size, unit]) =>
+    ['- [ ]', '1.'].flatMap((outer) =>
+      ['-', '1.'].flatMap((middle) => ['- [ ]', '1.'].map((inner) => [size, outer, middle, inner, unit] as const)),
+    ),
+  )
+    // 编号里的内容要空 3 格以上才算下一层；外层和最里层都是编号时，官方会把最里层提到外层，另记
+    .filter(([size, outer, middle]) => size !== '2 格' || (outer !== '1.' && middle !== '1.'))
+    .filter(([, outer, , inner]) => outer !== '1.' || inner !== '1.')
+  it.each(deep)(
+    '每层缩进 %s：「%s」下面的「%s」夹着更深的「%s」，后面的同级项不错层',
+    (_size, outer, middle, inner, unit) => {
+      const md = `${outer} 任务\n${unit}${middle} 甲\n${unit}${middle} 乙\n${unit}${unit}${inner} 子\n${unit}${middle} 丙\n${outer} 末`
+      const { editor, save } = open(md)
+      const kind = (mark: string) =>
+        mark === '- [ ]' ? ['taskList', 'taskItem'] : [mark === '-' ? 'bulletList' : 'orderedList', 'listItem']
+      const [oList, oItem] = kind(outer)
+      const [mList, mItem] = kind(middle)
+      const [iList, iItem] = kind(inner)
+      const p = (text: string) => `paragraph("${text}")`
+      const expected = (last: string) =>
+        `${oList}(${oItem}(${p('任务')}, ${mList}(${mItem}(${p('甲')}), ${mItem}(${p('乙')}, ${iList}(${iItem}(${p('子')}))), ${mItem}(${p('丙')}))), ${oItem}(${p(last)}))`
+      expect(shape(editor)).toContain(expected('末'))
+      cursorBefore(editor, '末')
+      editor.commands.insertContent('改')
+      expect(shape(open(save()).editor)).toContain(expected('改末'))
+    },
+  )
 })
