@@ -778,6 +778,42 @@ describe('外部笔记只加标签时，其余内容逐字保留', () => {
     expect(saved).toBe(original.replace('tags: ["读书"]', 'tags: ["读书", "新标签"]'))
   })
 
+  it.each([
+    ['属性区是空的', '---\n---\n', '---\ntags: ["新标签"]\n---\n'],
+    ['结尾的 --- 后面有空格', '---\ntitle: 笔记\n--- \n', '---\ntitle: 笔记\ntags: ["新标签"]\n--- \n'],
+  ])('%s，正文里又有分隔线时，正文不重复，标签写进属性区', (_name, head, savedHead) => {
+    const content = '\n甲\n\n---\n\n乙\n'
+    expect(saveWithNewTag(head + content, { title: '笔记', tags: [], content })).toBe(savedHead + content)
+  })
+
+  it('标签列表中间夹着备注时，换掉整个列表，备注留下', () => {
+    const original = '---\ntitle: 笔记\ntags:\n  - a\n# 备注\n\n  - c\n# 类型说明\ntype: book\n---\n\n正文\n'
+    expect(saveWithNewTag(original, { title: '笔记', kind: 'book', tags: ['a', 'c'], content: '\n正文\n' })).toBe(
+      '---\ntitle: 笔记\ntags: ["a", "c", "新标签"]\n# 备注\n# 类型说明\ntype: book\n---\n\n正文\n',
+    )
+  })
+
+  it('标签写成跨行方括号时，换掉整个列表', () => {
+    const original = '---\ntags: [\n  a,\n  c\n]\ntype: book\n---\n\n正文\n'
+    expect(saveWithNewTag(original, { title: '笔记', kind: 'book', tags: ['a', 'c'], content: '\n正文\n' })).toBe(
+      '---\ntags: ["a", "c", "新标签"]\ntype: book\n---\n\n正文\n',
+    )
+  })
+
+  it('Windows 换行的笔记加标签后仍是 Windows 换行，附件区再次打开仍认得出', () => {
+    const original =
+      '---\r\ntitle: 笔记\r\ntags: ["读书"]\r\n---\r\n\r\n正文\r\n第二行\r\n\r\n' +
+      '<!-- contenttomd-attachments -->\r\n## 附件\r\n- [a.pdf](<../附件/2026-12/a.pdf>)\r\n'
+    const content = original.slice(original.indexOf('---\r\n\r\n') + 5)
+    expect(parseNoteBody(content)).toMatchObject({
+      body: '正文\r\n第二行',
+      attachments: ['../附件/2026-12/a.pdf'],
+    })
+    expect(saveWithNewTag(original, { title: '笔记', content })).toBe(
+      original.replace('tags: ["读书"]', 'tags: ["读书", "新标签"]'),
+    )
+  })
+
   it('官方剪藏插件存的笔记（author 为列表）加标签保存后其余内容逐字相同', () => {
     const original = [
       '---',

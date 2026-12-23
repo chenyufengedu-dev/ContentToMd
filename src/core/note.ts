@@ -374,16 +374,34 @@ function sameStringList(a: string[], b: string[]): boolean {
   return a.length === b.length && a.every((item, index) => item === b[index])
 }
 
+/**
+ * 拆出属性区，判断方法和外壳的 split_frontmatter（main.rs）一致：从第二行起，第一行去掉行尾空白后是 --- 的就是结尾。
+ * 空属性区、结尾带空格都要认得，否则会把正文里的分隔线当成结尾，把正文重复写进文件
+ */
+function splitFrontmatter(text: string): { open: string; lines: string[]; close: string } | null {
+  const open = /^\uFEFF*---\r?\n/.exec(text)?.[0]
+  if (!open) return null
+  const lines = text.slice(open.length).split('\n')
+  const end = lines.findIndex((line) => line.trimEnd() === '---')
+  if (end < 0) return null
+  return {
+    open: open.trimEnd(),
+    lines: lines.slice(0, end).map((line) => line.replace(/\r$/, '')),
+    close: lines[end].replace(/\r$/, ''),
+  }
+}
+
 /** 在原有 YAML 属性区里只替换真正改动过的键，保留原有键顺序、引号、注释和未知字段 */
 function patchFrontmatter(d: NoteDraft, m: NoteMeta): string | null {
   if (!m.originalText || !m.originalDraft) return null
-  const match = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(m.originalText)
-  if (!match) return null
-  const raw = match[1]
-  if (raw.trimStart().startsWith('{')) return null
+  const fm = splitFrontmatter(m.originalText)
+  if (!fm) return null
+  const rawLines = fm.lines
+  if (rawLines.join('\n').trimStart().startsWith('{')) return null
 
-  const rawLines = raw.split(/\r?\n/)
-  const isContinuation = (line: string) => /^[ \t]+\S/.test(line) || /^-(?:\s|$)/.test(line)
+  const isContinuation = (line: string) => /^[ \t]+\S/.test(line) || /^(?:-(?:\s|$)|[\]}])/.test(line)
+  // 列表中间可以夹空行和顶格备注，后面还有列表内容时，它们属于同一个属性
+  const isGap = (line: string) => /^(?:\s*$|#)/.test(line)
   const blocks: { key?: string; lines: string[] }[] = []
   let i = 0
   while (i < rawLines.length) {
@@ -400,9 +418,9 @@ function patchFrontmatter(d: NoteDraft, m: NoteMeta): string | null {
       if (isContinuation(rawLines[i])) {
         lines.push(rawLines[i])
         i++
-      } else if (/^\s*$/.test(rawLines[i])) {
+      } else if (isGap(rawLines[i])) {
         let peek = i + 1
-        while (peek < rawLines.length && /^\s*$/.test(rawLines[peek])) peek++
+        while (peek < rawLines.length && isGap(rawLines[peek])) peek++
         if (peek < rawLines.length && isContinuation(rawLines[peek])) {
           while (i < peek) lines.push(rawLines[i++])
         } else break
@@ -431,18 +449,19 @@ function patchFrontmatter(d: NoteDraft, m: NoteMeta): string | null {
   const next = blocks.filter((b) => b.key !== 'extract_texts')
   for (const { key, line, addIfMissing } of updates) {
     const existing = next.find((b) => b.key === key)
-    if (existing) existing.lines = [line]
+    // 值整个换掉，夹在中间的顶格备注留下
+    if (existing) existing.lines = [line, ...existing.lines.slice(1).filter((l) => l.startsWith('#'))]
     else if (addIfMissing) next.push({ key, lines: [line] })
   }
-  return ['---', ...next.flatMap((b) => b.lines), '---'].join('\n')
+  return [fm.open, ...next.flatMap((b) => b.lines), fm.close].join('\n')
 }
 
 /** 属性区（YAML）里出现的顶层键；没有属性区返回 []，属性区是 JSON 等读不出键的写法时返回 undefined */
 export function frontmatterKeys(text: string): string[] | undefined {
-  const fm = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text)
+  const fm = splitFrontmatter(text)?.lines.join('\n')
   if (!fm) return []
-  if (fm[1].trimStart().startsWith('{')) return undefined
-  return [...fm[1].matchAll(/^["']?([^\s:"'#-][^:"']*)["']?\s*:/gm)].map((m) => m[1].trim())
+  if (fm.trimStart().startsWith('{')) return undefined
+  return [...fm.matchAll(/^["']?([^\s:"'#-][^:"']*)["']?\s*:/gm)].map((m) => m[1].trim())
 }
 
 /**
@@ -611,7 +630,10 @@ export function buildMarkdown(d: NoteDraft, m: NoteMeta, images: NoteImage[] = [
     })
     parts.push(['<!-- contenttomd-attachments -->', '## 附件', ...links].join('\n'))
   }
-  return parts.join('\n\n') + '\n'
+  const md = parts.join('\n\n') + '\n'
+  // 原文件全用 Windows 换行时照旧，不把一篇笔记写成两种换行混用
+  const original = m.originalText ?? ''
+  return /\r\n/.test(original) && !/(?:^|[^\r])\n/.test(original) ? md.replace(/\r?\n/g, '\r\n') : md
 }
 
 const SOURCE_TYPES: SourceType[] = ['文字', '图片', '音频', '视频', '文档']
@@ -661,8 +683,7 @@ export function numberedNote(md: string, title: string, stem: string, path: stri
 /** 外壳 read_note 的结果。类型、整理方式不认识（别的程序写的笔记）时按文字、要点提炼算 */
 export function parseNoteFile(raw: unknown) {
   const f = NoteFileSchema.parse(raw)
-  const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(f.originalText)?.[1]
-  const appNote = /^schema:\s*1\s*$/m.test(frontmatter ?? '')
+  const appNote = !!splitFrontmatter(f.originalText)?.lines.some((line) => /^schema:\s*1\s*$/.test(line))
   return {
     ...f,
     title: appNote ? noteTitle(f.title, f.stem) : f.title,
@@ -688,11 +709,11 @@ export function parseNoteBody(content: string): {
   attachments: string[]
 } {
   const footer =
-    /(?:^|\n)<!-- contenttomd-attachments -->\n## 附件\n((?:- \[.*\]\(<(?:\.\.\/)?附件\/[^>\n]+>\)\n?)+)\s*$/.exec(
+    /(?:^|\n)<!-- contenttomd-attachments -->\r?\n## 附件\r?\n((?:- \[.*\]\(<(?:\.\.\/)?附件\/[^>\n]+>\)(?:\r?\n|$))+)\s*$/.exec(
       content,
     )
   const attachments = footer
-    ? [...footer[1].matchAll(/\(<((?:\.\.\/)?附件\/[^>\n]+)>\)$/gm)].map((match) => match[1])
+    ? [...footer[1].matchAll(/\(<((?:\.\.\/)?附件\/[^>\n]+)>\)\r?$/gm)].map((match) => match[1])
     : []
   if (footer) content = content.slice(0, footer.index)
   // 分隔符也留下，正文部分直接拼回，避免压缩代码块内的空行。
