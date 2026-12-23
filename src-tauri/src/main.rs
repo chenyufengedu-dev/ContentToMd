@@ -331,6 +331,9 @@ fn is_legacy_default_prompt(name: &str, current: &str) -> bool {
                 || hash == "c8859d79d7076ca727a8a3e8e11e191493d2d9436631275f54294eff3488e4f3"
                 // 调整生成顺序前，开发版实际写入的通用指令。
                 || hash == "c25a979925ea75396cc792c0cc19ff27380996507d12ea05aee7444c207b5a2f"
+                // 摘要限字数前，1.3.0～1.3.2 写入的，以及开发版的过渡写法。
+                || hash == "1fb104ed100cb0e659e01fe67fad7f2649789a66b1538c85a163d6ce9006105d"
+                || hash == "eef8f5c3df31a0b1e6c65b073f01d990a6b726403f2696f4577a415d349514b7"
         }
         "要点提炼" => {
             hash == "3884cd8193714d21df9fa1014a6e8fe28397636670288bbb87a87f1417730467"
@@ -4459,6 +4462,38 @@ mod tests {
         assert!(!is_legacy_default_prompt(
             "_通用",
             include_str!("../../src/prompts/_通用.md")
+        ));
+    }
+
+    /// 1.3.2 写进数据目录的通用指令只差摘要一行，升级后要换成新的；用户改过的不动
+    #[test]
+    fn upgrades_common_prompt_saved_by_1_3() {
+        let current = include_str!("../../src/prompts/_通用.md")
+            .replace("\r\n", "\n")
+            .replace(
+                "{{领域建议}}",
+                include_str!("../../src/prompts/_领域建议.md").trim(),
+            )
+            .replace(
+                "{{表述规则}}",
+                include_str!("../../src/prompts/_表述规则.md").trim(),
+            );
+        let saved: Vec<&str> = current
+            .split('\n')
+            .map(|line| {
+                if line.starts_with("- summary：") {
+                    "- summary：用一句话概括完整内容，保留改变结论的例外，写清哪种情况对应哪种结果"
+                } else {
+                    line
+                }
+            })
+            .collect();
+        let saved = saved.join("\n");
+        assert!(is_legacy_default_prompt("_通用", &saved));
+        assert!(!is_legacy_default_prompt("_通用", &current));
+        assert!(!is_legacy_default_prompt(
+            "_通用",
+            &format!("{saved}自定义")
         ));
     }
 
