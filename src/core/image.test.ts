@@ -71,22 +71,80 @@ describe('regionToRect', () => {
   })
 })
 
+/** 仿手机截图 540×1200：顶部状态栏和导航栏，五行正文，底部按钮栏。每行字之间都有空隙 */
+function phone() {
+  const im = img(540, 1200, WHITE)
+  const text = (y: number, h: number, x0: number, x1: number) => {
+    for (let x = x0; x < x1; x += 12)
+      for (let dy = 0; dy < h; dy++)
+        for (let dx = 0; dx < 8; dx++) im.data.set([30, 30, 30, 255], ((y + dy) * 540 + x + dx) * 4)
+  }
+  const divider = (y: number) => {
+    for (let x = 0; x < 540; x++) im.data.set([225, 225, 225, 255], (y * 540 + x) * 4)
+  }
+  text(15, 16, 30, 510) // 状态栏
+  text(72, 22, 200, 340) // 导航标题，离正文很近，靠分隔线区分
+  divider(100)
+  for (const y of [130, 170, 210, 270, 310]) text(y, 22, 40, 500)
+  divider(1120)
+  text(1145, 24, 60, 480) // 底部按钮
+  return im
+}
+const box = (x: number, y: number, right: number, bottom: number) => [
+  x / 540,
+  y / 1200,
+  (right - x) / 540,
+  (bottom - y) / 1200,
+]
+/** 正文在 x 40～504、y 130～332；四周留 8 像素（短边的 1.5%） */
+const BODY = { x: 32, y: 122, w: 480, h: 218 }
+
 describe('autoCrop', () => {
   it('先用 AI 给的主体区域，再去掉区域里的纯色边', () => {
     // 顶部 10 行是“状态栏”（红色），下面白底上有一块主体
     const im = img(100, 100, WHITE, { x: 0, y: 0, w: 100, h: 10, c: RED })
     for (let y = 40; y < 70; y++) for (let x = 20; x < 80; x++) im.data.set([20, 20, 20, 255], (y * 100 + x) * 4)
-    expect(autoCrop(im, [0, 0.15, 1, 0.85])).toEqual({ x: 20, y: 40, w: 60, h: 30 })
+    expect(autoCrop(im, [0, 0.15, 1, 0.85])).toEqual({ x: 18, y: 38, w: 64, h: 34 })
   })
 
-  it('没有 AI 区域时只去纯色边', () => {
-    const im = img(50, 50, WHITE, { x: 5, y: 5, w: 10, h: 10, c: RED })
-    expect(autoCrop(im, undefined)).toEqual({ x: 5, y: 5, w: 10, h: 10 })
+  it('没有 AI 区域时只去纯色边，四周同样留白', () => {
+    const im = img(200, 200, WHITE, { x: 50, y: 50, w: 100, h: 60, c: RED })
+    expect(autoCrop(im, undefined)).toEqual({ x: 47, y: 47, w: 106, h: 66 })
   })
 
   it('裁完几乎没变时返回 null，表示不用裁', () => {
     const im = img(50, 50, RED)
     expect(autoCrop(im, undefined)).toBeNull()
+  })
+
+  it('框正好时去掉状态栏、导航栏和底部按钮', () => {
+    expect(autoCrop(phone(), box(0, 110, 540, 1100))).toEqual(BODY)
+  })
+
+  it.each([
+    ['少框了最后一行', box(0, 110, 540, 300)],
+    ['少框了最后一段', box(0, 110, 540, 250)],
+    ['从最后一行中间切过', box(0, 110, 540, 320)],
+    ['少框了第一行', box(0, 160, 540, 1100)],
+    ['左右两边切掉了字', box(60, 110, 480, 1100)],
+  ])('%s时向外扩到完整的正文，不带上按钮栏', (_, region) => {
+    expect(autoCrop(phone(), region)).toEqual(BODY)
+  })
+
+  it('框正好停在另一块内容的边上时，不把那一块带进来', () => {
+    const im = phone()
+    // 正文下面隔着大片空白，有一张推荐图片
+    for (let y = 700; y < 780; y++)
+      for (let x = 40; x < 500; x++) if ((x + y) % 2) im.data.set([20, 20, 90, 255], (y * 540 + x) * 4)
+    expect(autoCrop(im, box(0, 110, 540, 700))).toEqual(BODY)
+  })
+
+  it('框从照片中间切过、外面又没有空白时，这一边不裁', () => {
+    // 白色导航栏下面是一张铺到底的照片
+    const im = img(200, 400, WHITE, { x: 0, y: 40, w: 200, h: 360, c: RED })
+    for (let y = 40; y < 400; y++)
+      for (let x = y % 2; x < 200; x += 2) im.data.set([20, 20, 90, 255], (y * 200 + x) * 4)
+    expect(autoCrop(im, [0, 0.1, 1, 0.6])).toEqual({ x: 0, y: 37, w: 200, h: 363 })
   })
 })
 

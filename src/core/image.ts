@@ -23,23 +23,22 @@ export interface Pixels {
 /** 和参考颜色相差不超过这个值（各通道之和）算同一种颜色，容忍压缩噪点 */
 const TOLERANCE = 30
 
+const near = ({ data }: Pixels, p: number, ref: number) =>
+  Math.abs(data[p] - data[ref]) + Math.abs(data[p + 1] - data[ref + 1]) + Math.abs(data[p + 2] - data[ref + 2]) <=
+  TOLERANCE
+
 /**
  * 在 rect 里从四边往里收，去掉纯色（或接近纯色）的边。
  * 边的颜色取 rect 的角：上边和左边看左上角，下边和右边看右下角
  */
 export function trimUniformEdges(im: Pixels, rect: Rect): Rect {
   const at = (x: number, y: number) => (y * im.width + x) * 4
-  const near = (p: number, ref: number) =>
-    Math.abs(im.data[p] - im.data[ref]) +
-      Math.abs(im.data[p + 1] - im.data[ref + 1]) +
-      Math.abs(im.data[p + 2] - im.data[ref + 2]) <=
-    TOLERANCE
   const rowIs = (y: number, x0: number, x1: number, ref: number) => {
-    for (let x = x0; x < x1; x++) if (!near(at(x, y), ref)) return false
+    for (let x = x0; x < x1; x++) if (!near(im, at(x, y), ref)) return false
     return true
   }
   const colIs = (x: number, y0: number, y1: number, ref: number) => {
-    for (let y = y0; y < y1; y++) if (!near(at(x, y), ref)) return false
+    for (let y = y0; y < y1; y++) if (!near(im, at(x, y), ref)) return false
     return true
   }
   const tl = at(rect.x, rect.y)
@@ -70,13 +69,95 @@ export function regionToRect(region: unknown, width: number, height: number): Re
   return { x, y, w: Math.round(x1 * width) - x, h: Math.round(y1 * height) - y }
 }
 
+/** 一行（或一列）在 [from, to) 之间是纯色时，返回它第一个像素的位置；有内容时返回 null */
+type Blank = (line: number) => number | null
+const blankRows =
+  (im: Pixels, from: number, to: number): Blank =>
+  (y) => {
+    const ref = (y * im.width + from) * 4
+    for (let p = ref + 4; p < (y * im.width + to) * 4; p += 4) if (!near(im, p, ref)) return null
+    return ref
+  }
+const blankColumns =
+  (im: Pixels, from: number, to: number): Blank =>
+  (x) => {
+    const ref = (from * im.width + x) * 4
+    for (let y = from + 1; y < to; y++) if (!near(im, (y * im.width + x) * 4, ref)) return null
+    return ref
+  }
+
+/** 漏掉的内容最远找到框外多少（占这个方向总长的比例），再远就当作 AI 有意不要的 */
+const REACH = 0.08
+/** 空隙不超过短边的这个比例，才算紧挨着（手机截图里约等于段落间距） */
+const MAX_GAP = 0.08
+/** 裁剪后四周留的空白，占短边的比例 */
+const MARGIN = 0.015
+
 /**
- * 自动裁剪：先用 AI 给出的主体区域（去掉状态栏、App 界面），再去掉区域里的纯色边。
- * 裁掉的不到 2% 时返回 null，表示不用裁
+ * AI 估的框常偏小几行，照着裁会丢正文。把 [start, end) 的两头向外扩到空白处：
+ * 切在内容中间的，扩到这块内容结束；外面紧挨着还有内容的，一起包进来。
+ * 空隙太大，或隔着分隔线、换了底色，就是另一块界面，不包进来。
+ * 分不清时宁可多留一点导航栏，也不丢正文
+ */
+function growToBlank(im: Pixels, blank: Blank, start: number, end: number, size: number): [number, number] {
+  const maxGap = MAX_GAP * Math.min(im.width, im.height)
+  /** inner 是框里最靠边的一条，limit 是图片外的第一条 */
+  const grow = (inner: number, step: 1 | -1, limit: number) => {
+    let edge = inner + step
+    if (blank(inner) === null) while (edge !== limit && blank(edge) === null) edge += step
+    let last = edge - step
+    while (last !== inner - (end - start) * step && blank(last) !== null) last -= step
+    for (;;) {
+      let next = last + step
+      const background = next === limit ? null : blank(next)
+      if (background === null) return edge
+      while (next !== limit) {
+        const ref = blank(next)
+        if (ref === null) break
+        if (!near(im, ref, background)) return edge
+        next += step
+      }
+      if (next === limit || Math.abs(next - last) - 1 > maxGap) return edge
+      while (next !== limit && blank(next) === null) next += step
+      if (Math.abs(next - inner) > REACH * size) return edge
+      edge = next
+      last = next - step
+    }
+  }
+  return [grow(start, -1, -1) + 1, grow(end - 1, 1, size)]
+}
+
+/** 向外留一点空白；碰到内容、分隔线或别的底色就停 */
+function addMargin(im: Pixels, blank: Blank, start: number, end: number, size: number): [number, number] {
+  const margin = Math.round(MARGIN * Math.min(im.width, im.height))
+  const pad = (edge: number, step: 1 | -1, limit: number) => {
+    const background = edge === limit ? null : blank(edge)
+    if (background === null) return edge
+    for (let i = 0; i < margin && edge !== limit; i++, edge += step) {
+      const ref = blank(edge)
+      if (ref === null || !near(im, ref, background)) break
+    }
+    return edge
+  }
+  return [pad(start - 1, -1, -1) + 1, pad(end, 1, size)]
+}
+
+type FitSides = (im: Pixels, blank: Blank, start: number, end: number, size: number) => [number, number]
+function fitRect(im: Pixels, r: Rect, fit: FitSides): Rect {
+  const [top, bottom] = fit(im, blankRows(im, r.x, r.x + r.w), r.y, r.y + r.h, im.height)
+  const [left, right] = fit(im, blankColumns(im, top, bottom), r.x, r.x + r.w, im.width)
+  return { x: left, y: top, w: right - left, h: bottom - top }
+}
+
+/**
+ * 自动裁剪：先用 AI 给出的主体区域（去掉状态栏、App 界面），补上被它漏掉的内容，
+ * 再去掉区域里的纯色边，四周留一点空白。裁掉的不到 2% 时返回 null，表示不用裁
  */
 export function autoCrop(im: Pixels, aiRegion: unknown): Rect | null {
   const full = { x: 0, y: 0, w: im.width, h: im.height }
-  const r = trimUniformEdges(im, regionToRect(aiRegion, im.width, im.height) ?? full)
+  const region = regionToRect(aiRegion, im.width, im.height)
+  const body = trimUniformEdges(im, region ? fitRect(im, region, growToBlank) : full)
+  const r = fitRect(im, body, addMargin)
   return r.w * r.h >= full.w * full.h * 0.98 ? null : r
 }
 
