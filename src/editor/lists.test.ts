@@ -407,3 +407,131 @@ describe('不带空格的空编号和空的子列表', () => {
     },
   )
 })
+
+describe('混着套的列表里，后面的内容不丢', () => {
+  const text = (md: string) => {
+    const { editor, baseline, save } = open(md)
+    expect(baseline).not.toBeNull()
+    expect(save()).toBe(md)
+    return editor.state.doc.textContent.replace(/\s/g, '')
+  }
+  const editKeeps = (md: string) => {
+    const { editor, save } = open(md)
+    cursorBefore(editor, '戊')
+    editor.commands.insertContent('改')
+    expect(shape(open(save()).editor)).toBe(shape(editor))
+  }
+
+  it.each([
+    [
+      '待办里的编号子项',
+      '- [ ] 甲\n    1. ```js\n       码\n       ```\n        1. 子\n    2. 乙\n- [ ] 戊',
+      '甲码子乙戊',
+    ],
+    ['待办里的编号子项，缩进 2 格', '- [ ] 甲\n  1. ```js\n     码\n     ```\n  2. 乙\n- [ ] 戊', '甲码乙戊'],
+    ['编号里的圆点子项', '1. 甲\n   - ```js\n     码\n     ```\n   - 乙\n2. 戊', '甲码乙戊'],
+    [
+      '待办里的圆点子项，后面有 Tab 说明',
+      '- [ ] 甲\n\t- ```js\n\t  码\n\t  ```\n- [ ] 戊\n\t说明文字',
+      '甲码戊说明文字',
+    ],
+    ['待办后面直接跟代码块', '- [ ] ```js\n  码\n  ```\n- [ ] 戊\n\t说明文字', '码戊说明文字'],
+    ['待办后面直接跟代码块，代码缩进 6 格', '- [ ] ```js\n      码\n      ```\n- [ ] 戊', '码戊'],
+  ])('%s一开头就是代码块', (_name, md, expected) => {
+    expect(text(md)).toBe(expected)
+    expect(shape(open(md).editor)).toContain('codeBlock("码")')
+    editKeeps(md)
+  })
+
+  it('子项一开头是代码块时，后面的同级项还是同一层', () => {
+    const { editor } = open('- [ ] 甲\n  1. ```js\n     码\n     ```\n  2. 乙')
+    expect(shape(editor)).toContain('orderedList(listItem(paragraph, codeBlock("码")), listItem(paragraph("乙")))')
+  })
+
+  it.each([
+    ['第一项多一个空格', ' 1. 甲\n2. 乙\n3. 戊', '甲乙戊'],
+    ['子项前深后浅', '1. 甲\n      1. 子\n   2. 丑\n2. 戊', '甲子丑戊'],
+    ['前深后浅，下面带代码', '  1. 甲\n     ```\n     码\n     ```\n1. 戊\n   ```\n   块\n   ```', '甲码戊块'],
+  ])('编号列表%s，一项都不少', (_name, md, expected) => {
+    expect(text(md)).toBe(expected)
+    editKeeps(md)
+  })
+
+  it('编号子项前深后浅时，再下一层和里面的圆点子项层级不变', () => {
+    const { editor } = open('1. 甲\n      1. 子\n   2. 丑\n     1. 孙\n   3. 寅\n      - 圆\n        - 点\n2. 戊')
+    expect(shape(editor)).toContain(
+      'orderedList(listItem(paragraph("子")), listItem(paragraph("丑"), orderedList(listItem(paragraph("孙")))), listItem(paragraph("寅"), bulletList(listItem(paragraph("圆"), bulletList(listItem(paragraph("点")))))))',
+    )
+  })
+
+  it('编号后面直接跟代码块、用 Tab 缩进时，代码不多出空格', () => {
+    expect(shape(open('1. ```js\n\t外\n\t  内\n\t```\n2. 戊').editor)).toContain('codeBlock("外\\n  内")')
+  })
+
+  it.each([
+    ['列表外', '````md\n```js\n码\n```\n````\n\n戊'],
+    ['列表里', '- 甲\n  ````md\n  ```js\n  码\n  ```\n  ````\n- 戊'],
+  ])('%s的代码块里自己有 ```，改后不会断成几块', (_name, md) => {
+    const { editor, save } = open(md)
+    expect(shape(editor)).toContain('codeBlock("```js\\n码\\n```")')
+    cursorBefore(editor, '```js\n码\n```')
+    editor.commands.insertContent('改')
+    expect(save()).toContain('````md')
+    expect(shape(open(save()).editor)).toBe(shape(editor))
+  })
+
+  it('待办后面直接跟代码块，代码自己的缩进不变', () => {
+    expect(shape(open('- [ ] ```js\n  外\n    内\n  ```').editor)).toContain('codeBlock("外\\n  内")')
+    expect(shape(open('- [ ] ```js\n      外\n        内\n      ```').editor)).toContain('codeBlock("外\\n  内")')
+  })
+
+  it('编号列表的代码块里有「1. 」开头的行，代码块不被拆开', () => {
+    const md = '1. 甲\n   ```\n   1. 第一\n     a. 小\n   2. 第二\n   ```\n2. 戊'
+    expect(shape(open(md).editor)).toContain('codeBlock("1. 第一\\n  a. 小\\n2. 第二")), listItem(paragraph("戊"))')
+    editKeeps(md)
+  })
+
+  it.each([
+    ['代码块', '- 甲\n  ```\n  码\n  ```\n  **粗** ![图](a.png)\n- 戊'],
+    ['子列表', '- 甲\n  - 子\n\n  **粗** ![图](a.png)\n- 戊'],
+    ['开头的代码块', '- ```\n  码\n  ```\n  **粗** ![图](a.png)\n- 戊'],
+  ])('列表项里%s后面紧跟的粗体和图片，改后不写坏', (_name, md) => {
+    const { editor, save } = open(md)
+    expect(() => editor.state.doc.check()).not.toThrow()
+    cursorBefore(editor, '戊')
+    editor.commands.insertContent('改')
+    expect(save()).toContain('**粗** ![图](a.png)')
+    expect(shape(open(save()).editor)).toBe(shape(editor))
+  })
+
+  it.each([
+    '1. 甲\n   ```\n   1. 码\n   ```\n2. 戊',
+    '1. 甲\n   ```\n   1. 码\n2. 戊',
+    '- 上\n  1. 甲\n     ```\n     1. 码\n     ```\n  - [ ] 乙\n    1. ```\n       2. 码\n       ```\n- 戊',
+    '- 圆\n- [ ] 乙\n  1. 甲\n     ```\n     1. 码\n     ```\n- 戊',
+    '> 1. 甲\n>    ```\n>    1. 码\n>    ```\n>\n> 戊',
+  ])('解析时临时加的记号不留在笔记里：%j', (md) => {
+    const { editor, save } = open(md)
+    cursorBefore(editor, '戊')
+    editor.commands.insertContent('改')
+    expect(JSON.stringify(editor.getJSON()) + save()).not.toMatch(/[\uE000-\uF8FF\uFDD0-\uFDEF]/)
+  })
+
+  it.each([
+    ['图片', '![图](a.png)'],
+    ['粗体', '**粗**'],
+  ])('圆点列表下的待办，第二行是%s，改后不写坏', (_name, line) => {
+    const md = `- 上\n  - [ ] 甲\n    ${line}\n- 戊`
+    const { editor, save } = open(md)
+    cursorBefore(editor, '戊')
+    editor.commands.insertContent('改')
+    expect(save()).toContain(line)
+    expect(save()).not.toContain('\\')
+  })
+
+  it('代码行缩进比 ``` 还浅时不切掉字，空行后顶格的正文不进列表', () => {
+    expect(text('- [ ] 甲\n    ```\n  浅码\n    ```\n- [ ] 戊')).toBe('甲浅码戊')
+    const { editor } = open('1. 甲\n\n正文\n\n\t代码')
+    expect(shape(editor)).toContain('listItem(paragraph("甲"))), paragraph("正文")')
+  })
+})

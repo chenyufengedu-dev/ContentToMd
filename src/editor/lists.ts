@@ -7,12 +7,12 @@ import type {
   RenderContext,
 } from '@tiptap/core'
 import { BulletList, ListItem, OrderedList, TaskList } from '@tiptap/extension-list'
-import { Marked, Tokenizer } from 'marked'
-import { alignListIndent } from './listIndent'
+import { Lexer, Marked, Tokenizer } from 'marked'
+import { alignListIndent, dropGuard } from './listIndent'
 
 /** 「- 」后面没有内容也是一个空的列表项（Obsidian 这样写），marked 只认不带空格的「-」，会当成普通文字 */
-export const createMarked = () =>
-  new Marked({
+export function createMarked() {
+  const marked = new Marked({
     tokenizer: {
       list(src) {
         const head = /^( {0,3}[-+*])[ \t](?=\n|$)/.exec(src)
@@ -23,6 +23,18 @@ export const createMarked = () =>
       },
     },
   })
+  // 官方组件会自己新建解析器，所以在解析器收尾时去掉记号，两个入口都走它
+  class CleanLexer<P = string, R = string> extends Lexer<P, R> {
+    override lex(src: string) {
+      const tokens = super.lex(src)
+      dropGuard(tokens)
+      return tokens
+    }
+  }
+  marked.Lexer = CleanLexer
+  marked.lexer = (src, options) => new CleanLexer(options ?? marked.defaults).lex(src)
+  return marked
+}
 
 const startsEmpty = (item?: JSONContent) => item?.content?.[0]?.type === 'paragraph' && !item.content[0].content?.length
 
@@ -60,9 +72,16 @@ function trimBlock(token: MarkdownToken): MarkdownToken {
   return { ...token, tokens: text ? [{ ...lead, raw: text, text }, ...inline] : inline }
 }
 
+/** 列表项里的文字有时不带段落，图片、粗体会被当成普通文字，保存时写坏；包成段落 */
+const asParagraph = (token: MarkdownToken): MarkdownToken =>
+  token.type === 'text' && token.tokens ? { ...token, type: 'paragraph' } : token
+
 /** 「- 」后面直接换行时，内容前面会多一个空白、正文还带着缩进，都去掉后才会按正常的列表项解析 */
-const dropLeadingSpace = (item: MarkdownToken): MarkdownToken =>
-  item.tokens?.[0]?.type === 'space' ? { ...item, tokens: item.tokens.slice(1).map(trimBlock) } : item
+function cleanItem(item: MarkdownToken): MarkdownToken {
+  if (!item.tokens) return item
+  const tokens = item.tokens[0]?.type === 'space' ? item.tokens.slice(1).map(trimBlock) : item.tokens
+  return { ...item, tokens: tokens.map(asParagraph) }
+}
 
 /** 官方按整行解析列表；先整理缩进再交给它，原文按行数取回，一个字都不改 */
 function tokenizeAligned(
@@ -83,6 +102,17 @@ function tokenizeAligned(
   return { ...token, raw }
 }
 
+/** 待办下面的文字在圆点列表里不带段落，图片、粗体会被当成普通文字，保存时写坏 */
+function wrapTaskText(list: MarkdownToken): MarkdownToken {
+  const items = list.items?.map((item) => ({
+    ...item,
+    nestedTokens: (item.nestedTokens as MarkdownToken[] | undefined)?.map((t) =>
+      t.type === 'taskList' ? wrapTaskText(t) : asParagraph(t),
+    ),
+  }))
+  return { ...list, items }
+}
+
 const orderedTokenizer = OrderedList.config.markdownTokenizer!
 const taskTokenizer = TaskList.config.markdownTokenizer!
 
@@ -96,7 +126,7 @@ export const listExtensions = () => [
   BulletList.extend({
     renderMarkdown: renderList,
     parseMarkdown(token, helpers) {
-      const items = token.items?.map(dropLeadingSpace)
+      const items = token.items?.map(cleanItem)
       return completeItems(this.parent?.({ ...token, items }, helpers) as ParsedList, items)
     },
   }),
@@ -129,7 +159,7 @@ export const listExtensions = () => [
       // 官方写法把前后的空行也算进清单，多出来的空行就不显示了；留给空行自己处理
       tokenize(src, tokens, lexer) {
         const token = tokenizeAligned(taskTokenizer, /^([ \t]*)([-+*])[ \t]+\[[ xX]\][ \t]+/, 2, src, tokens, lexer)
-        return token && { ...token, raw: token.raw.replace(/(?:\n[ \t]*)+$/, '') }
+        return token && { ...wrapTaskText(token), raw: token.raw.replace(/(?:\n[ \t]*)+$/, '') }
       },
     },
   }),

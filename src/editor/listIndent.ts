@@ -14,9 +14,34 @@ function stripLead(line: string, lead: string, width: number): string {
   return expanded.slice(Math.min(width, expanded.length - expanded.trimStart().length))
 }
 
+/** 代码里长得像编号项的行前面加的记号，免得官方把代码块拆成列表；整篇解析完由 dropGuard 去掉。这个字符 Unicode 规定不用于正常文字 */
+const GUARD = '\uFDD0'
+
+/** 一行开头连续的列表符号，如「- 」「1. 」「- [ ] 」 */
+const MARKERS = /^(?:(?:[-+*]|\w+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)+/
+
+/** 整篇解析完后去掉记号。要原地改：解析途中段落里的文字还没填好，复制会丢掉它们 */
+export function dropGuard(value: unknown): void {
+  if (!value || typeof value !== 'object') return
+  const node = value as Record<string, unknown>
+  for (const key of Object.keys(node)) {
+    const v = node[key]
+    if (typeof v === 'string') {
+      if (v.includes(GUARD)) node[key] = v.replaceAll(GUARD, '')
+    } else dropGuard(v)
+  }
+}
+
+/** 符号后面直接跟代码块时，下面各行去掉多少缩进：看结尾的 ``` 在哪；比符号后面还浅的，按 near 算 */
+function codeWidth(lines: string[], from: number, mark: string, near: number, far: number): number {
+  const end = lines.slice(from).find((line) => new RegExp(`^\\s*${mark}+\\s*$`).test(line))
+  const lead = end === undefined ? 0 : /^ */.exec(expandLead(end))![0].length
+  return lead >= far ? lead : near
+}
+
 /**
- * 官方解析待办和编号列表时，按固定字数切掉下面各行的缩进，遇到 Tab 或 1 个空格会把正文、代码切掉。
- * 解析前先把缩进整理成切得准的宽度；原文另外按行取回。
+ * 官方解析待办和编号列表时，按固定字数切掉下面各行的缩进，遇到 Tab 或 1 个空格会把正文、代码切掉；
+ * 编号项的缩进前深后浅时，还会漏掉其中几项。解析前先把缩进整理好；原文另外按行取回。
  * @param item 列表项的写法，第 1、2 组分别是缩进和符号
  * @param step 缩进必须是它的倍数（待办每层固定切 2 格），1 表示不要求
  * @returns 整理后的各行，以及每一行来自原文第几行
@@ -31,7 +56,9 @@ export function alignListIndent(src: string, item: RegExp, step: number): { line
   }
   let fence: { mark: string; lead: string; width: number; target: number } | undefined
   let blank = false
-  let owner: { cut: number; shift?: number } | undefined
+  let owner: { cut: number; moved: number; shift?: number } | undefined
+  // 编号项各层的缩进：原文里的，和整理后的
+  const levels: { raw: number; to: number }[] = []
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
     if (!line.trim()) {
@@ -51,30 +78,52 @@ export function alignListIndent(src: string, item: RegExp, step: number): { line
     blank = false
     if (fence) {
       const body = stripLead(line, fence.lead, fence.width)
-      push(' '.repeat(fence.target) + body, i)
+      const guard = step === 1 && item.test(body) ? GUARD : ''
+      push(' '.repeat(fence.target) + guard + body, i)
       if (new RegExp(`^ {0,3}${fence.mark}+\\s*$`).test(body)) fence = undefined
       continue
     }
     let aligned = width
-    if (marker) owner = { cut: marker[1].length + marker[2].length }
-    else if (owner && width) {
+    if (marker) {
+      if (step === 1) {
+        // 比上一层浅、又不和任何一层对齐的，算最近那一层的同级项
+        let last: { raw: number; to: number } | undefined
+        while (levels.length && levels.at(-1)!.raw > width) last = levels.pop()
+        if (last && levels.at(-1)?.raw !== width) levels.push({ raw: width, to: last.to })
+        else if (levels.at(-1)?.raw !== width)
+          levels.push({ raw: width, to: Math.max(width, (levels.at(-1)?.to ?? -1) + 1) })
+        aligned = levels.at(-1)!.to
+      }
+      owner = { cut: aligned + marker[2].length, moved: aligned - width }
+    } else if (owner && width) {
       // 列表项下面的内容，官方只把第一行的缩进去干净，后面几行会多出空格、错开一层，太深的还会被当成代码。
       // 整体左移，让第一行正好对齐到会切掉的宽度
-      owner.shift ??= Math.max(0, width - owner.cut)
-      aligned = Math.max(Math.min(width, owner.cut), width - owner.shift)
+      const w = Math.max(1, width + owner.moved)
+      owner.shift ??= Math.max(0, w - owner.cut)
+      aligned = Math.max(Math.min(w, owner.cut), w - owner.shift)
     }
     aligned = Math.ceil(aligned / step) * step
-    const text = marker ? expanded.slice(marker[0].length) : expanded.slice(width)
+    const text = expanded.slice(marker ? marker[0].length : width)
     const mark = /^(`{3,}|~{3,})/.exec(text)?.[1]
-    if (mark && marker && step === 1) {
-      // 「1. ```」官方会当成普通文字，挪到下一行才认得出是代码块
-      push(expanded.slice(0, marker[0].length), i)
-      push(' '.repeat(owner!.cut) + text, i)
-      fence = { mark, lead: '', width: marker[0].length, target: owner!.cut }
+    if (mark && marker) {
+      // 「1. ```」「- [ ] ```」官方会当成普通文字，挪到下一行才认得出是代码块
+      const target = Math.ceil(owner!.cut / step) * step
+      push(' '.repeat(aligned) + expanded.slice(width, marker[0].length), i)
+      push(' '.repeat(target) + text, i)
+      const far = marker[0].length
+      fence = {
+        mark,
+        lead: '',
+        width: codeWidth(lines, i + 1, mark, step === 1 ? far : width + 2, far),
+        target,
+      }
       continue
     }
     push(' '.repeat(aligned) + expanded.slice(width), i)
-    if (mark && !marker) fence = { mark, lead, width, target: aligned }
+    if (marker) continue
+    const inner = MARKERS.exec(text)?.[0].length ?? 0
+    const open = /^(`{3,}|~{3,})/.exec(text.slice(inner))?.[1]
+    if (open) fence = { mark: open, lead: inner ? '' : lead, width: width + inner, target: aligned + inner }
   }
   return { lines: out, from }
 }

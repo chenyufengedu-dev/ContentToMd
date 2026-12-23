@@ -59,6 +59,14 @@ export const MermaidCodeBlock = CodeBlock.extend({
   parseMarkdown(token, helpers) {
     return this.parent?.({ ...token, raw: token.raw?.trimStart() }, helpers) ?? []
   },
+  // 代码里自己有 ``` 时，外面要用更长的一圈，不然重新打开会从里面断成几块
+  renderMarkdown(node, helpers, ctx) {
+    const text = node.content ? helpers.renderChildren(node.content) : ''
+    const longest = Math.max(0, ...(text.match(/^[ \t]*`{3,}/gm) ?? []).map((run) => run.trim().length))
+    if (!longest) return this.parent?.(node, helpers, ctx) ?? ''
+    const fence = '`'.repeat(longest + 1)
+    return `${fence}${node.attrs?.language ?? ''}\n${text}\n${fence}`
+  },
   addProseMirrorPlugins() {
     return [
       ...(this.parent?.() ?? []),
