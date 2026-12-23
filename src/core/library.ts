@@ -38,9 +38,12 @@ export interface LibraryFilter {
   query: string
 }
 
-/** 筛选和搜索后的笔记，收藏日期从新到旧（同一天按路径，顺序稳定，卡片序号不乱跳） */
+const queryWords = (query: string) => query.toLowerCase().split(/\s+/).filter(Boolean)
+
+/** 筛选和搜索后的笔记：标题里有全部搜索词的在前，其余按收藏日期从新到旧（同一天按路径，顺序稳定，卡片序号不乱跳） */
 export function filterNotes(notes: LibraryNote[], f: LibraryFilter): LibraryNote[] {
-  const words = f.query.toLowerCase().split(/\s+/).filter(Boolean)
+  const words = queryWords(f.query)
+  const inTitle = new Set<LibraryNote>()
   return notes
     .filter((n) => f.domain === null || n.domain === f.domain)
     .filter((n) => f.tags.every((t) => n.tags.includes(t)))
@@ -48,10 +51,14 @@ export function filterNotes(notes: LibraryNote[], f: LibraryFilter): LibraryNote
       if (!words.length) return true
       // 正文里包括“图片中的文字”（方案 US10）
       const text = [n.title, ...n.keywords, n.body].join('\n').toLowerCase()
-      return words.every((w) => text.includes(w))
+      if (!words.every((w) => text.includes(w))) return false
+      const title = n.title.toLowerCase()
+      if (words.every((w) => title.includes(w))) inTitle.add(n)
+      return true
     })
     .sort(
       (a, b) =>
+        Number(inTitle.has(b)) - Number(inTitle.has(a)) ||
         b.created.localeCompare(a.created) ||
         (b.collectedAt ?? '').localeCompare(a.collectedAt ?? '') ||
         a.path.localeCompare(b.path),
@@ -88,25 +95,86 @@ export function tagCounts(notes: LibraryNote[]): Count[] {
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
 }
 
-/** 卡片背面的正文：去掉提示框标题行、图片、标题和列表符号，只留读得懂的文字 */
-export function previewLines(body: string, max: number): string[] {
-  const lines: string[] = []
-  for (const raw of body.split('\n')) {
-    if (/^\s*>\s*\[!/.test(raw)) continue // 提示框的标题行，比如“> [!summary] 这条讲什么”
-    const line = raw
+/** 一行正文去掉 Markdown 和 Obsidian 的写法，只留读得懂的文字；整行都是写法的返回空 */
+function plainLine(raw: string): string {
+  // 提示框的标题行（比如“> [!summary] 这条讲什么”）、代码块的围栏、表格的分隔行、单独一行的 $$
+  if (/^\s*>\s*\[!|^[\s>]*(?:`{3,}|~{3,})|^[\s>]*\|?\s*:?-{2,}:?\s*\|[\s|:-]*$|^[\s>]*\$\$\s*$/.test(raw)) return ''
+  // 行内代码和转义过的符号本来就是要显示的字，先收起来，最后原样放回
+  const kept: string[] = []
+  return (
+    raw
+      .replace(/\\([!-/:-@[-`{-~])|(`+)(.+?)\2/g, (_m, char, _ticks, code) => {
+        kept.push(char ?? code.trim())
+        return `\0${kept.length - 1}\0`
+      })
       // 图片不进摘要：Markdown 图片、Obsidian 的 ![[图]]、HTML 的 <img>
       .replace(/!\[[^\]]*\]\([^)]*\)|!\[\[[^\]]*\]\]|<img\b[^>]*>/gi, '')
+      // 双链只留显示的名字；链接只留文字
+      .replace(/\[\[(?:[^\]|]*\|)?([^\]|]+)\]\]/g, '$1')
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+      // 公式只去掉两边的 $。和笔记页一样，“$5 和 $10”这类价格不算公式
+      .replace(/\$\$(.+?)\$\$|\$(?=\S)([^$]*[^\s$])\$(?!\d)/g, (_m, block, inline) => (block ?? inline).trim())
       // 高亮和加粗只留文字
       .replace(/==(.+?)==|\*\*(.+?)\*\*|__(.+?)__/g, (_m, a, b, c) => a ?? b ?? c)
       .replace(/\s{2,}/g, ' ')
       .replace(/^\s*>\s?/, '')
       .replace(/^\s*#{1,6}\s+/, '')
       .replace(/^\s*(?:[-*+]|\d+\.)\s+/, '')
+      .replace(/\0(\d+)\0/g, (_m, i) => kept[Number(i)])
       .trim()
+  )
+}
+
+/** 卡片背面的正文：最多取 max 行读得懂的文字 */
+export function previewLines(body: string, max: number): string[] {
+  const lines: string[] = []
+  for (const raw of body.split('\n')) {
+    const line = plainLine(raw)
     if (line) lines.push(line)
     if (lines.length >= max) break
   }
   return lines
+}
+
+export interface ExcerptPart {
+  text: string
+  /** 是搜索词，要标出来 */
+  hit: boolean
+}
+
+const LEAD = 12 // 搜索词前面最多留几个字，列表只有一行，太靠后会看不到
+const EXCERPT_LENGTH = 160
+
+/** 卡片和列表上的摘录：平时是开头几句；搜索时是匹配最多的那一句。只有标题或关键词匹配时仍显示开头 */
+export function noteExcerpt(body: string, query: string): ExcerptPart[] {
+  const words = [...new Set(queryWords(query))].sort((a, b) => b.length - a.length)
+  let best = ''
+  let most = 0
+  if (words.length)
+    for (const raw of body.split('\n')) {
+      const lower = raw.toLowerCase()
+      if (!words.some((w) => lower.includes(w))) continue
+      const line = plainLine(raw)
+      const shown = line.toLowerCase()
+      const count = words.filter((w) => shown.includes(w)).length
+      if (count > most) [best, most] = [line, count]
+      if (most === words.length) break
+    }
+  if (!most) return [{ text: previewLines(body, 4).join(' '), hit: false }]
+  const pattern = new RegExp(words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'gi')
+  const at = Math.max(0, best.search(pattern))
+  const sentence = Math.max(...[...'。！？；'].map((mark) => best.lastIndexOf(mark, at - 1))) + 1
+  const start = at === 0 ? 0 : Math.max(sentence, at - LEAD)
+  const text = (start > sentence ? '…' : '') + best.slice(start, start + EXCERPT_LENGTH).trim()
+  const parts: ExcerptPart[] = []
+  let end = 0
+  for (const match of text.matchAll(pattern)) {
+    if (match.index > end) parts.push({ text: text.slice(end, match.index), hit: false })
+    parts.push({ text: match[0], hit: true })
+    end = match.index + match[0].length
+  }
+  if (end < text.length) parts.push({ text: text.slice(end), hit: false })
+  return parts
 }
 
 /**

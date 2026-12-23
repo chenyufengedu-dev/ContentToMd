@@ -8,11 +8,12 @@ import { vPress } from './pressFeedback'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { animate, motionValue } from 'motion'
 import { ArrowUpRight } from './icons'
-import { cardDate, previewLines, type LibraryNote } from '../core/library'
+import { cardDate, noteExcerpt, type LibraryNote } from '../core/library'
 import { clamp01, usePull } from './usePull'
 import { useCover } from './useCover'
+import ExcerptText from './ExcerptText.vue'
 
-const props = defineProps<{ note: LibraryNote; index: number; root: string }>()
+const props = defineProps<{ note: LibraryNote; index: number; root: string; query?: string }>()
 const emit = defineEmits<{ open: [] }>()
 
 const MAX_TAGS = 3
@@ -21,7 +22,7 @@ const TEXT_GROW = 0.025 // 文字区按最大放大比例预留宽度，避免�
 const SLIDE = 8 // 抽出时“领域 · 日期”那一行往下滑开的距离
 const num = computed(() => String(props.index + 1).padStart(2, '0'))
 const tags = computed(() => props.note.tags.slice(0, MAX_TAGS))
-const excerpt = computed(() => previewLines(props.note.body, 4).join(' '))
+const excerpt = computed(() => noteExcerpt(props.note.body, props.query ?? ''))
 
 const row = ref<HTMLElement>()
 const bg = ref<HTMLElement>()
@@ -107,7 +108,7 @@ watch(thumbUrl, () => apply(now()), { flush: 'post' })
         <span class="main">
           <span class="title">{{ note.title }}</span>
           <span class="body">
-            <span ref="excerptEl" class="excerpt">{{ excerpt }}</span>
+            <span ref="excerptEl" class="excerpt"><ExcerptText :parts="excerpt" /></span>
             <span ref="metaEl" class="meta">
               <span class="domain">{{ note.domain }}</span>
               <span>{{ cardDate(note.created) }}</span>

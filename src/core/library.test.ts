@@ -5,6 +5,7 @@ import {
   domainCounts,
   filterNotes,
   parseNoteList,
+  noteExcerpt,
   previewLines,
   tagCounts,
   type LibraryNote,
@@ -127,6 +128,58 @@ describe('卡片显示', () => {
       '文字中间 ![[b.png]] 的图',
     ].join('\n')
     expect(previewLines(body, 4)).toEqual(['第二段正文，用来测试高亮。', '文字中间 的图'])
+  })
+
+  it('卡片摘要不露出双链、公式、链接和代码的写法，价格和代码里的符号照原样', () => {
+    const body = [
+      '看[[提示词|这篇]]和[[AI/角色#设定]]，公式 $E=mc^2$ 与**[链接](https://a.b/c)**',
+      '$$',
+      'a+b',
+      '$$',
+      '套餐 $5 和 $10，区间 $5-$10',
+      '用 `[[名字]]` 或 `$HOME`，\\$ 和 \\*星号\\*',
+      '```js',
+      'let a = 1',
+      '```',
+      '| 名称 | 价格 |',
+      '| --- | :-: |',
+    ].join('\n')
+    expect(previewLines(body, 9)).toEqual([
+      '看这篇和AI/角色#设定，公式 E=mc^2 与链接',
+      'a+b',
+      '套餐 $5 和 $10，区间 $5-$10',
+      '用 [[名字]] 或 $HOME，$ 和 *星号*',
+      'let a = 1',
+      '| 名称 | 价格 |',
+    ])
+  })
+
+  it('标题里有全部搜索词的排在前面，其余仍按日期', () => {
+    const list = [
+      note({ path: 'a/1.md', title: '新笔记', created: '2026-12-20', body: '讲冷萃咖啡' }),
+      note({ path: 'a/2.md', title: '冷萃做法', created: '2026-01-01', body: '咖啡' }),
+      note({ path: 'a/3.md', title: '冷萃咖啡', created: '2025-01-01' }),
+      note({ path: 'a/4.md', title: '旧笔记', created: '2025-06-01', keywords: ['冷萃', '咖啡'] }),
+    ]
+    const titles = (query: string) => filterNotes(list, { domain: null, tags: [], query }).map((n) => n.title)
+    expect(titles('冷萃')).toEqual(['冷萃做法', '冷萃咖啡', '新笔记', '旧笔记'])
+    expect(titles('冷萃 咖啡')).toEqual(['冷萃咖啡', '新笔记', '冷萃做法', '旧笔记'])
+    expect(titles('')).toEqual(['新笔记', '冷萃做法', '旧笔记', '冷萃咖啡'])
+  })
+
+  it('搜索时摘录换成匹配最多的那一句并标出搜索词，没有匹配的句子时仍显示开头', () => {
+    const body = ['开头一句。', '只提到水温。', '先烧水。水温 92 度，**粉水比** 1:15 (默认)；之后等。'].join('\n')
+    const show = (query: string) =>
+      noteExcerpt(body, query)
+        .map((p) => (p.hit ? `[${p.text}]` : p.text))
+        .join('')
+    expect(show('')).toBe('开头一句。 只提到水温。 先烧水。水温 92 度，粉水比 1:15 (默认)；之后等。')
+    expect(show('水温')).toBe('只提到[水温]。')
+    expect(show('水温 粉水比')).toBe('[水温] 92 度，[粉水比] 1:15 (默认)；之后等。')
+    expect(show('(默认)')).toBe('…度，粉水比 1:15 [(默认)]；之后等。')
+    expect(show('只在关键词里')).toBe(show(''))
+    // 只出现在链接地址里、页面上看不到的，不当成匹配的句子
+    expect(noteExcerpt('第一行\n[官网](https://example.com)', 'example')).toEqual([{ text: '第一行 官网', hit: false }])
   })
 
   it('封面路径相对笔记所在文件夹，换算成相对存放文件夹', () => {

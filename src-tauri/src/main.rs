@@ -2567,73 +2567,99 @@ fn all_note_paths(root: &std::path::Path) -> Result<Vec<String>, String> {
     all_vault_paths(root, &["md"])
 }
 
-enum ReferenceSource {
-    Note(String),
-    Canvas {
-        files: Vec<String>,
-        texts: Vec<String>,
-    },
+/// 一批笔记和白板引用到的附件。先整理成清单再逐张查，笔记和图片再多也只解析一遍。
+/// 不分英文大小写：完整路径，或 Obsidian 只写文件名的引用。
+#[derive(Default)]
+struct ReferenceIndex {
+    paths: std::collections::HashSet<String>,
+    names: std::collections::HashSet<String>,
 }
 
-impl ReferenceSource {
-    fn read(root: &Path, rel: &str) -> Result<Self, String> {
-        let path = inside_root(root, rel)?;
-        let text = fs::read_to_string(&path).map_err(|e| read_msg(&path, e))?;
-        if Path::new(rel)
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("canvas"))
-        {
-            Self::parse_canvas(&text)
-        } else {
-            Ok(Self::Note(text))
+impl ReferenceIndex {
+    fn read<'a>(root: &Path, files: impl IntoIterator<Item = &'a String>) -> Result<Self, String> {
+        let mut index = Self::default();
+        for rel in files {
+            let path = inside_root(root, rel)?;
+            let text = fs::read_to_string(&path).map_err(|e| read_msg(&path, e))?;
+            if Path::new(rel)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("canvas"))
+            {
+                index.add_canvas(&text)?;
+            } else {
+                index.add_note(&text);
+            }
+        }
+        Ok(index)
+    }
+
+    fn add_note(&mut self, text: &str) {
+        for reference in attachment_refs(text) {
+            self.paths.extend(
+                reference_readings(&reference)
+                    .iter()
+                    .map(|reading| reading.to_ascii_lowercase()),
+            );
+        }
+        // Obsidian 可用不带完整路径的文件名嵌入附件；同名时保留所有候选。
+        for tail in text.split("[[").skip(1) {
+            let Some((target, _)) = tail.split_once("]]") else {
+                continue;
+            };
+            let target = target.split('|').next().unwrap_or_default();
+            self.names
+                .extend(reference_readings(target).iter().filter_map(|reading| {
+                    reading
+                        .rsplit(['/', '\\'])
+                        .next()
+                        .map(str::to_ascii_lowercase)
+                }));
         }
     }
 
-    fn parse_canvas(text: &str) -> Result<Self, String> {
-        let parsed: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
-            .map_err(|_| "白板文件格式损坏".to_string())?;
-        let obj = parsed
-            .as_object()
-            .ok_or_else(|| "白板文件格式损坏".to_string())?;
-        let mut files = Vec::new();
-        let mut texts = Vec::new();
-        if let Some(nodes_val) = obj.get("nodes") {
-            let nodes = nodes_val
-                .as_array()
-                .ok_or_else(|| "白板文件格式损坏".to_string())?;
-            for node in nodes {
-                let node = node
-                    .as_object()
-                    .ok_or_else(|| "白板文件格式损坏".to_string())?;
-                for key in ["file", "background"] {
-                    if let Some(val) = node.get(key) {
-                        if let Some(s) = val.as_str() {
-                            files.push(s.to_string());
-                        } else if !val.is_null() {
-                            return Err("白板文件格式损坏".into());
-                        }
-                    }
-                }
-                if let Some(val) = node.get("text") {
-                    if let Some(s) = val.as_str() {
-                        texts.push(s.to_string());
-                    } else if !val.is_null() {
-                        return Err("白板文件格式损坏".into());
-                    }
-                }
+    fn add_canvas_file(&mut self, raw: &str) {
+        for reading in reference_readings(raw) {
+            let normalized = reading.replace('\\', "/");
+            let mut normalized = normalized.as_str();
+            while let Some(rest) = normalized
+                .strip_prefix("../")
+                .or_else(|| normalized.strip_prefix("./"))
+                .or_else(|| normalized.strip_prefix('/'))
+            {
+                normalized = rest;
             }
+            if !normalized.contains('/') {
+                self.names.insert(normalized.to_ascii_lowercase());
+            }
+            self.paths.insert(normalized.to_ascii_lowercase());
         }
-        Ok(Self::Canvas { files, texts })
     }
 
-    fn uses_attachment(&self, path: &str) -> bool {
-        match self {
-            Self::Note(text) => note_uses_attachment(text, path),
-            Self::Canvas { files, texts } => {
-                files.iter().any(|raw| canvas_file_matches(raw, path))
-                    || texts.iter().any(|text| note_uses_attachment(text, path))
+    fn add_canvas(&mut self, text: &str) -> Result<(), String> {
+        let damaged = || "白板文件格式损坏".to_string();
+        let parsed: serde_json::Value =
+            serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|_| damaged())?;
+        let Some(nodes) = parsed.as_object().ok_or_else(damaged)?.get("nodes") else {
+            return Ok(());
+        };
+        for node in nodes.as_array().ok_or_else(damaged)? {
+            let node = node.as_object().ok_or_else(damaged)?;
+            for key in ["file", "background", "text"] {
+                match node.get(key) {
+                    None | Some(serde_json::Value::Null) => {}
+                    Some(serde_json::Value::String(value)) if key == "text" => self.add_note(value),
+                    Some(serde_json::Value::String(value)) => self.add_canvas_file(value),
+                    Some(_) => return Err(damaged()),
+                }
             }
         }
+        Ok(())
+    }
+
+    fn uses(&self, path: &str) -> bool {
+        let path = path.to_ascii_lowercase();
+        let name = path.rsplit('/').next().unwrap_or(&path);
+        self.names.contains(name) || self.paths.contains(&path)
     }
 }
 
@@ -2648,23 +2674,6 @@ fn reference_readings(raw: &str) -> Vec<String> {
     let decoded: Vec<_> = out.iter().filter_map(|s| percent_decode(s).ok()).collect();
     out.extend(decoded);
     out
-}
-
-fn canvas_file_matches(raw: &str, path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    reference_readings(raw).iter().any(|reading| {
-        let normalized = reading.replace('\\', "/");
-        let mut normalized = normalized.as_str();
-        while let Some(rest) = normalized
-            .strip_prefix("../")
-            .or_else(|| normalized.strip_prefix("./"))
-            .or_else(|| normalized.strip_prefix('/'))
-        {
-            normalized = rest;
-        }
-        normalized.eq_ignore_ascii_case(path)
-            || (!normalized.contains('/') && normalized.eq_ignore_ascii_case(name))
-    })
 }
 
 /// 删除这条笔记时该一起删的图片：它引用的、文件还在、别的笔记都没用到的
@@ -2691,15 +2700,12 @@ fn unreferenced_paths(
     if candidates.is_empty() || !can_scan_attachment_scope(root) {
         return Ok(Vec::new());
     }
-    let others = all_vault_paths(root, &["md", "canvas"])?
-        .into_iter()
-        .filter(|p| p != excluded_note)
-        .map(|p| ReferenceSource::read(root, &p))
-        .collect::<Result<Vec<_>, _>>()?;
+    let paths = all_vault_paths(root, &["md", "canvas"])?;
+    let others = ReferenceIndex::read(root, paths.iter().filter(|p| *p != excluded_note))?;
     Ok(candidates
         .into_iter()
         .filter(|a| inside_root(root, a).is_ok_and(|p| p.is_file()))
-        .filter(|a| !others.iter().any(|source| source.uses_attachment(a)))
+        .filter(|a| !others.uses(a))
         .collect())
 }
 
@@ -2712,30 +2718,6 @@ fn can_scan_attachment_scope(root: &std::path::Path) -> bool {
             fs::metadata(dir.join(".obsidian"))
                 .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
         })
-}
-
-fn note_uses_attachment(text: &str, path: &str) -> bool {
-    if attachment_refs(text).iter().any(|reference| {
-        reference_readings(reference)
-            .iter()
-            .any(|reading| reading.eq_ignore_ascii_case(path))
-    }) {
-        return true;
-    }
-    let name = path.rsplit('/').next().unwrap_or(path);
-    // Obsidian 可用不带完整路径的文件名嵌入附件；同名时保留所有候选。
-    text.split("[[").skip(1).any(|tail| {
-        let Some((target, _)) = tail.split_once("]]") else {
-            return false;
-        };
-        let target = target.split('|').next().unwrap_or_default();
-        reference_readings(target).iter().any(|reading| {
-            reading
-                .rsplit(['/', '\\'])
-                .next()
-                .is_some_and(|base| base.eq_ignore_ascii_case(name))
-        })
-    })
 }
 
 /// 删除笔记：笔记和只被它用的图片放进 Windows 回收站（方案 US10），返回一起放进去的图片（相对存放文件夹），撤销时要用
@@ -2997,7 +2979,7 @@ fn domain_contents(root: &std::path::Path, domain: &str) -> Result<DomainContent
     Ok(result)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn count_domain_notes(root: String, domain: String) -> Result<DomainContents, String> {
     domain_contents(&PathBuf::from(root), &domain)
 }
@@ -3013,13 +2995,10 @@ fn images_only_in_domain(root: &std::path::Path, domain: &str) -> Vec<String> {
     };
     let (inside, outside): (Vec<String>, Vec<String>) =
         paths.into_iter().partition(|p| p.starts_with(&prefix));
-    let Ok(outside_sources) = outside
-        .iter()
-        .map(|p| ReferenceSource::read(root, p))
-        .collect::<Result<Vec<_>, _>>()
-    else {
+    let Ok(others) = ReferenceIndex::read(root, &outside) else {
         return Vec::new();
     };
+    let mut seen = std::collections::HashSet::new();
     let mut images: Vec<String> = Vec::new();
     for p in inside {
         if !Path::new(&p)
@@ -3032,11 +3011,9 @@ fn images_only_in_domain(root: &std::path::Path, domain: &str) -> Vec<String> {
             continue;
         };
         for a in attachment_refs(&text) {
-            if !images.contains(&a)
+            if seen.insert(a.clone())
+                && !others.uses(&a)
                 && inside_root(root, &a).is_ok_and(|p| p.is_file())
-                && !outside_sources
-                    .iter()
-                    .any(|source| source.uses_attachment(&a))
             {
                 images.push(a);
             }
@@ -3921,7 +3898,7 @@ fn delete_domain_at(
     })
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_domain(root: String, domain: String, revision: String) -> Result<DeletedDomain, String> {
     delete_domain_at(&PathBuf::from(root), &domain, &revision)
 }
@@ -5262,6 +5239,54 @@ aliases:
         // 编码过的普通文件名，没有 # 也要认得
         assert!(canvas_file_matches("附件/a%20b.png", "附件/a b.png"));
         assert!(canvas_file_matches("附件/a.png#right", "附件/a.png"));
+    }
+
+    fn note_uses_attachment(text: &str, path: &str) -> bool {
+        let mut index = ReferenceIndex::default();
+        index.add_note(text);
+        index.uses(path)
+    }
+
+    fn canvas_file_matches(raw: &str, path: &str) -> bool {
+        let mut index = ReferenceIndex::default();
+        index.add_canvas_file(raw);
+        index.uses(path)
+    }
+
+    #[test]
+    fn 笔记很多时_删除领域要清理的图片很快算完且一张不错() {
+        let v = TempVault::new("large-domain-delete");
+        fs::create_dir_all(v.0.join("附件/2026-12")).unwrap();
+        for domain in ["要删", "留下"] {
+            fs::create_dir_all(v.0.join(domain)).unwrap();
+        }
+        let filler = "一段普通的正文，用来凑出真实笔记的长度。\n\n".repeat(40);
+        let mut wanted = Vec::new();
+        for i in 0..500 {
+            let own = format!("附件/2026-12/自用{i:03}.png");
+            let shared = format!("附件/2026-12/共用{i:03}.png");
+            fs::write(v.0.join(&own), b"img").unwrap();
+            fs::write(v.0.join(&shared), b"img").unwrap();
+            fs::write(
+                v.0.join(format!("要删/{i:03}.md")),
+                format!("{filler}![](../{own})\n\n![](../{shared})\n"),
+            )
+            .unwrap();
+            fs::write(
+                v.0.join(format!("留下/{i:03}.md")),
+                format!("{filler}![[共用{i:03}.PNG]]\n"),
+            )
+            .unwrap();
+            wanted.push(own);
+        }
+        let started = std::time::Instant::now();
+        let mut found = images_only_in_domain(&v.0, "要删");
+        let elapsed = started.elapsed();
+        found.sort();
+        assert_eq!(found, wanted);
+        println!("1000 篇用时 {elapsed:?}");
+        // 以前按图片数乘笔记数增长，要几十秒；开发版未优化，这里只防止退回那种写法。
+        assert!(elapsed.as_secs() < 5, "用时 {elapsed:?}");
     }
 
     #[test]

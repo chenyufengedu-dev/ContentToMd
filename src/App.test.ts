@@ -14,6 +14,7 @@ import {
   inspectCollection,
   saveConfig,
   resetConfig,
+  dirExists,
   restoreRenamedNotes,
   type LoadedConfig,
 } from './shell/tauri'
@@ -107,7 +108,7 @@ vi.mock('./components/pageFade', () => ({ vPageFade: {} }))
 const loaded = (json: string | null, status: LoadedConfig['status'] = 'ok') => ({ json, status })
 let app: VueApp | undefined
 async function settle() {
-  for (let i = 0; i < 8; i++) await Promise.resolve()
+  for (let i = 0; i < 16; i++) await Promise.resolve()
   await nextTick()
 }
 async function mount() {
@@ -191,6 +192,38 @@ it('启动时补入已有库领域并保存，页面使用同步后的配置', a
     }),
   )
   expect(document.querySelector('[data-test="home"]')?.textContent).toBe('已有分类、设计UI、其他')
+})
+
+it('找不到收藏库时可以直接去设置，文件夹放回来后提示自动消失', async () => {
+  vi.useFakeTimers()
+  const config = { ...defaultConfig(), vaultPath: '/移动硬盘/库' }
+  vi.mocked(loadConfigJson).mockResolvedValueOnce(loaded(JSON.stringify(config)))
+  vi.mocked(dirExists).mockResolvedValue(false)
+  try {
+    await mount()
+    const notice = () => document.querySelector('.fatal')
+    expect(notice()?.textContent).toContain('找不到收藏库：/移动硬盘/库')
+    expect(restoreRenamedNotes).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(notice()).not.toBeNull()
+    const button = notice()?.querySelector('button')
+    expect(button?.textContent).toBe('去设置')
+    button?.click()
+    await settle()
+    expect(
+      document.querySelector<HTMLElement>('[data-test="home"]')?.closest<HTMLElement>('div[style]')?.style.display,
+    ).toBe('none')
+    vi.mocked(dirExists).mockResolvedValue(true)
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(notice()).toBeNull()
+    // 和启动时一样，先收拾上次中断留下的文件
+    expect(restoreRenamedNotes).toHaveBeenCalledOnce()
+    vi.mocked(dirExists).mockClear()
+    await vi.advanceTimersByTimeAsync(9000)
+    expect(dirExists).not.toHaveBeenCalled()
+  } finally {
+    vi.mocked(dirExists).mockResolvedValue(true)
+  }
 })
 
 it('已有领域无变化时启动不重复保存配置', async () => {

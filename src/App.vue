@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { vPress } from './components/pressFeedback'
 import type { Mode } from './core/note'
 import { UNSAVED_CHANGES, DISCARD_WARNING } from './core/editMessages'
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
@@ -345,6 +346,29 @@ function refreshLibraryOnFocus() {
 onMounted(() => window.addEventListener('focus', refreshLibraryOnFocus))
 onBeforeUnmount(() => window.removeEventListener('focus', refreshLibraryOnFocus))
 
+// 找不到收藏库时，隔几秒看一次文件夹有没有放回来（也可能是移动硬盘重新接上）
+const VAULT_CHECK_MS = 3000
+watch(vaultMissing, (missing, _old, cleanup) => {
+  if (!missing) return
+  let checking = false
+  const timer = window.setInterval(async () => {
+    if (checking || !config.value) return
+    checking = true
+    try {
+      const root = notesRoot(config.value)
+      if (!(await dirExists(root)) || !vaultMissing.value || notesRoot(config.value) !== root) return
+      await repairVault(root)
+      vaultMissing.value = false
+      refreshLibraryOnFocus()
+    } catch {
+      // 暂时读不到就等下一次
+    } finally {
+      checking = false
+    }
+  }, VAULT_CHECK_MS)
+  cleanup(() => window.clearInterval(timer))
+})
+
 const watchedRoot = computed(() => (config.value?.vaultPath && !vaultMissing.value ? notesRoot(config.value) : ''))
 watch(watchedRoot, (root, _old, cleanup) => {
   libraryPreview.value = undefined
@@ -500,6 +524,13 @@ async function showDataFolder() {
   }
 }
 
+/** 每次重新找到收藏库时，收拾上次中断留下的文件 */
+async function repairVault(root: string) {
+  await cleanupAttachmentParts(root).catch(() => {})
+  const restored = await restoreRenamedNotes(root).catch(() => 0)
+  if (restored) toast('已恢复上次领域改名时中断的笔记。')
+}
+
 async function start() {
   try {
     const { json, status } = await loadConfigJson()
@@ -515,9 +546,7 @@ async function start() {
     if (!showOnboarding.value && loadedConfig.vaultPath) {
       vaultMissing.value = !(await dirExists(notesRoot(loadedConfig)))
       if (!vaultMissing.value) {
-        await cleanupAttachmentParts(notesRoot(loadedConfig)).catch(() => {})
-        const restored = await restoreRenamedNotes(notesRoot(loadedConfig)).catch(() => 0)
-        if (restored) toast('已恢复上次领域改名时中断的笔记。')
+        await repairVault(notesRoot(loadedConfig))
         try {
           const collection = await inspectCollection(loadedConfig)
           if (collection.config !== loadedConfig) {
@@ -654,7 +683,10 @@ async function markCelebrated() {
         />
       </div>
       <div v-show="page === 'home'">
-        <p v-if="vaultMissing" class="fatal">找不到收藏库：{{ notesRoot(config) }}。请到设置中重新选择。</p>
+        <p v-if="vaultMissing" class="fatal">
+          找不到收藏库：{{ notesRoot(config) }}。请到设置中重新选择。
+          <button v-press class="link" @click="goToSettings()">去设置</button>
+        </p>
         <CollectPage
           v-if="prompts"
           ref="collect"

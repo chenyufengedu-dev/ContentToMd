@@ -366,6 +366,7 @@ defineExpose({ load })
             :note="n"
             :index="i"
             :root="root"
+            :query="query"
             @open="open(n, i)"
           />
         </div>
@@ -376,6 +377,7 @@ defineExpose({ load })
             :note="n"
             :index="i"
             :root="root"
+            :query="query"
             @open="open(n, i)"
           />
         </div>

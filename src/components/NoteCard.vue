@@ -11,12 +11,13 @@
 import { vPress } from './pressFeedback'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowUpRight } from './icons'
-import { cardDate, previewLines, type LibraryNote } from '../core/library'
+import { cardDate, noteExcerpt, previewLines, type LibraryNote } from '../core/library'
 import { tabPath } from './tabShape'
 import { clamp01, usePull } from './usePull'
 import { useCover } from './useCover'
+import ExcerptText from './ExcerptText.vue'
 
-const props = defineProps<{ note: LibraryNote; index: number; root: string }>()
+const props = defineProps<{ note: LibraryNote; index: number; root: string; query?: string }>()
 const emit = defineEmits<{ open: [] }>()
 
 const MAX_TAGS = 3
@@ -24,7 +25,7 @@ const num = computed(() => String(props.index + 1).padStart(2, '0'))
 const date = computed(() => cardDate(props.note.created))
 const tags = computed(() => props.note.tags.slice(0, MAX_TAGS))
 /** 上层标题下面的三行正文（第一行通常是“这条讲什么”） */
-const excerpt = computed(() => previewLines(props.note.body, 4).join(' '))
+const excerpt = computed(() => noteExcerpt(props.note.body, props.query ?? ''))
 const lines = computed(() => previewLines(props.note.body, 8))
 
 // 标签：高 40，平顶宽 64（放得下三位数序号），圆角和卡片一致
@@ -134,7 +135,7 @@ watch(() => [props.note.title, excerpt.value, tags.value.length], measure, { flu
         <span class="front-content">
           <span class="num">{{ num }}</span>
           <span class="title">{{ note.title }}</span>
-          <span v-if="excerpt" ref="excerptEl" class="excerpt">{{ excerpt }}</span>
+          <span v-if="excerpt[0].text" ref="excerptEl" class="excerpt"><ExcerptText :parts="excerpt" /></span>
         </span>
         <span ref="go" class="go"><ArrowUpRight :size="16" aria-hidden="true" /></span>
       </span>

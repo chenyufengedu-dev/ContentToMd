@@ -184,3 +184,33 @@ describe('带文件的请求直接传原始数据', () => {
     expect(close).toHaveBeenCalled()
   })
 })
+
+it('恢复副本保存失败时只清掉这次新写的文件，以前存好的留着', async () => {
+  vi.resetModules()
+  let failing = false
+  const removed: string[] = []
+  const invoke = vi.fn(async (command: string, ...rest: unknown[]) => {
+    if (command === 'edit_recovery_media') return '/恢复'
+    if (command === 'write_attachment') return `文件${++saved}`
+    if (command === 'edit_recovery_write' && failing) throw new Error('磁盘已满')
+    if (command === 'remove_attachment') removed.push(JSON.stringify(rest[0]))
+    return undefined
+  })
+  let saved = 0
+  vi.doMock('@tauri-apps/api/core', () => ({ isTauri: () => true, invoke }))
+  try {
+    const { saveEditRecovery } = await import('./tauri')
+    const record = { root: '/库', path: '其他/甲.md' } as Parameters<typeof saveEditRecovery>[0]
+    const file = (name: string) => new File(['图'], name, { type: 'image/png' })
+    const [old, added] = [file('旧.png'), file('新.png')]
+    await saveEditRecovery(record, { attachments: [old], frames: [] })
+    failing = true
+    await expect(saveEditRecovery(record, { attachments: [old, added], frames: [] })).rejects.toThrow('磁盘已满')
+    expect(saved).toBe(2)
+    expect(removed).toHaveLength(1)
+    expect(removed[0]).toContain('文件2')
+  } finally {
+    vi.doUnmock('@tauri-apps/api/core')
+    vi.resetModules()
+  }
+})
