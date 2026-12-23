@@ -41,6 +41,7 @@ export const editorExtensions = (
     codeBlock: false,
     link: false,
     bulletList: false,
+    listItem: false,
     orderedList: false,
     // 拖图片、拖文字时，落点显示一条主题色的竖线（默认是看不清的细灰线）
     dropcursor: { color: 'var(--accent)', width: 2, class: 'drop-cursor' },

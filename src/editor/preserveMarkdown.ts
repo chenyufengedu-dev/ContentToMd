@@ -339,12 +339,14 @@ export function buildBlockBaseline(editor: Editor, originalBody: string): BlockB
   const tokens = manager.instance.lexer(originalBody)
   const units: OrigUnit[] = []
   let leadingSpace = ''
+  let read = 0
   const addSpace = (raw: string) => {
     if (units.length === 0) leadingSpace += raw
     else units[units.length - 1].sepAfter += raw
   }
 
   for (const token of tokens) {
+    read += token.raw.length
     if (token.type === 'space') {
       addSpace(token.raw)
       continue
@@ -355,7 +357,8 @@ export function buildBlockBaseline(editor: Editor, originalBody: string): BlockB
     addSpace(lead)
     const rawTrimmed = token.raw.slice(lead.length).replace(/(?:\n[ \t]*)+$/, '')
     const tail = token.raw.slice(lead.length + rawTrimmed.length)
-    const parsed = manager.parse(rawTrimmed)
+    // 后面还有内容时留一个换行，和整篇解析时的情形一致（末尾的「2.」只在文末才算空编号）
+    const parsed = manager.parse(read < originalBody.length || tail ? `${rawTrimmed}\n` : rawTrimmed)
     const nodes = parsed.content ?? []
     if (nodes.length === 0) return null
     // &nbsp; 占位的空行，读进来是空段落

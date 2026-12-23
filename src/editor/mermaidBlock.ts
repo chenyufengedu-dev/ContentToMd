@@ -55,6 +55,10 @@ const isInsideCode = (state: EditorState) => {
 const RAW_CODE_KEYS = new Set(['"', "'", '-'])
 
 export const MermaidCodeBlock = CodeBlock.extend({
+  // 官方只认顶格的 ```，前面有空格（列表里很常见）就当没有这一块，一保存代码就丢了
+  parseMarkdown(token, helpers) {
+    return this.parent?.({ ...token, raw: token.raw?.trimStart() }, helpers) ?? []
+  },
   addProseMirrorPlugins() {
     return [
       ...(this.parent?.() ?? []),
