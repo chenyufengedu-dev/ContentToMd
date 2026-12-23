@@ -110,6 +110,8 @@ function adjustColor(event: KeyboardEvent) {
         :value="hex"
         :aria-invalid="invalid"
         spellcheck="false"
+        autocorrect="off"
+        autocapitalize="off"
         @input="updateHex"
       />
     </label>

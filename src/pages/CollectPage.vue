@@ -1695,6 +1695,8 @@ onBeforeUnmount(() => {
               v-model="source"
               placeholder="粘贴来源链接或分享文字"
               spellcheck="false"
+              autocorrect="off"
+              autocapitalize="off"
               @paste="onSourcePaste"
               @input="onSourceInput"
             />

@@ -800,3 +800,17 @@ it('同库外部新增领域时保留未保存的价格，保存时同时写入�
   expect(stored?.domains).toEqual(config.domains)
   expect(stored?.services.text.price?.input).toBe(2)
 })
+
+it('设置页的接口地址、模型名和密钥输入框关闭自动更正与自动大写', async () => {
+  const { root } = await mount()
+  const inputs = root.querySelectorAll<HTMLInputElement>(
+    'input[data-field="address"], input[data-field="model"], input[data-field="key"]',
+  )
+  expect(inputs.length).toBeGreaterThanOrEqual(9)
+  for (const input of inputs) {
+    expect(input.getAttribute('spellcheck')).toBe('false')
+    expect(input.getAttribute('autocorrect')).toBe('off')
+    expect(input.getAttribute('autocapitalize')).toBe('off')
+    expect(input.getAttribute('autocomplete')).toBe('off')
+  }
+})

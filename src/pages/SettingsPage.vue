@@ -1369,6 +1369,8 @@ onMounted(() => {
               placeholder="文件夹名称，例如“收藏”"
               aria-label="新文件夹的名字"
               spellcheck="false"
+              autocorrect="off"
+              autocapitalize="off"
               @input="createError = ''"
               @keydown.enter.prevent="createFolder"
               @keydown.esc.prevent="newFolder = false"
@@ -1431,12 +1433,22 @@ onMounted(() => {
               v-model="draft.services[k].baseUrl"
               data-field="address"
               placeholder="https://api.example.com/v1"
+              autocomplete="off"
               spellcheck="false"
+              autocorrect="off"
+              autocapitalize="off"
             />
           </label>
           <label class="field">
             <span>模型名</span>
-            <input v-model="draft.services[k].model" data-field="model" spellcheck="false" />
+            <input
+              v-model="draft.services[k].model"
+              data-field="model"
+              autocomplete="off"
+              spellcheck="false"
+              autocorrect="off"
+              autocapitalize="off"
+            />
           </label>
           <div class="field">
             <div class="key-heading">
@@ -1450,6 +1462,8 @@ onMounted(() => {
               type="password"
               spellcheck="false"
               autocomplete="off"
+              autocorrect="off"
+              autocapitalize="off"
               :placeholder="draft.services[k].apiKey ? maskKey(draft.services[k].apiKey) : '输入服务商密钥'"
             />
           </div>

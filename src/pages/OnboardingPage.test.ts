@@ -268,3 +268,21 @@ it.each([
     exists.mockResolvedValue(true)
   }
 })
+
+it('引导页自定义服务的接口地址、模型名称和密钥关闭自动更正与自动大写', async () => {
+  await click('开始')
+  await vi.advanceTimersByTimeAsync(40)
+  await click('下一步')
+  await vi.advanceTimersByTimeAsync(40)
+  await click('自定义')
+  await vi.advanceTimersByTimeAsync(300)
+  await settle()
+  const address = document.querySelector<HTMLInputElement>('input[aria-label$="接口地址"]')!
+  const model = document.querySelector<HTMLInputElement>('input[aria-label$="模型名称"]')!
+  const key = document.querySelector<HTMLInputElement>('input[aria-label$="API 密钥"]')!
+  for (const input of [address, model, key]) {
+    expect(input.getAttribute('spellcheck')).toBe('false')
+    expect(input.getAttribute('autocorrect')).toBe('off')
+    expect(input.getAttribute('autocapitalize')).toBe('off')
+  }
+})

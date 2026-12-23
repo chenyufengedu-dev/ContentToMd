@@ -106,3 +106,55 @@ it('修改代码块外框或 code 的属性会被忽略，不会触发编辑器�
   view.destroy?.()
   editor.destroy()
 })
+
+it('代码块关闭拼写检查和系统自动替换，输入引号与连字符按原字符写入，普通正文不受影响', () => {
+  const host = document.createElement('div')
+  document.body.append(host)
+  const editor = new Editor({
+    element: host,
+    extensions: editorExtensions(),
+    content: '普通正文\n\n```sh\n\n```',
+    contentType: 'markdown',
+  })
+  const pre = host.querySelector<HTMLElement>('.code-block pre')!
+  const code = host.querySelector<HTMLElement>('.code-block code')!
+  expect(pre.getAttribute('spellcheck')).toBe('false')
+  expect(pre.getAttribute('autocorrect')).toBe('off')
+  expect(pre.getAttribute('autocapitalize')).toBe('off')
+  expect(code.getAttribute('spellcheck')).toBe('false')
+  expect(code.getAttribute('autocorrect')).toBe('off')
+  expect(code.getAttribute('autocapitalize')).toBe('off')
+
+  // 光标进入代码块：引号和连字符由编辑器直接写入原字符，阻止系统智能替换
+  const codePos = editor.state.doc.nodeSize - 3
+  editor.commands.setTextSelection(codePos)
+  for (const ch of ['"', 'a', ' ', 'b', '"', ' ', '-', '-', 'a', 'l', 'l', ' ', "'", 'x', "'"]) {
+    const keydown = new KeyboardEvent('keydown', { key: ch, bubbles: true, cancelable: true })
+    const blocked = !editor.view.dom.dispatchEvent(keydown)
+    if (ch === '"' || ch === "'" || ch === '-') expect(blocked).toBe(true)
+    else editor.view.dispatch(editor.state.tr.insertText(ch))
+  }
+  expect(editor.getMarkdown()).toContain('```sh\n"a b" --all \'x\'\n```')
+
+  // 代码块里拦截系统的自动替换事件
+  const replacementInCode = new InputEvent('beforeinput', {
+    inputType: 'insertReplacementText',
+    data: '—',
+    bubbles: true,
+    cancelable: true,
+  })
+  expect(editor.view.dom.dispatchEvent(replacementInCode)).toBe(false)
+
+  // 光标回到普通正文：不拦截引号、连字符和系统替换
+  editor.commands.setTextSelection(2)
+  const quoteInProse = new KeyboardEvent('keydown', { key: '"', bubbles: true, cancelable: true })
+  expect(editor.view.dom.dispatchEvent(quoteInProse)).toBe(true)
+  const replacementInProse = new InputEvent('beforeinput', {
+    inputType: 'insertReplacementText',
+    data: '“',
+    bubbles: true,
+    cancelable: true,
+  })
+  expect(editor.view.dom.dispatchEvent(replacementInProse)).toBe(true)
+  editor.destroy()
+})

@@ -3,6 +3,7 @@
 import CodeBlock from '@tiptap/extension-code-block'
 import type { Editor } from '@tiptap/core'
 import type { Node as PmNode } from '@tiptap/pm/model'
+import { Plugin, type EditorState } from '@tiptap/pm/state'
 import type Mermaid from 'mermaid'
 
 let mermaidReady: Promise<typeof Mermaid> | undefined
@@ -39,13 +40,65 @@ const darkScheme = window.matchMedia?.('(prefers-color-scheme: dark)')
 
 const isMermaid = (node: PmNode) => node.attrs.language === 'mermaid'
 
+const isInsideCode = (state: EditorState) => {
+  const { $from, $to } = state.selection
+  if ($from.parent.type.name === 'codeBlock' && $to.parent.type.name === 'codeBlock') return true
+  const mark = state.schema.marks.code
+  if (!mark) return false
+  if (state.storedMarks) return mark.isInSet(state.storedMarks) !== undefined
+  return (
+    mark.isInSet($from.marks()) !== undefined &&
+    ($from.pos === $to.pos || state.doc.rangeHasMark($from.pos, $to.pos, mark))
+  )
+}
+
+const RAW_CODE_KEYS = new Set(['"', "'", '-'])
+
 export const MermaidCodeBlock = CodeBlock.extend({
+  addProseMirrorPlugins() {
+    return [
+      ...(this.parent?.() ?? []),
+      new Plugin({
+        props: {
+          // macOS 网页内核会在代码块里把直引号和双连字符替换成弯引号和破折号，命令无法直接运行
+          handleKeyDown(view, event) {
+            if (
+              event.isComposing ||
+              event.ctrlKey ||
+              event.metaKey ||
+              event.altKey ||
+              !RAW_CODE_KEYS.has(event.key) ||
+              !isInsideCode(view.state)
+            )
+              return false
+            event.preventDefault()
+            view.dispatch(view.state.tr.insertText(event.key))
+            return true
+          },
+          handleDOMEvents: {
+            beforeinput(view, event) {
+              if (event.inputType === 'insertReplacementText' && isInsideCode(view.state)) {
+                event.preventDefault()
+                return true
+              }
+              return false
+            },
+          },
+        },
+      }),
+    ]
+  },
   addNodeView() {
     return ({ node, editor, getPos }) => {
       const dom = document.createElement('div')
       const preview = document.createElement('div')
       const pre = document.createElement('pre')
       const code = document.createElement('code')
+      for (const el of [pre, code]) {
+        el.setAttribute('spellcheck', 'false')
+        el.setAttribute('autocorrect', 'off')
+        el.setAttribute('autocapitalize', 'off')
+      }
       preview.className = 'mermaid-preview'
       preview.contentEditable = 'false'
       pre.append(code)

@@ -2130,6 +2130,8 @@ onBeforeUnmount(() => {
             class="body-raw"
             aria-label="Markdown 正文源码"
             spellcheck="false"
+            autocorrect="off"
+            autocapitalize="off"
             @input="onSourceInput"
           />
           <EditorContent v-else :editor="editor" class="body" @click="onBodyClick" />
@@ -2574,6 +2576,9 @@ onBeforeUnmount(() => {
                         v-model="sourceEdit"
                         type="text"
                         aria-label="来源链接"
+                        spellcheck="false"
+                        autocorrect="off"
+                        autocapitalize="off"
                         @keydown.enter.stop.prevent="applySourceLink"
                         @keydown.esc.stop.prevent="sourceEdit = null"
                       />
