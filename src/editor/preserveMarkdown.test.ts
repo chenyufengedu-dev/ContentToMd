@@ -383,6 +383,15 @@ describe('空行只算间隔', () => {
     expect(save()).toBe(expected)
   })
 
+  it('文首的空行增加或删掉，都按改后的写', () => {
+    const { editor, save } = create('\n\n首段')
+    expect(editor.state.doc.childCount).toBe(2)
+    editor.commands.insertContentAt(0, { type: 'paragraph' })
+    expect(save()).toBe('\n\n\n\n首段')
+    editor.view.dispatch(editor.state.tr.delete(0, 4))
+    expect(save()).toBe('首段')
+  })
+
   it('删掉中间的空行会真的删掉', () => {
     const { editor, save } = create('首段\n\n\n\n* 甲')
     const start = editor.state.doc.child(0).nodeSize

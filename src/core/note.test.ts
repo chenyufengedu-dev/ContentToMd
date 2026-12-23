@@ -816,6 +816,31 @@ describe('外部笔记只加标签时，其余内容逐字保留', () => {
     )
   })
 
+  it('标签名里有转义的引号时，后面的 # 仍算标签内容', () => {
+    const original = '---\ntags: ["a\\" # b"]\n---\n\n正文\n'
+    expect(saveWithNewTag(original, { title: '笔记', tags: ['a" # b'], content: '\n正文\n' })).toBe(
+      '---\ntags: ["a\\" # b", "新标签"]\n---\n\n正文\n',
+    )
+  })
+
+  it.each(['- [ ] 甲\n- [ ] ', '1. 甲\n2. ', '甲\n\n- 上级\n  1. '])(
+    '正文末尾的空列表项 %j，存盘再读回来还是列表项',
+    (body) => {
+      for (const file of [body, `${body}\n`, `${body}\n\n`]) expect(parseNoteBody(file).body).toBe(body)
+      const saved = saveWithNewTag(`---\ntags: []\n---\n\n${body}\n`, {
+        title: '笔记',
+        tags: [],
+        content: `\n${body}\n`,
+      })
+      expect(saved).toBe(`---\ntags: ["新标签"]\n---\n\n${body}\n`)
+    },
+  )
+
+  it('正文末尾其他多余的空格和空行仍会去掉', () => {
+    expect(parseNoteBody('正文  \n\n').body).toBe('正文')
+    expect(parseNoteBody('- 甲 \n').body).toBe('- 甲')
+  })
+
   it('改标题时，多行标题里带 # 的文字不会被当成备注留下', () => {
     const original = '---\ntitle: >-\n  旧标题\n  # 第一章\ntype: book\n---\n\n正文\n'
     const raw = { title: '旧标题 # 第一章', kind: 'book', tags: [], content: '\n正文\n' }

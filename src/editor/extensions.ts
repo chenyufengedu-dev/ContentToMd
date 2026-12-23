@@ -2,15 +2,16 @@
 import StarterKit from '@tiptap/starter-kit'
 import Paragraph from '@tiptap/extension-paragraph'
 import { Markdown } from '@tiptap/markdown'
-import { Marked, type marked } from 'marked'
+import type { marked } from 'marked'
 import { TableKit } from '@tiptap/extension-table'
-import { TaskItem, TaskList } from '@tiptap/extension-list'
+import { TaskItem } from '@tiptap/extension-list'
 import { LinkedBlock } from './linkedBlock'
 import { Callout } from './callout'
 import { Highlight } from './highlight'
 import { InlineImage, type ImageActions } from './inlineImage'
 import { ImageCaret } from './imageCaret'
 import { CjkStrong } from './cjkStrong'
+import { createMarked, listExtensions } from './lists'
 import { MarkdownPaste, type MarkdownPasteOptions } from './markdownPaste'
 import { MermaidCodeBlock } from './mermaidBlock'
 import { NumberedHeading } from './numberedHeading'
@@ -39,6 +40,8 @@ export const editorExtensions = (
     heading: false,
     codeBlock: false,
     link: false,
+    bulletList: false,
+    orderedList: false,
     // 拖图片、拖文字时，落点显示一条主题色的竖线（默认是看不清的细灰线）
     dropcursor: { color: 'var(--accent)', width: 2, class: 'drop-cursor' },
   }),
@@ -48,10 +51,10 @@ export const editorExtensions = (
   MarkdownPaste.configure({ onFormatted: onMarkdownPasted }),
   MermaidCodeBlock,
   // 默认共用一份全局解析规则，每开一篇笔记就多攒一份，越开越慢；每个编辑器单独用一份
-  Markdown.configure({ marked: new Marked() as unknown as typeof marked }),
+  Markdown.configure({ marked: createMarked() as unknown as typeof marked }),
   CjkStrong,
   TableKit.configure({ table: { renderWrapper: true } }),
-  TaskList,
+  ...listExtensions(),
   TaskItem.configure({ nested: true }),
   LinkedBlock,
   Callout,

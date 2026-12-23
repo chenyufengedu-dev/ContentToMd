@@ -2502,9 +2502,10 @@ impl ReferenceSource {
 /// 各种读法都算，有一种对得上就当作在用，宁可少清理。
 fn reference_readings(raw: &str) -> Vec<String> {
     let mut out = vec![raw.trim().to_string()];
-    if let Some((before, _)) = raw.split_once('#') {
-        out.push(before.trim().to_string());
-    }
+    out.extend(
+        raw.match_indices('#')
+            .map(|(at, _)| raw[..at].trim().to_string()),
+    );
     let decoded: Vec<_> = out.iter().filter_map(|s| percent_decode(s).ok()).collect();
     out.extend(decoded);
     out
@@ -2576,8 +2577,9 @@ fn can_scan_attachment_scope(root: &std::path::Path) -> bool {
 
 fn note_uses_attachment(text: &str, path: &str) -> bool {
     if attachment_refs(text).iter().any(|reference| {
-        reference.eq_ignore_ascii_case(path)
-            || percent_decode(reference).is_ok_and(|decoded| decoded.eq_ignore_ascii_case(path))
+        reference_readings(reference)
+            .iter()
+            .any(|reading| reading.eq_ignore_ascii_case(path))
     }) {
         return true;
     }
@@ -4863,6 +4865,38 @@ aliases:
             unused_attachments(&v.0, &rel).unwrap(),
             vec!["附件/2026-12/C# 闲置.png"]
         );
+    }
+
+    #[test]
+    fn 图片引用带井号后缀或百分号编码时_仍算在用() {
+        let path = "附件/2026-12/C# 图 1.png";
+        let other = "附件/2026-12/C# 图 2.png";
+        for raw in [
+            "附件/2026-12/C# 图 1.png",
+            "附件/2026-12/C# 图 1.png#right",
+            "附件/2026-12/C# 图 1.png#a#b",
+            "附件/2026-12/C%23%20图%201.png",
+            "附件/2026-12/C%23%20图%201.png#right",
+            "C# 图 1.png#right",
+        ] {
+            assert!(canvas_file_matches(raw, path), "白板 {raw}");
+            assert!(!canvas_file_matches(raw, other), "白板 {raw}");
+            for text in [format!("![[{raw}]]"), format!("![[{raw}|200]]")] {
+                assert!(note_uses_attachment(&text, path), "{text}");
+                assert!(!note_uses_attachment(&text, other), "{text}");
+            }
+        }
+        for text in [
+            "![](<../附件/2026-12/C%23 图 1.png#right>)",
+            "![](<../附件/2026-12/C# 图 1.png#right>)",
+            "<img src=\"../附件/2026-12/C%23%20图%201.png#right\">",
+        ] {
+            assert!(note_uses_attachment(text, path), "{text}");
+            assert!(!note_uses_attachment(text, other), "{text}");
+        }
+        // 编码过的普通文件名，没有 # 也要认得
+        assert!(canvas_file_matches("附件/a%20b.png", "附件/a b.png"));
+        assert!(canvas_file_matches("附件/a.png#right", "附件/a.png"));
     }
 
     #[test]

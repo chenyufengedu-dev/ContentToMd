@@ -3,9 +3,11 @@
 // 2) 块级原文写回（buildBlockBaseline / serializePreservingBlocks）：没动过的段落原样写回，只重新生成改过的段落
 import { Extension, Mark, type Editor, type JSONContent } from '@tiptap/core'
 import Link from '@tiptap/extension-link'
+import type { MarkdownManager } from '@tiptap/markdown'
 import type { Node as PmNode } from '@tiptap/pm/model'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { readWikiImage } from '../core/imageMarkup'
+import { trimMarkdownEnd } from '../core/markdownEnd'
 
 /**
  * 编辑器导出的 Markdown 会把方括号转义成 \[，Obsidian 的提示框（> [!info]- 图片中的文字）就认不出了。
@@ -282,11 +284,11 @@ const isEmptyParagraph = (node: PmNode | null | undefined) =>
   !!node && node.type.name === 'paragraph' && node.content.size === 0
 
 /** 单个块的 Markdown。表格导出时前面自带一个空行，去掉，前后的空行都由间隔决定 */
-const blockMarkdown = (md: string) => fixSpecialBlocks(md).replace(/^\n+/, '').trimEnd()
-
-function serializeBlock(editor: Editor, node: PmNode): string {
-  return blockMarkdown(editor.markdown!.serialize({ type: 'doc', content: [node.toJSON()] }))
+function blockMarkdown(manager: MarkdownManager, node: JSONContent): string {
+  return trimMarkdownEnd(fixSpecialBlocks(manager.serialize({ type: 'doc', content: [node] })).replace(/^\n+/, ''))
 }
+
+const serializeBlock = (editor: Editor, node: PmNode) => blockMarkdown(editor.markdown!, node.toJSON())
 
 /**
  * 顶层的块和空行分开算：空段落只是空行，记成「后面有几个空段落」，不当成一段。
@@ -304,6 +306,8 @@ function readBlocks(doc: PmNode) {
   if (last && last.blanks > 0 && last.node.type.name !== 'paragraph') last.blanks--
   return { blocks, leading: last ? leading : 0 }
 }
+
+const isList = (type = '') => /^(?:bullet|ordered|task)List$/.test(type)
 
 const blankLines = (count: number) => '\n\n'.repeat(count)
 
@@ -346,10 +350,10 @@ export function buildBlockBaseline(editor: Editor, originalBody: string): BlockB
       continue
     }
     if (token.type === 'def') return null
-    // 待办清单会把前面的空行也算进自己的原文，要还给上一段的间隔，否则每存一次就多出空行
+    // 有的内容会把前后的空行也算进自己的原文，要还给间隔，否则每存一次就多出空行
     const lead = /^\n*/.exec(token.raw)![0]
     addSpace(lead)
-    const rawTrimmed = token.raw.slice(lead.length).replace(/\n+$/, '')
+    const rawTrimmed = token.raw.slice(lead.length).replace(/(?:\n[ \t]*)+$/, '')
     const tail = token.raw.slice(lead.length + rawTrimmed.length)
     const parsed = manager.parse(rawTrimmed)
     const nodes = parsed.content ?? []
@@ -361,7 +365,7 @@ export function buildBlockBaseline(editor: Editor, originalBody: string): BlockB
       continue
     }
     if (blank) return null
-    const canonicals = nodes.map((n) => blockMarkdown(manager.serialize({ type: 'doc', content: [n] })))
+    const canonicals = nodes.map((n) => blockMarkdown(manager, n))
     units.push({ raw: rawTrimmed, sepAfter: tail, blanks: 0, canonicals, type: nodes[0].type ?? '' })
   }
 
@@ -386,8 +390,6 @@ export function buildBlockBaseline(editor: Editor, originalBody: string): BlockB
   if (units.length > 0) {
     trailingSpace = units[units.length - 1].sepAfter
     units[units.length - 1].sepAfter = ''
-    // 末尾的待办清单会多带一个文件里没有的换行
-    if (!originalBody.endsWith(trailingSpace)) trailingSpace = /\n*$/.exec(originalBody)![0]
   }
 
   return { originalBody, leadingSpace, trailingSpace, units, leadingBlanks: leading }
@@ -562,10 +564,16 @@ export function serializePreservingBlocks(editor: Editor, baseline: BlockBaselin
     i = end
   }
   const separator = (prev: (typeof out)[number], next: (typeof out)[number]) => {
-    const plain = blankLines(prev.blanks + 1)
+    // 列表后面只隔空行时，下一个同类列表和缩进的内容会被并进来，用 &nbsp; 占住空行才分得开（待办清单遇到空行就结束）
+    const sameList =
+      prev.type !== 'taskList' && isList(next.type) && (prev.type === 'orderedList') === (next.type === 'orderedList')
+    const merges = isList(prev.type) && (sameList || /^[ \t]/.test(next.text))
+    const plain = merges ? '\n\n' + '&nbsp;\n\n'.repeat(prev.blanks) : blankLines(prev.blanks + 1)
     if (prev.slot === undefined || next.slot !== prev.slot + 1 || units[prev.slot].blanks !== prev.blanks) return plain
     const sep = units[prev.slot].sepAfter
-    if (/\n[ \t]*\n/.test(sep) || (sep && prev.unit !== undefined && next.unit !== undefined)) return sep
+    const changed = prev.unit === undefined || next.unit === undefined
+    if (merges && changed && prev.blanks && !sep.includes('&nbsp;')) return plain
+    if (/\n[ \t]*\n/.test(sep) || (sep && !changed)) return sep
     // 原文中间没有空行（如标题紧跟正文）：改过的块类型没变、不会和相邻的块粘成一段时才照旧
     const sameType = prev.type === units[prev.slot].type && next.type === units[next.slot].type
     // 列表改过后缩进会变，下面紧跟的正文可能被并进列表，只有紧跟 # 标题才不会

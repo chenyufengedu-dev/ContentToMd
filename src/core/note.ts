@@ -1,3 +1,4 @@
+import { trimMarkdownEnd } from './markdownEnd'
 import { MAX_IMAGES, type Rect } from './image'
 // 整理指令的拼装、AI 结果的校验、笔记 Markdown 的生成（方案第 9.7、10.3、10.4 节）
 
@@ -743,10 +744,7 @@ export function parseNoteBody(content: string): {
     : []
   if (footer) content = content.slice(0, footer.index)
   // 分隔符也留下，正文部分直接拼回，避免压缩代码块内的空行。
-  const blocks = content
-    .replace(/^\s*\n/, '')
-    .trimEnd()
-    .split(/(\n\s*\n)/)
+  const blocks = trimMarkdownEnd(content.replace(/^\s*\n/, '')).split(/(\n\s*\n)/)
   let summary = ''
   const images: NoteImage[] = []
   let i = 0
@@ -788,7 +786,7 @@ export function parseNoteBody(content: string): {
       })
     } else break
   }
-  return { summary, images, body: blocks.slice(i).join('').trimEnd(), attachments }
+  return { summary, images, body: trimMarkdownEnd(blocks.slice(i).join('')), attachments }
 }
 
 /** 截短文字，不把一个表情符号切成半个：半个表情不是合法文字，拿去当文件名会报错 */
