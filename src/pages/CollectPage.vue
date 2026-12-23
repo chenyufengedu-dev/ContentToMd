@@ -165,7 +165,10 @@ function chooseMode(m: Mode) {
 }
 // 导入笔记（F38）：只对 Markdown 文件出现，放入 .md 默认选中；正文原样收进来，AI 只补标题、领域、标签等
 const importChosen = ref(false)
+/** 用户自己点过「导入笔记」：加图片时不替用户切换整理方式；软件自动选中的才切回 */
+let importManual = false
 function chooseImport() {
+  importManual = true
   manualMode.value = undefined
   importChosen.value = true
   importImagesConfirmed.value = false
@@ -174,6 +177,7 @@ function chooseImport() {
 function chooseImportMode(type: SourceType, suggested = preselectMode(type, usePost.value)) {
   const preferred = manualMode.value
   importChosen.value = type === '文字' && isMarkdown.value && !preferred
+  importManual = false
   mode.value =
     preferred && (preferred !== '提取内容' || type === '图片' || type === '视频') && modeAvailable(preferred, type)
       ? preferred
@@ -299,7 +303,9 @@ function accept(chosen: File[]) {
     acceptFile(media[0], importController.signal)
     return
   }
-  if (file.value || textFile.value?.type === '文档' || importChosen.value) {
+  // 自动选中的导入笔记，图片读出来后由 chooseImportMode 切回；正在开始或等确认时不动
+  const importLocked = importChosen.value && (importManual || starting.value || askImportImages.value)
+  if (file.value || textFile.value?.type === '文档' || importLocked) {
     errors.value.push('已有文件，请先移除再添加图片。')
     return
   }

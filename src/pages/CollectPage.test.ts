@@ -368,6 +368,69 @@ it('5-6：Markdown 与配图同时放入时不误停留在导入笔记，移除�
   expect(root.querySelector('button.mode[aria-pressed=true]')?.textContent?.trim()).toBe('导入笔记')
 })
 
+const chosenMode = (root: HTMLElement) => root.querySelector('button.mode[aria-pressed=true]')?.textContent?.trim()
+
+it('先放 Markdown 再加图片：自动选中的导入笔记切回原来的方式，移除图片后恢复', async () => {
+  const { root, pick } = await mount()
+  pick('图文.md', Promise.resolve(bytes('配文')))
+  await flush()
+  expect(chosenMode(root)).toBe('导入笔记')
+
+  pick('图.png')
+  await vi.waitFor(() => expect(root.querySelector('.thumb-x')).not.toBeNull())
+  expect(chosenMode(root)).toBe('原文精修')
+  expect(root.textContent).not.toContain('已有文件，请先移除再添加图片。')
+  expect(root.querySelector<HTMLTextAreaElement>('textarea[aria-label="补充文字"]')?.value).toBe('配文')
+
+  root.querySelector<HTMLButtonElement>('.thumb-x')!.click()
+  await flush()
+  expect(chosenMode(root)).toBe('导入笔记')
+  pick('图二.png')
+  await vi.waitFor(() => expect(root.querySelector('.thumb-x')).not.toBeNull())
+  expect(chosenMode(root)).toBe('原文精修')
+})
+
+it('自己点过导入笔记再加图片：不替用户切换，提示先移除；换一份文件后重新按自动选中算', async () => {
+  const { root, pick } = await mount()
+  pick('笔记.md')
+  await flush()
+  clickButton(root, '导入笔记')
+  pick('图.png')
+  await flush()
+  expect(root.textContent).toContain('已有文件，请先移除再添加图片。')
+  expect(root.querySelector('.thumb-x')).toBeNull()
+  expect(chosenMode(root)).toBe('导入笔记')
+
+  pick('另一篇.md')
+  await flush()
+  pick('图.png')
+  await vi.waitFor(() => expect(root.querySelector('.thumb-x')).not.toBeNull())
+  expect(chosenMode(root)).toBe('原文精修')
+})
+
+it('图片读不出来时不切换整理方式', async () => {
+  const { root, pick } = await mount()
+  pick('笔记.md')
+  await flush()
+  vi.mocked(createImageBitmap).mockRejectedValueOnce(new Error('坏图'))
+  pick('坏图.png')
+  await vi.waitFor(() => expect(root.textContent).toContain('图片无法读取'))
+  expect(chosenMode(root)).toBe('导入笔记')
+})
+
+it('自动选中的导入笔记正在开始时，加图片不改变正在处理的内容', async () => {
+  const { root, pick } = await mount()
+  pick('笔记.md')
+  await flush()
+  vi.mocked(prepareImportNote).mockReturnValueOnce(new Promise(() => {}))
+  root.querySelector<HTMLButtonElement>('.start')!.click()
+  await flush()
+  pick('图.png')
+  await flush()
+  expect(root.querySelector('.thumb-x')).toBeNull()
+  expect(chosenMode(root)).toBe('导入笔记')
+})
+
 it('开始处理后丢弃尚未完成的导入，不替换正在处理的内容', async () => {
   const { root, pick } = await mount()
   pick('当前.txt')
