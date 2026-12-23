@@ -408,6 +408,32 @@ it('自己点过导入笔记再加图片：不替用户切换，提示先移除�
   expect(chosenMode(root)).toBe('原文精修')
 })
 
+it('放入 Markdown 后显示「添加图片」，自己点过导入笔记后隐藏，正在开始时不能点', async () => {
+  const { root, pick } = await mount()
+  const addImage = () =>
+    [...root.querySelectorAll<HTMLButtonElement>('.item button')].find((b) => b.textContent?.trim() === '添加图片')
+  pick('笔记.md')
+  await flush()
+  expect(chosenMode(root)).toBe('导入笔记')
+  expect(addImage()?.disabled).toBe(false)
+
+  clickButton(root, '导入笔记')
+  await flush()
+  expect(addImage()).toBeUndefined()
+  clickButton(root, '原文精修')
+  await flush()
+  expect(addImage()).toBeDefined()
+
+  root.querySelector<HTMLButtonElement>('[aria-label=移除文件]')!.click()
+  await flush()
+  pick('另一篇.md')
+  await flush()
+  vi.mocked(prepareImportNote).mockReturnValueOnce(new Promise(() => {}))
+  root.querySelector<HTMLButtonElement>('.start')!.click()
+  await flush()
+  expect(addImage()?.disabled).toBe(true)
+})
+
 it('图片读不出来时不切换整理方式', async () => {
   const { root, pick } = await mount()
   pick('笔记.md')
