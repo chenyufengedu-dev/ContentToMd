@@ -4,6 +4,7 @@ name: Release
 # - 在 master 上推送 v 开头的标签（如 v1.1.3）：两边打包签名，建一个草稿版本，上传安装包和合并好的 latest.json。
 #   作者在 GitHub 上检查草稿、点「发布」之后才公开，用户才收到更新。
 # - 手动运行（Actions 页面点 Run workflow）：只打包，安装包放在这次运行的附件里，不建版本，用来试打包。
+# 外部工具都锁定到提交编号：标签会被改指向，而打包步骤能拿到签名私钥。升级时核对新版本后手动换编号。
 # 签名私钥放在仓库 Secrets 的 TAURI_SIGNING_PRIVATE_KEY，由作者自己填，不写进仓库。
 
 on:
@@ -37,10 +38,10 @@ jobs:
     steps:
       - name: Preserve repository line endings on checkout
         run: git config --global core.autocrlf false
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '26.14.0'
           cache: npm
@@ -49,7 +50,7 @@ jobs:
       - name: Install JavaScript dependencies
         run: npm ci --no-audit
       - name: Build and sign
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -67,7 +68,7 @@ jobs:
           updaterJsonPreferNsis: true
       - name: Keep installers from a manual run
         if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: installers-${{ matrix.os }}
           path: ${{ matrix.bundle }}
@@ -84,10 +85,10 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       RELEASE_TAG: ${{ inputs.withdraw_policy || github.ref_name }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '26.14.0'
       - run: npm ci --ignore-scripts --no-audit
