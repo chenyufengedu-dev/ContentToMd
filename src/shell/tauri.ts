@@ -189,7 +189,39 @@ export async function pickFolder(defaultPath?: string): Promise<string | null> {
 }
 
 // POST 失败时无法判断服务是否已受理。桌面端直接走支持跨域的原生通道，浏览器预览用 WebView，均只发一次。
-export const httpFetch: Fetch = (url, init) => (isTauri() ? tauriFetch(url, init) : window.fetch(url, init))
+export const httpFetch: Fetch = (url, init) => {
+  if (!isTauri()) return window.fetch(url, init)
+  return init?.body instanceof FormData ? uploadForm(url, init) : tauriFetch(url, init)
+}
+
+/** HTTP 插件会把正文转成一长串数字再传给后台，十分钟的声音要多占一两 GB 内存，所以带文件的请求直接传字节 */
+async function uploadForm(url: string, init: RequestInit): Promise<Response> {
+  const { signal } = init
+  // 由 Request 生成表单的分隔标记，正文和 Content-Type 才对得上
+  const request = new Request(url, { method: 'POST', headers: init.headers, body: init.body })
+  const body = new Uint8Array(await request.arrayBuffer())
+  signal?.throwIfAborted()
+  const upload = new Resource(await invoke<number>('open_upload', { url, headers: [...request.headers] }))
+  const close = () => void upload.close().catch(() => {}) // 已经结束的请求可能先被清掉，不影响结果
+  if (signal?.aborted) {
+    // 登记期间已经取消，不会再收到取消通知
+    close()
+    signal.throwIfAborted()
+  }
+  signal?.addEventListener('abort', close, { once: true })
+  try {
+    const reply = await invoke<{ status: number; contentType: string | null; body: string }>('send_upload', body, {
+      headers: { upload: String(upload.rid) },
+    })
+    return new Response(reply.body || null, {
+      status: reply.status,
+      headers: reply.contentType ? { 'Content-Type': reply.contentType } : {},
+    })
+  } finally {
+    signal?.removeEventListener('abort', close)
+    if (!signal?.aborted) close()
+  }
+}
 
 export type { DownloadEvent }
 type Transfer = { event: 'Pending'; rid: number } | { event: 'Chunk'; size: number; total: number | null }

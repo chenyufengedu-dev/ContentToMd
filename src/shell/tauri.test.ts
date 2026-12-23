@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 type CloseHandler = (e: { preventDefault: () => void }) => void
 let handlers: CloseHandler[] = []
@@ -88,4 +88,99 @@ it('桌面端请求结果未知时不改用另一通道重发', async () => {
     vi.doUnmock('@tauri-apps/plugin-http')
     vi.resetModules()
   }
+})
+
+describe('带文件的请求直接传原始数据', () => {
+  type Invoke = (command: string, body?: unknown, options?: { headers: Record<string, string> }) => Promise<unknown>
+  async function load(invoke: Invoke) {
+    vi.resetModules()
+    const plugin = vi.fn()
+    const close = vi.fn().mockResolvedValue(undefined)
+    vi.doMock('@tauri-apps/api/core', () => ({
+      isTauri: () => true,
+      invoke,
+      Resource: class {
+        constructor(readonly rid: number) {}
+        close = close
+      },
+    }))
+    vi.doMock('@tauri-apps/plugin-http', () => ({ fetch: plugin }))
+    const { httpFetch } = await import('./tauri')
+    return { httpFetch, plugin, close }
+  }
+  afterEach(() => {
+    vi.doUnmock('@tauri-apps/api/core')
+    vi.doUnmock('@tauri-apps/plugin-http')
+    vi.resetModules()
+  })
+  const form = () => {
+    const data = new FormData()
+    data.append('model', 'asr')
+    data.append('file', new Blob([new Uint8Array([0, 255, 128])]), 'audio.wav')
+    return data
+  }
+  const init = (signal?: AbortSignal) => ({
+    method: 'POST',
+    headers: { Authorization: 'Bearer test' },
+    body: form(),
+    signal,
+  })
+
+  it('正文以字节传出，带上密钥和表单类型，回复原样交回', async () => {
+    const invoke = vi.fn<Invoke>(async (command) =>
+      command === 'open_upload' ? 7 : { status: 402, contentType: 'application/json', body: '{"message":"余额不足"}' },
+    )
+    const { httpFetch, plugin, close } = await load(invoke)
+    const response = await httpFetch('https://example.com/audio', init())
+    expect(response.status).toBe(402)
+    expect(response.headers.get('Content-Type')).toBe('application/json')
+    expect(await response.json()).toEqual({ message: '余额不足' })
+    expect(plugin).not.toHaveBeenCalled()
+
+    const [open, send] = invoke.mock.calls
+    const { url, headers } = open[1] as { url: string; headers: [string, string][] }
+    expect(url).toBe('https://example.com/audio')
+    const sent = Object.fromEntries(headers)
+    expect(sent.authorization).toBe('Bearer test')
+    expect(sent['content-type']).toMatch(/^multipart\/form-data; ?boundary=/)
+    expect(send[2]).toEqual({ headers: { upload: '7' } })
+    expect(send[1]).toBeInstanceOf(Uint8Array)
+    expect(new TextDecoder('latin1').decode(send[1] as Uint8Array)).toContain('filename="audio.wav"')
+    expect(close).toHaveBeenCalledTimes(1)
+  })
+
+  it('没有正文的回复也能交回', async () => {
+    const { httpFetch } = await load(async (command) =>
+      command === 'open_upload' ? 7 : { status: 204, contentType: null, body: '' },
+    )
+    expect((await httpFetch('https://example.com/audio', init())).status).toBe(204)
+  })
+
+  it('等待回复时取消，会通知后台停止', async () => {
+    const controller = new AbortController()
+    const { httpFetch, close } = await load((command) =>
+      command === 'open_upload'
+        ? Promise.resolve(7)
+        : new Promise((_, reject) => {
+            queueMicrotask(() => {
+              controller.abort()
+              expect(close).toHaveBeenCalledTimes(1)
+              reject(new Error('请求已取消。'))
+            })
+          }),
+    )
+    await expect(httpFetch('https://example.com/audio', init(controller.signal))).rejects.toThrow('请求已取消。')
+  })
+
+  it('发送前已取消时不发送', async () => {
+    const controller = new AbortController()
+    const invoke = vi.fn<Invoke>(async (command) => {
+      if (command === 'open_upload') controller.abort()
+      return 7
+    })
+    const { httpFetch, close } = await load(invoke)
+    await expect(httpFetch('https://example.com/audio', init(controller.signal))).rejects.toThrow()
+    expect(invoke.mock.calls.map(([command]) => command)).toEqual(['open_upload'])
+    expect(close).toHaveBeenCalled()
+  })
 })

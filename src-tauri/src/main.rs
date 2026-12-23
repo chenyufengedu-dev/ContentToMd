@@ -18,6 +18,7 @@ mod secret_file;
 mod uninstall;
 mod update_download;
 mod update_policy;
+mod upload;
 mod window_state;
 
 use std::collections::HashMap;
@@ -3879,6 +3880,8 @@ fn main() {
             update_policy::verify_update_policy,
             update_download::download_update,
             update_download::install_update,
+            upload::open_upload,
+            upload::send_upload,
             onboarding::load_onboarding,
             onboarding::save_onboarding,
             onboarding::default_collection_folder,
