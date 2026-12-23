@@ -5,6 +5,7 @@ import { isServiceConfigured, OTHER_DOMAIN_ID, type Config, type collectionSnaps
 import {
   CHUNK_SECONDS,
   checkComplete,
+  DECODE_FAILED,
   decodeTo16kMono,
   windowsPcm,
   splitChunks,
@@ -309,6 +310,8 @@ async function decodeAudio(ctx: RunContext) {
       return await decodeSystem()
     } catch {
       if (ctx.cancel.aborted) throw new AppError('cancelled', '已取消')
+      // 退回的路可能只读出前半段。不知道总时长就无法发现，所以宁可报错。
+      if (ctx.audioSeconds && (await ctx.audioSeconds) === undefined) throw new AppError('decode', DECODE_FAILED)
       return decodeFile()
     }
   }

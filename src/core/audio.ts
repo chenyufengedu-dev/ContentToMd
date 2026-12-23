@@ -24,7 +24,7 @@ export function readAudioInput(file: Blob, signal: AbortSignal): Promise<ArrayBu
 
 type Samples = Float32Array | Int16Array
 
-const DECODE_FAILED = '无法读取声音，请转为 MP4 或 MP3 后重试。'
+export const DECODE_FAILED = '无法读取声音，请转为 MP4 或 MP3 后重试。'
 /** 编码器会在首尾各补一小段，解出的时长和文件标的时长相差不到一秒 */
 const DURATION_TOLERANCE = 2
 

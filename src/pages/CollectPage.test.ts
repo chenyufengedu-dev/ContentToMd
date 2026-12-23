@@ -1157,23 +1157,20 @@ it.each([
     const platform = await import('../shell/platform')
     const mac = vi.spyOn(platform, 'isMac', 'get').mockReturnValue(isMac)
     const win = vi.spyOn(platform, 'isWindows', 'get').mockReturnValue(!isMac)
+    const length = vi.spyOn(await import('../core/m4aDuration'), 'm4aAudioSeconds').mockResolvedValue(3625)
     vi.stubGlobal('isTauri', true)
-    const create = vi.spyOn(document, 'createElement')
     try {
       const { root, pick, config } = await mount()
       config.services.asr.apiKey = 'test'
       pick(name)
       await flush()
-      const audio = create.mock.results.find((r) => r.value instanceof HTMLAudioElement)!.value as HTMLAudioElement
-      Object.defineProperty(audio, 'duration', { value: 3625 })
-      audio.dispatchEvent(new Event('loadedmetadata'))
       root.querySelector<HTMLButtonElement>('.actions .primary')!.click()
       await flush()
       const context = vi.mocked(runJob).mock.calls[0][1]
       expect(context.systemAudio?.preferred).toBe(preferred)
       expect(await context.audioSeconds).toBe(expected)
     } finally {
-      create.mockRestore()
+      length.mockRestore()
       win.mockRestore()
       mac.mockRestore()
     }

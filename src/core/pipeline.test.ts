@@ -834,6 +834,17 @@ describe('核对录音是否读完整', () => {
     expect(job.duration).toBe(10)
   })
 
+  it('系统转换失败、又不知道总时长时报错，不退回可能读不完整的那条路', async () => {
+    const { fetch, calls } = fakeServices([])
+    const context = ctx(fetch)
+    context.readFile = vi.fn(() => seconds(5))
+    context.systemAudio = { read: () => Promise.reject(new Error('磁盘已满')), preferred: true }
+    context.audioSeconds = Promise.resolve(undefined)
+    await expect(runJob(newJob('讲座.m4a', '音频', '要点提炼'), context)).rejects.toMatchObject({ code: 'decode' })
+    expect(context.readFile).not.toHaveBeenCalled()
+    expect(calls.asr).toBe(0)
+  })
+
   it('相差一两秒或不知道总时长时照常处理', async () => {
     expect((await runAudio(9, 9, 10)).job.duration).toBe(9)
     expect((await runAudio(9, 9, undefined)).job.duration).toBe(9)

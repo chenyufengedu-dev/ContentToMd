@@ -30,6 +30,7 @@ import { type Job, newImageJob, newJob, newTextJob, runJob, supportsVideoFrames 
 import { parseShareText, type ShareInfo } from '../core/shareText'
 import { probeVideoSound, readAudioInput } from '../core/audio'
 import { decodeText } from '../core/textFile'
+import { m4aAudioSeconds } from '../core/m4aDuration'
 import FileTypeIcon from '../components/FileTypeIcon.vue'
 import { kindOfName, type FileKind } from '../components/fileKind'
 import { isScanned, LONG_TEXT_CHARS, readDocx, readPdf, setPdfWorker } from '../core/docText'
@@ -118,7 +119,6 @@ const fileType = ref<SourceType | null>(null)
 const fileUrl = ref('')
 const duration = ref<number | null>(null)
 let videoHasPicture: Promise<boolean> | undefined
-let audioSeconds: Promise<number | undefined> | undefined
 const isM4a = (f: File) => f.name.toLowerCase().endsWith('.m4a')
 /** 放入的 MD / TXT / PDF / Word：放入时就解出文字（F07、F15、F16），认不出的不加入 */
 const textFile = shallowRef<{
@@ -386,28 +386,24 @@ function acceptFile(f: File, signal: AbortSignal) {
 function probeMedia(f: File, type: SourceType, signal: AbortSignal) {
   const el = document.createElement(type === '视频' ? 'video' : 'audio')
   el.preload = 'metadata'
-  /** 读到文件信息后取一个值；三秒内读不到或读取失败时用 missing */
-  const probe = <T,>(read: (seconds: number | undefined) => T, missing: T) =>
-    new Promise<T>((resolve) => {
-      const finish = (value: T) => {
+  if (type === '视频') {
+    videoHasPicture = new Promise((resolve) => {
+      const finish = (readable: boolean) => {
         clearTimeout(timer)
-        resolve(value)
+        resolve(readable)
       }
-      const timer = window.setTimeout(() => finish(missing), 3000)
+      const timer = window.setTimeout(() => finish(false), 3000)
       el.addEventListener(
         'loadedmetadata',
-        () => finish(read(Number.isFinite(el.duration) && el.duration > 0 ? el.duration : undefined)),
+        () => {
+          if (file.value === f && Number.isFinite(el.duration) && el.duration > 0) duration.value = el.duration
+          finish((el as HTMLVideoElement).videoWidth > 0)
+        },
         { once: true },
       )
-      el.addEventListener('error', () => finish(missing), { once: true })
+      el.addEventListener('error', () => finish(false), { once: true })
     })
-  if (type === '视频')
-    videoHasPicture = probe((seconds) => {
-      if (file.value === f && seconds) duration.value = seconds
-      return (el as HTMLVideoElement).videoWidth > 0
-    }, false)
-  // m4a 的时长写在文件目录里，是准的。mp3 和 wav 的时长可能是估算的，不能拿来判断缺没缺。
-  audioSeconds = isM4a(f) ? probe((seconds) => seconds, undefined) : undefined
+  }
   el.onerror = () => {
     if (signal.aborted || file.value !== f || phase.value !== 'drop' || job.value) return // 用户已经移除或换了别的文件
     removeFile(true)
@@ -1106,7 +1102,7 @@ async function run(useDefault = false) {
           : undefined,
       readVideoFrames: useFrames.value && f ? (signal, mode) => framesFor(f, signal, mode) : undefined,
       videoHasPicture: job.value.type === '视频' ? videoHasPicture : undefined,
-      audioSeconds: job.value.type === '音频' ? audioSeconds : undefined,
+      audioSeconds: job.value.type === '音频' && f && isM4a(f) ? m4aAudioSeconds(f) : undefined,
       toAiUrls: toAiDataUrls,
       readPixels,
       cancel,
