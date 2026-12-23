@@ -183,10 +183,10 @@ export async function noteDestination(_root: string, domain: string, staysAtRoot
   return staysAtRoot && domain === '其他' ? '' : domain
 }
 export async function inspectCollection(config: Config): Promise<{ config: Config; hasNotes: boolean }> {
-  const info = await invoke<{ domains: string[]; empty?: string[]; hasNotes: boolean }>('inspect_collection', {
+  const info = await invoke<{ domains: string[]; hasNotes: boolean }>('inspect_collection', {
     root: notesRoot(config),
   })
-  return { config: inspectCollectionDomains(config, info.domains, info.empty), hasNotes: info.hasNotes }
+  return { config: inspectCollectionDomains(config, info.domains), hasNotes: info.hasNotes }
 }
 export const watchCollection = (root: string) => invoke<void>('watch_collection', { root })
 export const onCollectionChanged = (handle: (root: string, directories: boolean) => void) =>
