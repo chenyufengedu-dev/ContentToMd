@@ -1146,6 +1146,40 @@ it.each([
   }
 })
 
+it.each([
+  [true, '讲座.m4a', true, 3625],
+  [true, '讲座.M4A', true, 3625],
+  [true, '播客.mp3', undefined, undefined],
+  [false, '讲座.m4a', undefined, 3625],
+] as const)(
+  'm4a 录音在 Mac 走系统转换，并带上文件自己的时长（Mac %s，%s）',
+  async (isMac, name, preferred, expected) => {
+    const platform = await import('../shell/platform')
+    const mac = vi.spyOn(platform, 'isMac', 'get').mockReturnValue(isMac)
+    const win = vi.spyOn(platform, 'isWindows', 'get').mockReturnValue(!isMac)
+    vi.stubGlobal('isTauri', true)
+    const create = vi.spyOn(document, 'createElement')
+    try {
+      const { root, pick, config } = await mount()
+      config.services.asr.apiKey = 'test'
+      pick(name)
+      await flush()
+      const audio = create.mock.results.find((r) => r.value instanceof HTMLAudioElement)!.value as HTMLAudioElement
+      Object.defineProperty(audio, 'duration', { value: 3625 })
+      audio.dispatchEvent(new Event('loadedmetadata'))
+      root.querySelector<HTMLButtonElement>('.actions .primary')!.click()
+      await flush()
+      const context = vi.mocked(runJob).mock.calls[0][1]
+      expect(context.systemAudio?.preferred).toBe(preferred)
+      expect(await context.audioSeconds).toBe(expected)
+    } finally {
+      create.mockRestore()
+      win.mockRestore()
+      mac.mockRestore()
+    }
+  },
+)
+
 it('立即开始时等待同一视频的元数据，再选系统解码', async () => {
   const platform = await import('../shell/platform')
   const mac = vi.spyOn(platform, 'isMac', 'get').mockReturnValue(true)

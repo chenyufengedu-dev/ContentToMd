@@ -24,6 +24,15 @@ export function readAudioInput(file: Blob, signal: AbortSignal): Promise<ArrayBu
 
 type Samples = Float32Array | Int16Array
 
+const DECODE_FAILED = '无法读取声音，请转为 MP4 或 MP3 后重试。'
+/** 编码器会在首尾各补一小段，解出的时长和文件标的时长相差不到一秒 */
+const DURATION_TOLERANCE = 2
+
+/** 网页内核遇到大的 m4a 会提前结束而不报错，所以解出的声音要和文件自己标的时长核对 */
+export function checkComplete(duration: number, expected: number | undefined) {
+  if (expected !== undefined && duration < expected - DURATION_TOLERANCE) throw new AppError('decode', DECODE_FAILED)
+}
+
 // 只接受原生的 16 kHz 单声道 PCM16 或浮点 WAV，其他 WAV 仍交给系统解码。
 // Windows 在 fmt 前放 JUNK，Mac 在 data 前放 FLLR。
 function pcmLayout(data: ArrayBuffer, length: number) {
@@ -99,7 +108,7 @@ export async function decodeTo16kMono(
   try {
     decoded = await ctx.decodeAudioData(data)
   } catch {
-    throw new AppError('decode', '无法读取声音，请转为 MP4 或 MP3 后重试。')
+    throw new AppError('decode', DECODE_FAILED)
   } finally {
     void ctx.close()
   }

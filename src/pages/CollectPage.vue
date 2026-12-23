@@ -118,6 +118,8 @@ const fileType = ref<SourceType | null>(null)
 const fileUrl = ref('')
 const duration = ref<number | null>(null)
 let videoHasPicture: Promise<boolean> | undefined
+let audioSeconds: Promise<number | undefined> | undefined
+const isM4a = (f: File) => f.name.toLowerCase().endsWith('.m4a')
 /** 放入的 MD / TXT / PDF / Word：放入时就解出文字（F07、F15、F16），认不出的不加入 */
 const textFile = shallowRef<{
   name: string
@@ -384,24 +386,28 @@ function acceptFile(f: File, signal: AbortSignal) {
 function probeMedia(f: File, type: SourceType, signal: AbortSignal) {
   const el = document.createElement(type === '视频' ? 'video' : 'audio')
   el.preload = 'metadata'
-  if (type === '视频') {
-    videoHasPicture = new Promise((resolve) => {
-      const finish = (readable: boolean) => {
+  /** 读到文件信息后取一个值；三秒内读不到或读取失败时用 missing */
+  const probe = <T,>(read: (seconds: number | undefined) => T, missing: T) =>
+    new Promise<T>((resolve) => {
+      const finish = (value: T) => {
         clearTimeout(timer)
-        resolve(readable)
+        resolve(value)
       }
-      const timer = window.setTimeout(() => finish(false), 3000)
+      const timer = window.setTimeout(() => finish(missing), 3000)
       el.addEventListener(
         'loadedmetadata',
-        () => {
-          if (file.value === f && Number.isFinite(el.duration) && el.duration > 0) duration.value = el.duration
-          finish((el as HTMLVideoElement).videoWidth > 0)
-        },
+        () => finish(read(Number.isFinite(el.duration) && el.duration > 0 ? el.duration : undefined)),
         { once: true },
       )
-      el.addEventListener('error', () => finish(false), { once: true })
+      el.addEventListener('error', () => finish(missing), { once: true })
     })
-  }
+  if (type === '视频')
+    videoHasPicture = probe((seconds) => {
+      if (file.value === f && seconds) duration.value = seconds
+      return (el as HTMLVideoElement).videoWidth > 0
+    }, false)
+  // m4a 的时长写在文件目录里，是准的。mp3 和 wav 的时长可能是估算的，不能拿来判断缺没缺。
+  audioSeconds = isM4a(f) ? probe((seconds) => seconds, undefined) : undefined
   el.onerror = () => {
     if (signal.aborted || file.value !== f || phase.value !== 'drop' || job.value) return // 用户已经移除或换了别的文件
     removeFile(true)
@@ -1079,6 +1085,9 @@ async function run(useDefault = false) {
     // 长视频先按块送入系统转换器，避免同时持有整个视频和解码缓冲区。
     // 两端按各自的桌面实测选择分界（见进度中的取声对照）。
     const longVideo = (isMac || isWindows) && (duration.value ?? 0) >= (isMac ? 5 : 2) * 60
+    // Mac 的网页内核读不完整声音数据超过约 32 MB 的 m4a。mp3 不走系统转换：它会照着文件里可能写错的总时长提前停。
+    const macRecording = isMac && job.value.type === '音频' && !!f && isM4a(f)
+    const systemFirst = longVideo || macRecording
     await runJob(job.value, {
       config: props.config,
       prompts,
@@ -1086,9 +1095,9 @@ async function run(useDefault = false) {
       fetch: httpFetch,
       readFile: () => readAudioInput(f!, cancel),
       systemAudio:
-        isTauri() && job.value.type === '视频' && f && (longVideo || (isMac && f.name.toLowerCase().endsWith('.mov')))
+        isTauri() && f && (systemFirst || (isMac && f.name.toLowerCase().endsWith('.mov')))
           ? {
-              preferred: longVideo,
+              preferred: systemFirst,
               read: () =>
                 (movieRead = readMovieAudio(f, cancel).finally(() => {
                   movieRead = undefined
@@ -1097,6 +1106,7 @@ async function run(useDefault = false) {
           : undefined,
       readVideoFrames: useFrames.value && f ? (signal, mode) => framesFor(f, signal, mode) : undefined,
       videoHasPicture: job.value.type === '视频' ? videoHasPicture : undefined,
+      audioSeconds: job.value.type === '音频' ? audioSeconds : undefined,
       toAiUrls: toAiDataUrls,
       readPixels,
       cancel,

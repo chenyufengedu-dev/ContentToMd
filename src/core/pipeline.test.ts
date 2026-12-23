@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { SAMPLE_RATE, toWav } from './audio'
 import { defaultConfig, parseConfig } from './config'
 import { DEFAULT_PROMPTS, resolvePrompts } from './defaultPrompts'
 import { AppError } from './errors'
@@ -322,9 +323,9 @@ describe('runJob：图片', () => {
     const { fetch } = fakeServices([chatOk(result)])
     const job = newImageJob(images(), '视觉收藏')
     await runJob(job, ctx(fetch))
-    // 假像素是整张白图：第一张按区域裁到 y 10～90，再去纯色边时整块都是纯色，保持区域；第二张不用裁
-    expect(job.images?.map((i) => i.autoCrop)).toEqual([{ x: 0, y: 10, w: 100, h: 80 }, null])
-    expect(job.images?.map((i) => i.crop)).toEqual([{ x: 0, y: 10, w: 100, h: 80 }, null])
+    // 假像素是整张白图：第一张按区域裁到 y 10～90，再去纯色边时整块都是纯色，保持区域，上下各留 2 像素；第二张不用裁
+    expect(job.images?.map((i) => i.autoCrop)).toEqual([{ x: 0, y: 8, w: 100, h: 84 }, null])
+    expect(job.images?.map((i) => i.crop)).toEqual([{ x: 0, y: 8, w: 100, h: 84 }, null])
   })
 
   it('图片类型默认用看图服务的配置', async () => {
@@ -796,4 +797,45 @@ it('长视频优先提取音轨，成功不读整段视频，取消不再回退'
   await expect(run()).rejects.toMatchObject({ code: 'cancelled' })
   expect(readFile).toHaveBeenCalledTimes(1)
   expect(calls.asr).toBe(2)
+})
+
+describe('核对录音是否读完整', () => {
+  const seconds = async (n: number) => toWav(new Float32Array(SAMPLE_RATE * n).fill(0.5)).arrayBuffer()
+  async function runAudio(system: number | null, file: number, expected: number | undefined) {
+    const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
+    const context = ctx(fetch)
+    context.readFile = vi.fn(() => seconds(file))
+    if (system !== null) context.systemAudio = { read: () => seconds(system), preferred: true }
+    context.audioSeconds = Promise.resolve(expected)
+    const job = newJob('讲座.m4a', '音频', '要点提炼')
+    const error = await runJob(job, context).then(
+      () => undefined,
+      (e: unknown) => e,
+    )
+    return { job, error, calls, readFile: context.readFile }
+  }
+
+  it('两条路都只读出前半段时报错，不把半截录音拿去转写', async () => {
+    const { error, calls } = await runAudio(5, 5, 10)
+    expect(error).toMatchObject({ code: 'decode' })
+    expect(calls.asr).toBe(0)
+  })
+
+  it('没有系统转换时同样核对', async () => {
+    const { error, calls } = await runAudio(null, 5, 10)
+    expect(error).toMatchObject({ code: 'decode' })
+    expect(calls.asr).toBe(0)
+  })
+
+  it('系统转换读短了，改用能读完整的那条路', async () => {
+    const { job, error, readFile } = await runAudio(5, 10, 10)
+    expect(error).toBeUndefined()
+    expect(readFile).toHaveBeenCalledTimes(1)
+    expect(job.duration).toBe(10)
+  })
+
+  it('相差一两秒或不知道总时长时照常处理', async () => {
+    expect((await runAudio(9, 9, 10)).job.duration).toBe(9)
+    expect((await runAudio(9, 9, undefined)).job.duration).toBe(9)
+  })
 })

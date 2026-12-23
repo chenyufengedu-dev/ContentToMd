@@ -4,6 +4,7 @@
 import { isServiceConfigured, OTHER_DOMAIN_ID, type Config, type collectionSnapshot, type ServiceKind } from './config'
 import {
   CHUNK_SECONDS,
+  checkComplete,
   decodeTo16kMono,
   windowsPcm,
   splitChunks,
@@ -177,6 +178,8 @@ export interface RunContext {
   fetch: Fetch
   readFile: () => Promise<ArrayBuffer>
   systemAudio?: { read: () => Promise<ArrayBuffer | Blob>; preferred: boolean }
+  /** 录音文件自己标的时长，用来核对声音有没有读完整；读不到时为 undefined */
+  audioSeconds?: Promise<number | undefined>
   /** 仅本次主动启用时传入，恢复草稿不能凭时间标记授权上传。 */
   readVideoFrames?: (cancel: AbortSignal, mode: FrameMode) => Promise<VideoFrame[]>
   videoHasPicture?: Promise<boolean>
@@ -290,12 +293,16 @@ export async function runJob(job: Job, ctx: RunContext): Promise<void> {
 }
 
 async function decodeAudio(ctx: RunContext) {
-  const decodeFile = async () => decodeTo16kMono(await ctx.readFile(), ctx.cancel)
+  const whole = async <T extends { duration: number }>(audio: T) => {
+    checkComplete(audio.duration, await ctx.audioSeconds)
+    return audio
+  }
+  const decodeFile = async () => whole(await decodeTo16kMono(await ctx.readFile(), ctx.cancel))
   const system = ctx.systemAudio
   if (!system) return decodeFile()
   const decodeSystem = async () => {
     const data = await system.read()
-    return data instanceof Blob ? windowsPcm(data) : decodeTo16kMono(data, ctx.cancel)
+    return whole(await (data instanceof Blob ? windowsPcm(data) : decodeTo16kMono(data, ctx.cancel)))
   }
   if (system.preferred) {
     try {
