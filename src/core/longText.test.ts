@@ -65,6 +65,35 @@ describe('splitTextChunks', () => {
     expect(chunks.join('')).toBe(text)
   })
 
+  it('代码块和表格放不下时整块挪到下一块，拼回去和原来一样', () => {
+    const code = ['```js', ...Array.from({ length: 20 }, (_, i) => `const value${i} = ${i}`), '```'].join('\n')
+    const table = ['| 名称 | 价格 |', '| --- | --- |', ...Array(20).fill('| 苹果 | 3 元 |')].join('\n')
+    const text = [para(300), code, para(300), table, para(100)].join('\n')
+    const chunks = splitTextChunks(text, 600)
+    expect(chunks.join('\n')).toBe(text)
+    expect(chunks.filter((c) => c.includes('const value'))).toHaveLength(1)
+    expect(chunks.filter((c) => c.includes('苹果'))).toHaveLength(1)
+  })
+
+  it('比一块还长的代码和表格在行间拆，每份都有标记和表头', () => {
+    const code = ['```js', ...Array.from({ length: 90 }, (_, i) => `const value${i} = ${i}`), '```'].join('\n')
+    const table = ['| 名称 | 价格 |', '| --- | --- |', ...Array(90).fill('| 苹果 | 3 元 |')].join('\n')
+    const codes = splitTextChunks(code, 600)
+    expect(codes.length).toBeGreaterThan(1)
+    for (const c of codes) expect(c).toMatch(/^```js\n[^`]+\n```$/)
+    expect(codes.join('\n').match(/const value/g)).toHaveLength(90)
+    const tables = splitTextChunks(table, 600)
+    expect(tables.length).toBeGreaterThan(1)
+    for (const c of tables) expect(c.startsWith('| 名称 | 价格 |\n| --- | --- |\n| 苹果')).toBe(true)
+    expect(tables.join('\n').match(/苹果/g)).toHaveLength(90)
+    for (const c of [...codes, ...tables]) expect(c.length).toBeLessThanOrEqual(600)
+  })
+
+  it('代码标记没有结尾时，后面的正文照常拆', () => {
+    const chunks = splitTextChunks(['```', ...Array(8).fill(para(100))].join('\n'), 300)
+    expect(chunks.length).toBeGreaterThan(2)
+  })
+
   it('空内容没有块', () => {
     expect(splitTextChunks('  \n ', 3000)).toEqual([])
   })

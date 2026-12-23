@@ -63,10 +63,63 @@ function splitSentences(p: string, target: number): string[] {
   return out
 }
 
-/** 按段落攒成每块约 target 字，段落不拆开；单个段落比 target 还长时在句子结尾拆 */
+/** 把各行按 target 装满；每一份前后都补上 head、foot，让代码块和表格各自完整 */
+function wrapLines(lines: string[], head: string[], foot: string[], target: number): string[] {
+  const room = Math.max(1, target - [...head, ...foot].join('\n').length - 2)
+  const out: string[] = []
+  let cur: string[] = []
+  let length = 0
+  const flush = () => {
+    if (cur.length) out.push([...head, ...cur, ...foot].join('\n'))
+    cur = []
+    length = 0
+  }
+  for (const line of lines) {
+    if (length + line.length + 1 > room) flush()
+    cur.push(line)
+    length += line.length + 1
+  }
+  flush()
+  return out
+}
+
+/** 拆成不能从中间断开的小块：代码块、表格各算一块，其余一行一块 */
+function splitBlocks(text: string, target: number): string[] {
+  const lines = text.split('\n')
+  const out: string[] = []
+  for (let i = 0; i < lines.length;) {
+    const fence = /^\s*(`{3,}|~{3,})/.exec(lines[i])?.[1]
+    let end = i + 1
+    if (fence) {
+      const closing = new RegExp(`^\\s*${fence[0]}{${fence.length},}\\s*$`)
+      while (end < lines.length && !closing.test(lines[end])) end++
+      // 没有结尾标记的不当成代码块，免得后面的正文全算进来
+      if (end < lines.length) {
+        const block = lines.slice(i, end + 1)
+        if (block.join('\n').length <= target) out.push(block.join('\n'))
+        else out.push(...wrapLines(block.slice(1, -1), [block[0]], [lines[end]], target))
+        i = end + 1
+        continue
+      }
+      end = i + 1
+    } else if (lines[i].includes('|') && /^[\s|:-]*-[\s|:-]*$/.test(lines[end] ?? '') && lines[end].includes('|')) {
+      while (end < lines.length && lines[end].includes('|')) end++
+      const block = lines.slice(i, end)
+      if (block.join('\n').length <= target) out.push(block.join('\n'))
+      else out.push(...wrapLines(block.slice(2), block.slice(0, 2), [], target))
+      i = end
+      continue
+    }
+    out.push(...(lines[i].length > target ? splitSentences(lines[i], target) : [lines[i]]))
+    i = end
+  }
+  return out
+}
+
+/** 按段落攒成每块约 target 字，段落、代码块和表格不拆开；单个段落比 target 还长时在句子结尾拆，代码块和表格在行间拆 */
 export function splitTextChunks(text: string, target = REFINE_CHUNK): string[] {
   if (!text.trim()) return []
-  const pieces = text.split('\n').flatMap((p) => (p.length > target ? splitSentences(p, target) : [p]))
+  const pieces = splitBlocks(text, target)
   const chunks: string[] = []
   let cur = ''
   for (const p of pieces) {

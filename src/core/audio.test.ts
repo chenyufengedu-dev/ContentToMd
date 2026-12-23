@@ -7,6 +7,8 @@ import {
   hasSpeech,
   SAMPLE_RATE,
   splitChunks,
+  findChunkStarts,
+  fixedChunkStarts,
   toWav,
   wavSeconds,
 } from './audio'
@@ -28,10 +30,39 @@ describe('toWav', () => {
 })
 
 describe('splitChunks', () => {
-  it('按 10 分钟切段，最后一段可以更短', () => {
-    const tenMin = 600 * SAMPLE_RATE
-    expect(splitChunks(new Float32Array(tenMin * 2 + 5)).map((c) => c.length)).toEqual([tenMin, tenMin, 5])
-    expect(splitChunks(new Float32Array(100)).map((c) => c.length)).toEqual([100])
+  const tenMin = 600 * SAMPLE_RATE
+  /** 一直有人说话，只在 pauses（秒）处停半秒 */
+  function speech(seconds: number, pauses: number[]) {
+    const samples = new Int16Array(seconds * SAMPLE_RATE).fill(3000)
+    for (const at of pauses) samples.fill(10, at * SAMPLE_RATE, (at + 0.5) * SAMPLE_RATE)
+    return samples
+  }
+
+  it('每段不超过 10 分钟，在到点前的停顿处切，内容不多不少', async () => {
+    const samples = speech(1300, [300, 585, 1170])
+    const starts = await findChunkStarts(samples)
+    expect(starts).toHaveLength(3)
+    expect(starts[1] / SAMPLE_RATE).toBeGreaterThan(585)
+    expect(starts[1] / SAMPLE_RATE).toBeLessThan(585.5)
+    expect(starts[2] / SAMPLE_RATE).toBeGreaterThan(1170)
+    expect(starts[2] / SAMPLE_RATE).toBeLessThan(1170.5)
+    const lengths = splitChunks(samples, starts).map((c) => (c as Int16Array).length)
+    expect(Math.max(...lengths)).toBeLessThanOrEqual(tenMin)
+    expect(lengths.reduce((a, b) => a + b)).toBe(samples.length)
+  })
+
+  it('系统转换出来的声音切点相同', async () => {
+    const samples = speech(700, [590])
+    const blob = new Blob([samples])
+    const starts = await findChunkStarts(blob)
+    expect(starts).toEqual(await findChunkStarts(samples))
+    const parts = splitChunks(blob, starts) as Blob[]
+    expect(parts.map((p) => p.size)).toEqual([starts[1] * 2, blob.size - starts[1] * 2])
+  })
+
+  it('不到 10 分钟不切；旧草稿仍按每 10 分钟一段', async () => {
+    expect(await findChunkStarts(new Float32Array(100))).toEqual([0])
+    expect(fixedChunkStarts(new Float32Array(tenMin * 2 + 5))).toEqual([0, tenMin, tenMin * 2])
   })
 })
 

@@ -9,6 +9,9 @@ import {
   decodeTo16kMono,
   windowsPcm,
   splitChunks,
+  findChunkStarts,
+  fixedChunkStarts,
+  SAMPLE_RATE,
   toWav,
   cleanTranscript,
   hasSpeech,
@@ -127,6 +130,8 @@ export interface Job {
   /** 各音频段在完整转写中的起始位置，不重复保存原文。 */
   transcriptOffsets?: number[]
   transcribedChunks?: string[]
+  /** 录音每段从第几个采样开始。接着转写时要按原来的切点切，不然会漏字或重复 */
+  chunkStarts?: number[]
   draft?: NoteDraft
   domainFallback?: boolean
   images?: JobImage[]
@@ -373,7 +378,10 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
       if (ctx.cancel.aborted) throw new AppError('cancelled', '已取消')
       const chunks: Blob[] = []
       let audible = false
-      for (const chunk of splitChunks(samples)) {
+      job.chunkStarts = job.transcribedChunks?.length
+        ? (job.chunkStarts ?? fixedChunkStarts(samples))
+        : await findChunkStarts(samples)
+      for (const chunk of splitChunks(samples, job.chunkStarts)) {
         if (chunks.length) await new Promise((resolve) => setTimeout(resolve, 0))
         if (ctx.cancel.aborted) throw new AppError('cancelled', '已取消')
         if (!audible) audible = await hasSound(chunk, ctx.cancel)
@@ -689,10 +697,11 @@ function videoSpeech(job: Job) {
   if (!text) return '无口播'
   const starts = job.transcriptOffsets
   if (!starts) return modelText(text)
+  const seconds = (i: number) => (job.chunkStarts ? Math.round(job.chunkStarts[i] / SAMPLE_RATE) : i * CHUNK_SECONDS)
   return starts
     .map((start, i) => {
       const part = text.slice(start, starts[i + 1]).trim()
-      return part ? `[音频段，第 ${i * CHUNK_SECONDS} 秒起]\n${modelText(part)}` : ''
+      return part ? `[音频段，第 ${seconds(i)} 秒起]\n${modelText(part)}` : ''
     })
     .filter(Boolean)
     .join('\n')
@@ -799,6 +808,10 @@ async function askJson(
   )
 }
 
+/** 分段精修时各段互相看不到，写明小标题的粗细，拼起来才一致 */
+const CHUNK_HEADINGS =
+  '。小标题只标大话题，同一话题里的步骤、例子和理由不另设小标题；本段开头延续上一段的话题时，直接写正文，不加小标题。原文用「第几部分」这类说法划分内容时，在该部分正文第一句保留这个说法'
+
 /** 输出被截断时，材料至少这么长才拆小重做；更短还被截断，说明问题不在长度 */
 const SPLIT_MIN = 800
 
@@ -841,7 +854,7 @@ async function organizeInChunks(
   async function organizePart(text: string, label: string, preview?: typeof onText): Promise<ChunkResult> {
     let instruction = chunkSystem
     const user = buildUserMessage(
-      `${sourceDesc(job)}，长文的${label}，只${refining ? '精修' : '整理'}这一段。保留材料中的称呼和术语，不猜前文，不补开场或结尾。摘要和标题按本段写`,
+      `${sourceDesc(job)}，长文的${label}，只${refining ? '精修' : '整理'}这一段。保留材料中的称呼和术语，不猜前文，不补开场或结尾。摘要和标题按本段写${refining && !ownPrompt ? CHUNK_HEADINGS : ''}`,
       withSupplement(text, reference),
       extra,
     )
@@ -860,6 +873,8 @@ async function organizeInChunks(
       } catch (e) {
         if (isAppError(e, 'truncated') && text.length >= SPLIT_MIN) {
           const halves = splitTextChunks(text, Math.ceil(text.length / 2))
+          // 拆不小就不再重试，免得一直花钱。
+          if (halves.some((half) => half.length >= text.length)) throw e
           const parts: Exclude<ChunkResult, 'skip'>[] = []
           for (const [i, half] of halves.entries()) {
             const part = await organizePart(half, `${label}（${i + 1}/${halves.length}）`)

@@ -164,20 +164,61 @@ export function toWav(samples: Samples | Blob): Blob {
   return new Blob([v], { type: 'audio/wav' })
 }
 
-/** 切成不超过 10 分钟的段 */
-export function splitChunks(samples: Samples): Samples[]
-export function splitChunks(samples: Samples | Blob): (Samples | Blob)[]
-export function splitChunks(samples: Samples | Blob) {
-  const size = CHUNK_SECONDS * SAMPLE_RATE
-  if (samples instanceof Blob) {
-    const parts: Blob[] = []
-    for (let i = 0; i < samples.size; i += size * 2) parts.push(samples.slice(i, i + size * 2))
-    return parts
+const CHUNK_SIZE = CHUNK_SECONDS * SAMPLE_RATE
+/** 切点往前找多远，以及多长一小段算停顿 */
+const CUT_SEARCH = 30 * SAMPLE_RATE
+const PAUSE = 0.4 * SAMPLE_RATE
+
+const sampleCount = (samples: Samples | Blob) => (samples instanceof Blob ? samples.size / 2 : samples.length)
+
+/** 一小段里最安静处的中点；一样安静时取靠后的 */
+function quietest(samples: Samples): number {
+  const step = PAUSE / 4
+  const energy: number[] = []
+  for (let i = 0; i + step <= samples.length; i += step) {
+    let sum = 0
+    for (let j = i; j < i + step; j++) sum += Math.abs(samples[j])
+    energy.push(sum)
   }
-  const out: Samples[] = []
-  for (let i = 0; i < samples.length; i += size) out.push(samples.subarray(i, i + size))
-  return out
+  let best = 0
+  let least = Infinity
+  for (let i = 0; i + 4 <= energy.length; i++) {
+    const sum = energy[i] + energy[i + 1] + energy[i + 2] + energy[i + 3]
+    if (sum <= least) {
+      least = sum
+      best = i
+    }
+  }
+  return best * step + PAUSE / 2
 }
+
+/** 每段从第几个采样开始。每段不超过 10 分钟，在到点前的 30 秒里挑停顿处切，免得切在一句话中间 */
+export async function findChunkStarts(samples: Samples | Blob): Promise<number[]> {
+  const total = sampleCount(samples)
+  const starts = [0]
+  for (let start = 0; total - start > CHUNK_SIZE;) {
+    const limit = start + CHUNK_SIZE
+    const from = limit - CUT_SEARCH
+    const near =
+      samples instanceof Blob
+        ? new Int16Array(await samples.slice(from * 2, limit * 2).arrayBuffer())
+        : samples.subarray(from, limit)
+    start = from + quietest(near)
+    starts.push(start)
+  }
+  return starts
+}
+
+/** 旧版草稿没有记下切点，当时是每 10 分钟一段 */
+export const fixedChunkStarts = (samples: Samples | Blob) =>
+  Array.from({ length: Math.max(1, Math.ceil(sampleCount(samples) / CHUNK_SIZE)) }, (_, i) => i * CHUNK_SIZE)
+
+export const splitChunks = (samples: Samples | Blob, starts: number[]): (Samples | Blob)[] =>
+  starts.map((start, i) =>
+    samples instanceof Blob
+      ? samples.slice(start * 2, i + 1 < starts.length ? starts[i + 1] * 2 : undefined)
+      : samples.subarray(start, starts[i + 1]),
+  )
 
 /** SenseVoice 会插入 🎼😊😡 等情绪、事件标记，由程序去掉，不交给 AI */
 export function cleanTranscript(text: string): string {
