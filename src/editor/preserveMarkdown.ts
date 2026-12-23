@@ -1,0 +1,527 @@
+// 保留 Obsidian 与常见 Markdown 扩展写法，以及未改动段落的原始 Markdown：
+// 1) 行内/块级原样标记（RawSyntax）：双链、嵌入笔记、公式、脚注、自定义任务、下标、裸链接在编辑同段时也不被转义写坏
+// 2) 块级原文写回（buildBlockBaseline / serializePreservingBlocks）：没动过的段落原样写回，只重新生成改过的段落
+import { Extension, Mark, type Editor, type JSONContent } from '@tiptap/core'
+import Link from '@tiptap/extension-link'
+import type { Node as PmNode } from '@tiptap/pm/model'
+import { Plugin, PluginKey } from '@tiptap/pm/state'
+import { readWikiImage } from '../core/imageMarkup'
+
+/**
+ * 编辑器导出的 Markdown 会把方括号转义成 \[，Obsidian 的提示框（> [!info]- 图片中的文字）就认不出了。
+ * 块级公式段落里的硬换行会带出两个尾随空格，也一并还原为标准 $$ 块格式。
+ */
+export function fixSpecialBlocks(md: string): string {
+  const callouts = md.replace(/^((?:> ?)+)\\\[!([\w-]+)\\\]/gm, '$1[!$2]')
+  return callouts.replace(/^\$\$[ \t]*\n[\s\S]*?\n\$\$$/gm, (block) => block.replace(/ {2}\n/g, '\n'))
+}
+
+/**
+ * 透明的行内原样标记：code: true 让 @tiptap/markdown 跳过转义，renderMarkdown 原样输出。
+ * 外观上仍是普通文字，光标可以自由进出编辑。
+ */
+const RawSyntax = Mark.create({
+  name: 'rawSyntax',
+  code: true,
+  inclusive: false,
+  excludes: '',
+  parseHTML: () => [{ tag: 'span[data-raw-syntax]' }],
+  renderHTML: () => ['span', { 'data-raw-syntax': '' }, 0],
+  renderMarkdown: (node, helpers) => helpers.renderChildren(node),
+})
+
+const rawInline = (raw = ''): JSONContent => ({
+  type: 'text',
+  text: raw,
+  marks: [{ type: 'rawSyntax' }],
+})
+
+/** 行内双链 [[...]] 和非图片嵌入 ![[...]]（图片嵌入仍交给 InlineImage） */
+const WikiLinkSyntax = Extension.create({
+  name: 'wikiLinkSyntax',
+  markdownTokenName: 'wikiLinkSyntax',
+  markdownTokenizer: {
+    name: 'wikiLinkSyntax',
+    level: 'inline',
+    start: (src) => {
+      const idx = src.indexOf('[[')
+      return idx > 0 && src[idx - 1] === '!' ? idx - 1 : idx
+    },
+    tokenize(src) {
+      if (src.startsWith('![[') && readWikiImage(src)) return
+      const match = /^!?\[\[[^\]\n]+\]\]/.exec(src)
+      if (!match) return
+      return { type: 'wikiLinkSyntax', raw: match[0] }
+    },
+  },
+  parseMarkdown: (token) => rawInline(token.raw),
+})
+
+/** 行内公式 $...$ 与单行 $$...$$（避开 $100 到 $200 这类价格写法） */
+const InlineMathSyntax = Extension.create({
+  name: 'inlineMathSyntax',
+  markdownTokenName: 'inlineMathSyntax',
+  markdownTokenizer: {
+    name: 'inlineMathSyntax',
+    level: 'inline',
+    start: (src) => src.indexOf('$'),
+    tokenize(src) {
+      const dbl = /^\$\$(?!\s)(?:\\\$|[^$\n])+?(?<!\s)\$\$/.exec(src)
+      if (dbl) return { type: 'inlineMathSyntax', raw: dbl[0] }
+      const sgl = /^\$(?!\$|\s)(?:\\\$|[^$\n])+?(?<!\s)\$(?![\d$])/.exec(src)
+      if (sgl) return { type: 'inlineMathSyntax', raw: sgl[0] }
+      const singleChar = /^\$(?!\$)([^\s$\\])\$(?![\d$])/.exec(src)
+      if (singleChar) return { type: 'inlineMathSyntax', raw: singleChar[0] }
+    },
+  },
+  parseMarkdown: (token) => rawInline(token.raw),
+})
+
+/** 块级公式 $$\n...\n$$ */
+const BlockMathSyntax = Extension.create({
+  name: 'blockMathSyntax',
+  markdownTokenName: 'blockMathSyntax',
+  markdownTokenizer: {
+    name: 'blockMathSyntax',
+    level: 'block',
+    start: (src) => {
+      const m = /(?:^|\n)\$\$[ \t]*\n/.exec(src)
+      return m ? m.index + (m[0].startsWith('\n') ? 1 : 0) : -1
+    },
+    tokenize(src) {
+      const match = /^(\$\$[ \t]*\n[\s\S]*?\n\$\$[ \t]*)(?:\n|$)/.exec(src)
+      if (!match) return
+      return { type: 'blockMathSyntax', raw: match[0], text: match[1] }
+    },
+  },
+  parseMarkdown: (token) => {
+    const lines = String(token.text ?? '').split('\n')
+    const content: JSONContent[] = []
+    lines.forEach((line, i) => {
+      if (i > 0) content.push({ type: 'hardBreak' })
+      if (line) content.push(rawInline(line))
+    })
+    return { type: 'paragraph', content }
+  },
+})
+
+/** 脚注定义 [^1]: 内容（抢在 marked 的 link reference definition 之前，防止定义被吃掉） */
+const FootnoteDefSyntax = Extension.create({
+  name: 'footnoteDefSyntax',
+  markdownTokenName: 'footnoteDefSyntax',
+  markdownTokenizer: {
+    name: 'footnoteDefSyntax',
+    level: 'block',
+    start: (src) => {
+      const m = /(?:^|\n)\[\^[^\]\s]+\]:/.exec(src)
+      return m ? m.index + (m[0].startsWith('\n') ? 1 : 0) : -1
+    },
+    tokenize(src, _tokens, lexer) {
+      const match = /^(\[\^[^\]\s]+\]:[ \t]*)([^\n]*(?:\n(?: {2,}|\t)[^\n]*)*)(?:\n|$)/.exec(src)
+      if (!match) return
+      return {
+        type: 'footnoteDefSyntax',
+        raw: match[0],
+        label: match[1],
+        tokens: lexer.inlineTokens(match[2]),
+      }
+    },
+  },
+  parseMarkdown: (token, helpers) => ({
+    type: 'paragraph',
+    content: [rawInline(String(token.label ?? '')), ...helpers.parseInline(token.tokens ?? [])],
+  }),
+})
+
+/** 脚注引用 [^1]（抢在 marked 的 reflink 之前，防止被转成 [^1](内容) 链接） */
+const FootnoteRefSyntax = Extension.create({
+  name: 'footnoteRefSyntax',
+  markdownTokenName: 'footnoteRefSyntax',
+  markdownTokenizer: {
+    name: 'footnoteRefSyntax',
+    level: 'inline',
+    start: (src) => src.indexOf('[^'),
+    tokenize(src) {
+      const match = /^\[\^[^\]\s]+\](?!:)/.exec(src)
+      if (!match) return
+      return { type: 'footnoteRefSyntax', raw: match[0] }
+    },
+  },
+  parseMarkdown: (token) => rawInline(token.raw),
+})
+
+/** 下标 H~2~O（抢在 GFM 单波浪线删除线之前，不干扰 ~~删除线~~） */
+const SubscriptSyntax = Extension.create({
+  name: 'subscriptSyntax',
+  markdownTokenName: 'subscriptSyntax',
+  markdownTokenizer: {
+    name: 'subscriptSyntax',
+    level: 'inline',
+    start: (src) => src.indexOf('~'),
+    tokenize(src) {
+      if (src.startsWith('~~')) return
+      const match = /^~([^~\s\n](?:[^~\n]*?[^~\s\n])?)~(?!~)/.exec(src)
+      if (!match) return
+      return { type: 'subscriptSyntax', raw: match[0] }
+    },
+  },
+  parseMarkdown: (token) => rawInline(token.raw),
+})
+
+/** 自定义任务标记 [/]、[-] 等，防止被转义成 \[/\] */
+const CustomTaskMarkerSyntax = Extension.create({
+  name: 'customTaskMarkerSyntax',
+  markdownTokenName: 'customTaskMarkerSyntax',
+  markdownTokenizer: {
+    name: 'customTaskMarkerSyntax',
+    level: 'inline',
+    start: (src) => src.indexOf('['),
+    tokenize(src) {
+      const match = /^\[[^\sxX\]\n]\](?=\s)/.exec(src)
+      if (!match) return
+      return { type: 'customTaskMarkerSyntax', raw: match[0] }
+    },
+  },
+  parseMarkdown: (token) => rawInline(token.raw),
+})
+
+/** 裸链接：原样是裸网址时叠加 rawSyntax 跳过转义，写回时保持裸链接 */
+const PreserveLink = Link.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      bare: {
+        default: false,
+        parseHTML: (el) => el.getAttribute('data-bare') === 'true',
+        renderHTML: (attrs) => (attrs.bare ? { 'data-bare': 'true' } : {}),
+      },
+      explicit: {
+        default: false,
+        parseHTML: (el) => el.getAttribute('data-explicit') === 'true',
+        renderHTML: (attrs) => (attrs.explicit ? { 'data-explicit': 'true' } : {}),
+      },
+    }
+  },
+  parseMarkdown(token, helpers) {
+    const bare = token.raw === token.href
+    const content = bare ? [rawInline(String(token.href ?? ''))] : helpers.parseInline(token.tokens || [])
+    return helpers.applyMark('link', content, {
+      href: token.href,
+      title: token.title || null,
+      bare,
+      explicit: !bare,
+    })
+  },
+  renderMarkdown(node, helpers, context) {
+    const href = String(node.attrs?.href ?? '')
+    const title = node.attrs?.title ? ` "${node.attrs.title}"` : ''
+    const text = helpers.renderChildren(node)
+    const markText = typeof context?.meta?.markText === 'string' ? context.meta.markText : ''
+    if (!node.attrs?.explicit && !title && (node.attrs?.bare || (href && markText === href))) return text
+    return `[${text}](${href}${title})`
+  },
+})
+
+/**
+ * 追踪每个顶层块的原始来源编号：通过 ProseMirror StepMap 映射块位置，
+ * 用于在存在多段相同内容时精确分辨哪一段被改或删。
+ */
+const blockOriginKey = new PluginKey<Map<number, number>>('blockOrigin')
+
+const BlockOriginTracker = Extension.create({
+  name: 'blockOriginTracker',
+  addProseMirrorPlugins() {
+    return [
+      new Plugin<Map<number, number>>({
+        key: blockOriginKey,
+        state: {
+          init: () => new Map(),
+          apply(tr, prev, oldState, newState) {
+            const reset = tr.getMeta(blockOriginKey) as Map<number, number> | undefined
+            if (reset) return reset
+            if (!tr.docChanged || prev.size === 0) return prev
+            const next = new Map<number, number>()
+            const newStarts = new Map<number, number>()
+            let idx = 0
+            newState.doc.forEach((_node, offset) => {
+              newStarts.set(offset, idx++)
+            })
+            let oldIdx = 0
+            oldState.doc.forEach((oldNode, oldOffset) => {
+              const origin = prev.get(oldIdx++)
+              if (origin === undefined) return
+              const mapped = tr.mapping.mapResult(oldOffset, 1)
+              if (mapped.deleted) return
+              const newIdx = newStarts.get(mapped.pos)
+              if (newIdx === undefined) return
+              const newNode = newState.doc.child(newIdx)
+              if (newNode.eq(oldNode)) next.set(newIdx, origin)
+            })
+            return next
+          },
+        },
+      }),
+    ]
+  },
+})
+
+export const preserveSyntaxExtensions = () => [
+  PreserveLink.configure({ openOnClick: false }),
+  RawSyntax,
+  FootnoteDefSyntax,
+  BlockMathSyntax,
+  WikiLinkSyntax,
+  FootnoteRefSyntax,
+  InlineMathSyntax,
+  SubscriptSyntax,
+  CustomTaskMarkerSyntax,
+  BlockOriginTracker,
+]
+
+const isEmptyParagraph = (node: PmNode | null | undefined) =>
+  !!node && node.type.name === 'paragraph' && node.content.size === 0
+
+function serializeBlock(editor: Editor, node: PmNode): string {
+  const md = editor.markdown!.serialize({ type: 'doc', content: [node.toJSON()] })
+  return fixSpecialBlocks(md).trimEnd()
+}
+
+interface OrigUnit {
+  raw: string
+  sepAfter: string
+  canonicals: string[]
+}
+
+export interface BlockBaseline {
+  originalBody: string
+  leadingSpace: string
+  trailingSpace: string
+  units: OrigUnit[]
+  syntheticTrailingPara: boolean
+}
+
+/**
+ * 为已加载进编辑器的 Markdown 建立顶层块基线，使后续保存时未改动块逐字原样写回。
+ * 若文档结构无法与顶层词法一一对齐（例如含普通引用链接定义），返回 null 并退回常规导出（仍受行内原样标记保护）。
+ */
+export function buildBlockBaseline(editor: Editor, originalBody: string): BlockBaseline | null {
+  const manager = editor.markdown
+  if (!manager) return null
+  const tokens = manager.instance.lexer(originalBody)
+  const units: OrigUnit[] = []
+  let leadingSpace = ''
+
+  for (const token of tokens) {
+    if (token.type === 'space') {
+      if (units.length === 0) leadingSpace += token.raw
+      else units[units.length - 1].sepAfter += token.raw
+      continue
+    }
+    if (token.type === 'def') return null
+    const rawTrimmed = token.raw.replace(/\n+$/, '')
+    const tail = token.raw.slice(rawTrimmed.length)
+    const parsed = manager.parse(rawTrimmed)
+    const nodes = parsed.content ?? []
+    if (nodes.length === 0) return null
+    const canonicals = nodes.map((n) => fixSpecialBlocks(manager.serialize({ type: 'doc', content: [n] })).trimEnd())
+    units.push({ raw: rawTrimmed, sepAfter: tail, canonicals })
+  }
+
+  const flatExpected = units.flatMap((u) => u.canonicals)
+  const doc = editor.state.doc
+  const syntheticTrailingPara = doc.childCount === flatExpected.length + 1 && isEmptyParagraph(doc.lastChild)
+  const realCount = syntheticTrailingPara ? doc.childCount - 1 : doc.childCount
+  if (flatExpected.length !== realCount) return null
+
+  const initialMap = new Map<number, number>()
+  let nodeIdx = 0
+  for (let u = 0; u < units.length; u++) {
+    for (let c = 0; c < units[u].canonicals.length; c++) {
+      const actual = serializeBlock(editor, doc.child(nodeIdx))
+      if (actual !== units[u].canonicals[c]) return null
+      initialMap.set(nodeIdx, u)
+      nodeIdx++
+    }
+  }
+
+  editor.view.dispatch(editor.state.tr.setMeta(blockOriginKey, initialMap).setMeta('addToHistory', false))
+
+  let trailingSpace = ''
+  if (units.length > 0) {
+    trailingSpace = units[units.length - 1].sepAfter
+    units[units.length - 1].sepAfter = ''
+  }
+
+  return { originalBody, leadingSpace, trailingSpace, units, syntheticTrailingPara }
+}
+
+/** 导出正文 Markdown：未改动块按原文本写回，改动/新增/拆合块重新序列化。 */
+export function serializePreservingBlocks(editor: Editor, baseline: BlockBaseline | null): string {
+  const fullFallback = () => fixSpecialBlocks(editor.getMarkdown())
+  if (!baseline) return fullFallback()
+
+  const doc = editor.state.doc
+  // 编辑器在非段落块末尾自动补出的虚拟空段落不写进文件
+  const dropTrailingEmpty =
+    doc.childCount > 1 &&
+    isEmptyParagraph(doc.lastChild) &&
+    doc.child(doc.childCount - 2).type.name !== 'paragraph' &&
+    (baseline.syntheticTrailingPara || doc.child(doc.childCount - 2).type.name !== 'heading')
+  const count = dropTrailingEmpty ? doc.childCount - 1 : doc.childCount
+
+  const curr: string[] = []
+  for (let i = 0; i < count; i++) curr.push(serializeBlock(editor, doc.child(i)))
+
+  const { units } = baseline
+  const origFlat = units.flatMap((u) => u.canonicals)
+  if (curr.length === origFlat.length && curr.every((c, i) => c === origFlat[i])) return baseline.originalBody
+
+  const originMap = blockOriginKey.getState(editor.state) ?? new Map<number, number>()
+  const matchedAt = new Map<number, { unit: number; span: number }>()
+  const usedUnits = new Set<number>()
+  const claimedCurr = new Set<number>()
+
+  const matchesUnitAt = (u: number, pos: number) => {
+    const cs = units[u].canonicals
+    if (pos + cs.length > curr.length) return false
+    for (let k = 0; k < cs.length; k++) {
+      if (claimedCurr.has(pos + k) || curr[pos + k] !== cs[k]) return false
+    }
+    return true
+  }
+
+  const claim = (pos: number, u: number) => {
+    const span = units[u].canonicals.length
+    matchedAt.set(pos, { unit: u, span })
+    usedUnits.add(u)
+    for (let k = 0; k < span; k++) claimedCurr.add(pos + k)
+  }
+
+  // 1) StepMap 追踪到的精确来源（区分重复块被改或删了哪一块）
+  for (let pos = 0; pos < curr.length; pos++) {
+    if (claimedCurr.has(pos)) continue
+    const u = originMap.get(pos)
+    if (u === undefined || usedUnits.has(u)) continue
+    const span = units[u].canonicals.length
+    let allTracked = true
+    for (let k = 0; k < span; k++) {
+      if (originMap.get(pos + k) !== u) {
+        allTracked = false
+        break
+      }
+    }
+    if (allTracked && matchesUnitAt(u, pos)) claim(pos, u)
+  }
+
+  // 2) 剩余块做前缀、后缀锚定与顺序 LCS（覆盖撤销恢复与未追踪块）
+  const remCurr: number[] = []
+  for (let i = 0; i < curr.length; i++) if (!claimedCurr.has(i)) remCurr.push(i)
+  const remUnits: number[] = []
+  for (let u = 0; u < units.length; u++) if (!usedUnits.has(u)) remUnits.push(u)
+
+  let ci = 0
+  let ui = 0
+  while (ci < remCurr.length && ui < remUnits.length) {
+    const pos = remCurr[ci]
+    const u = remUnits[ui]
+    const span = units[u].canonicals.length
+    if (ci + span <= remCurr.length && remCurr[ci + span - 1] === pos + span - 1 && matchesUnitAt(u, pos)) {
+      claim(pos, u)
+      ci += span
+      ui++
+    } else break
+  }
+
+  let cj = remCurr.length - 1
+  let uj = remUnits.length - 1
+  while (cj >= ci && uj >= ui) {
+    const u = remUnits[uj]
+    const span = units[u].canonicals.length
+    const startCi = cj - span + 1
+    if (startCi < ci) break
+    const pos = remCurr[startCi]
+    if (remCurr[cj] === pos + span - 1 && matchesUnitAt(u, pos)) {
+      claim(pos, u)
+      cj -= span
+      uj--
+    } else break
+  }
+
+  const midUnits = remUnits.slice(ui, uj + 1)
+  const midCurr = remCurr.slice(ci, cj + 1)
+  if (midUnits.length > 0 && midCurr.length > 0) {
+    const m = midUnits.length
+    const n = midCurr.length
+    const dp: number[][] = Array.from({ length: m + 1 }, () => new Array<number>(n + 1).fill(0))
+    for (let a = m - 1; a >= 0; a--) {
+      const u = midUnits[a]
+      const span = units[u].canonicals.length
+      for (let b = n - 1; b >= 0; b--) {
+        let best = Math.max(dp[a + 1][b], dp[a][b + 1])
+        if (b + span <= n) {
+          const pos = midCurr[b]
+          if (midCurr[b + span - 1] === pos + span - 1 && matchesUnitAt(u, pos))
+            best = Math.max(best, span + dp[a + 1][b + span])
+        }
+        dp[a][b] = best
+      }
+    }
+    let a = 0
+    let b = 0
+    while (a < m && b < n) {
+      const u = midUnits[a]
+      const span = units[u].canonicals.length
+      const pos = midCurr[b]
+      if (
+        b + span <= n &&
+        midCurr[b + span - 1] === pos + span - 1 &&
+        matchesUnitAt(u, pos) &&
+        dp[a][b] === span + dp[a + 1][b + span]
+      ) {
+        claim(pos, u)
+        a++
+        b += span
+      } else if (dp[a + 1][b] >= dp[a][b + 1]) a++
+      else b++
+    }
+  }
+
+  // 3) 移动过的未改块仍复用原文本
+  for (let pos = 0; pos < curr.length; pos++) {
+    if (claimedCurr.has(pos)) continue
+    for (let u = 0; u < units.length; u++) {
+      if (usedUnits.has(u)) continue
+      if (matchesUnitAt(u, pos)) {
+        claim(pos, u)
+        break
+      }
+    }
+  }
+
+  const out: { text: string; unit?: number }[] = []
+  for (let pos = 0; pos < curr.length;) {
+    const m = matchedAt.get(pos)
+    if (m) {
+      out.push({ text: units[m.unit].raw, unit: m.unit })
+      pos += m.span
+    } else {
+      out.push({ text: curr[pos] })
+      pos++
+    }
+  }
+
+  let result = baseline.leadingSpace
+  for (let i = 0; i < out.length; i++) {
+    if (i > 0) {
+      const prevUnit = out[i - 1].unit
+      const currUnit = out[i].unit
+      const sep =
+        prevUnit !== undefined && currUnit !== undefined && currUnit === prevUnit + 1 && units[prevUnit].sepAfter
+          ? units[prevUnit].sepAfter
+          : '\n\n'
+      result += sep
+    }
+    result += out[i].text
+  }
+  return result + baseline.trailingSpace
+}

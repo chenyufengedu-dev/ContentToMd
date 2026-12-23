@@ -77,7 +77,8 @@ import {
 import { hasPrimaryModifier, isWindows, saveShortcut, systemFileManagerName, trashName } from '../shell/platform'
 import type { NoteRecovery, RecoveryMedia } from '../core/noteRecovery'
 import FileHandler from '@tiptap/extension-file-handler'
-import { editorExtensions, fixCallouts } from '../editor/extensions'
+import { editorExtensions } from '../editor/extensions'
+import { buildBlockBaseline, serializePreservingBlocks, type BlockBaseline } from '../editor/preserveMarkdown'
 import { linkedBlockKey } from '../editor/linkedBlock'
 import InfoTip from '../components/InfoTip.vue'
 import NoteProps from '../components/NoteProps.vue'
@@ -1063,6 +1064,7 @@ const baseline = ref<string | null>(null)
 // 只改属性时不让编辑器的格式规范化或不支持节点改写原文。
 let originalBody = start.body
 let originalEditorBody: string | undefined
+let blockBaseline: BlockBaseline | null = null
 const sourceMode = ref(false)
 const sourceBody = ref(start.body)
 // 正文转 Markdown 要遍历整篇，改标签、关键词这些属性时正文没变，沿用上次结果，免得每次操作都卡一下。
@@ -1073,7 +1075,7 @@ function editorBody() {
   const current = editor.value
   if (!current) return ''
   if (lastBody?.doc !== current.state.doc)
-    lastBody = { doc: current.state.doc, markdown: fixCallouts(current.getMarkdown()) }
+    lastBody = { doc: current.state.doc, markdown: serializePreservingBlocks(current, blockBaseline) }
   return lastBody.markdown
 }
 function bodyToSave() {
@@ -1101,6 +1103,8 @@ watch(
     e.view.dispatch(e.state.tr.setMeta('addToHistory', false))
     // 用现有 Markdown 词法器识别未安装对应节点的格式，不自行解析 Markdown。
     sourceMode.value = needsSource(start.body)
+    blockBaseline = sourceMode.value ? null : buildBlockBaseline(e, start.body)
+    lastBody = undefined
     originalEditorBody = editorBody()
     e.setEditable(!sourceMode.value, false)
     if (props.recovery) {
@@ -1713,7 +1717,14 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
     pendingAttachments.value = []
     baseline.value = JSON.stringify([submitted.title, ...submittedFields.slice(1, -1), false]) + submittedEditorBody
     originalBody = submitted.body
-    originalEditorBody = submittedEditorBody
+    if (!sourceMode.value && editor.value && editorBody() === submittedEditorBody) {
+      blockBaseline = buildBlockBaseline(editor.value, submitted.body)
+      lastBody = undefined
+      originalEditorBody = editorBody()
+      baseline.value = JSON.stringify([submitted.title, ...submittedFields.slice(1, -1), false]) + originalEditorBody
+    } else {
+      originalEditorBody = submittedEditorBody
+    }
     // 点完保存告诉用户结果：改了领域就说移到了哪里，改了文件名就说新名字
     toast(
       typeof result !== 'string'

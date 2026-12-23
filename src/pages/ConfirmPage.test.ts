@@ -2014,3 +2014,36 @@ it('点击关键画面和前后切换精确定位并暂停，不自动截取附�
   expect(drawImage).toHaveBeenCalledWith(source, 0, 0)
   expect(view.root.querySelector('.video-heading-row .frame-count')?.textContent?.trim()).toBe('1 张')
 })
+
+it('修改正文一个字后，未动过的双链、嵌入、公式、脚注、自定义任务、下标和裸链接逐字保留', async () => {
+  const body = [
+    '第一段',
+    '',
+    '看 [[甲]] 与 [[笔记#小节|别名]]',
+    '',
+    '![[笔记#小节]]',
+    '',
+    '公式 $a_1 * b_1$ 与 $\\frac{a}{b}$',
+    '',
+    '正文[^1]继续。',
+    '',
+    '[^1]: 脚注内容',
+    '',
+    '- [/] 进行中',
+    '- [x] 已完成',
+    '',
+    '化学式 H~2~O 与 ~~旧词~~',
+    '',
+    '链接 https://a.com/a_b?x=1&y=2',
+  ].join('\n')
+  const view = await mount(body, true)
+  vi.mocked(saveNote).mockResolvedValue('为人处世/旧标题.md')
+  const editor = view.editor!
+  editor.view.dispatch(editor.state.tr.insertText('新', 1))
+  await view.flush()
+  view.save.click()
+  await vi.waitFor(() => expect(saveNote).toHaveBeenCalledOnce())
+  const saved = vi.mocked(saveNote).mock.calls[0][4]
+  const savedBody = saved.replace(/^---[\s\S]*?\n---\n\n/, '').trimEnd()
+  expect(savedBody).toBe('新' + body)
+})

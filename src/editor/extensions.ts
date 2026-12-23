@@ -13,6 +13,7 @@ import { CjkStrong } from './cjkStrong'
 import { MarkdownPaste, type MarkdownPasteOptions } from './markdownPaste'
 import { MermaidCodeBlock } from './mermaidBlock'
 import { NumberedHeading } from './numberedHeading'
+import { fixSpecialBlocks, preserveSyntaxExtensions } from './preserveMarkdown'
 
 // 官方段落遇到“只有一张图”的段落会把图拆出来当独立块，那是给块级图片用的。
 // 这里的图片是行内节点，拆出来文档结构就不合法（图在最后一段时整篇正文显示空白），所以仍包在段落里
@@ -36,10 +37,11 @@ export const editorExtensions = (
     paragraph: false,
     heading: false,
     codeBlock: false,
-    link: { openOnClick: false },
+    link: false,
     // 拖图片、拖文字时，落点显示一条主题色的竖线（默认是看不清的细灰线）
     dropcursor: { color: 'var(--accent)', width: 2, class: 'drop-cursor' },
   }),
+  ...preserveSyntaxExtensions(),
   ImageParagraph,
   NumberedHeading,
   MarkdownPaste.configure({ onFormatted: onMarkdownPasted }),
@@ -60,4 +62,4 @@ export const editorExtensions = (
  * 编辑器导出的 Markdown 会把方括号转义成 \[，Obsidian 的提示框（> [!info]- 图片中的文字）就认不出了。
  * 只还原引用开头的提示框标记，正文里别处的转义不动
  */
-export const fixCallouts = (md: string) => md.replace(/^((?:> ?)+)\\\[!([\w-]+)\\\]/gm, '$1[!$2]')
+export const fixCallouts = fixSpecialBlocks

@@ -1,0 +1,206 @@
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it } from 'vitest'
+import { Editor } from '@tiptap/core'
+import { editorExtensions } from './extensions'
+import { buildBlockBaseline, serializePreservingBlocks } from './preserveMarkdown'
+
+const editors: Editor[] = []
+function create(md: string) {
+  const editor = new Editor({
+    extensions: editorExtensions(),
+    content: md,
+    contentType: 'markdown',
+  })
+  editors.push(editor)
+  editor.view.dispatch(editor.state.tr.setMeta('addToHistory', false))
+  const baseline = buildBlockBaseline(editor, md)
+  const save = () => serializePreservingBlocks(editor, baseline)
+  return { editor, baseline, save }
+}
+
+afterEach(() => {
+  while (editors.length) editors.pop()!.destroy()
+})
+
+describe('改别处一个字，7 种特殊写法与其余内容逐字相同', () => {
+  const cases: [string, string][] = [
+    ['双链', '开头段\n\n看 [[甲]] 和 [[笔记#小节|别名]]。'],
+    ['嵌入笔记', '开头段\n\n![[笔记#小节]]'],
+    ['公式（行内与块级）', '开头段\n\n公式 $a_1 * b_1$ 与 $\\frac{a}{b}$。\n\n$$\n\\frac{a_1}{b_1} * c\n$$'],
+    ['脚注', '开头段\n\n正文[^1]继续。\n\n[^1]: 脚注内容'],
+    ['自定义任务', '开头段\n\n- [/] 进行中\n- [-] 已取消\n- [x] 已完成'],
+    ['下标（不破坏删除线）', '开头段\n\n水的化学式是 H~2~O，删除线是 ~~旧词~~。'],
+    ['裸链接（不破坏显式链接）', '开头段\n\n访问 https://a.com/a_b?x=1&y=2 与 [标题](https://b.com)。'],
+  ]
+
+  it.each(cases)('%s：改第一段一个字后，其余内容逐字相同', (_name, md) => {
+    const { editor, baseline, save } = create(md)
+    expect(baseline).not.toBeNull()
+    editor.view.dispatch(editor.state.tr.insertText('新', 1))
+    expect(save()).toBe('新' + md)
+  })
+})
+
+describe('改动同一段本身时，双链、公式、脚注等也不坏', () => {
+  it('改双链所在段与双链内部文字', () => {
+    const md = '参考 [[甲]] 和 [[笔记#小节|别名]]。'
+    const { editor, save } = create(md)
+    editor.view.dispatch(editor.state.tr.insertText('请', 1))
+    expect(save()).toBe('请' + md)
+    const posAfterJia = 1 + '请参考 [[甲'.length
+    editor.view.dispatch(editor.state.tr.insertText('乙', posAfterJia))
+    expect(save()).toBe('请参考 [[甲乙]] 和 [[笔记#小节|别名]]。')
+  })
+
+  it('改嵌入笔记所在段，同时图片嵌入 ![[照片.png]] 仍走图片节点', () => {
+    const md = '引用 ![[笔记#小节]] 说明。\n\n![[照片.png|280]]'
+    const { editor, save } = create(md)
+    expect(editor.getJSON().content?.[1].content?.[0].type).toBe('image')
+    editor.view.dispatch(editor.state.tr.insertText('新', 1))
+    expect(save()).toBe('新' + md)
+  })
+
+  it('改行内公式和块级公式所在段', () => {
+    const md = '公式 $a_1 * b_1$ 与 $\\frac{a}{b}$。\n\n$$\n\\frac{a_1}{b_1} * c\n$$'
+    const { editor, save } = create(md)
+    editor.view.dispatch(editor.state.tr.insertText('新', 1))
+    expect(save()).toBe('新' + md)
+    const mathStart = editor.state.doc.child(0).nodeSize
+    const text = editor.state.doc.child(1).textBetween(0, editor.state.doc.child(1).content.size, '\n', '\n')
+    const cOffset = text.lastIndexOf('c')
+    editor.view.dispatch(editor.state.tr.insertText('d', mathStart + 1 + cOffset, mathStart + 1 + cOffset + 1))
+    expect(save()).toBe('新公式 $a_1 * b_1$ 与 $\\frac{a}{b}$。\n\n$$\n\\frac{a_1}{b_1} * d\n$$')
+  })
+
+  it('改脚注引用所在段与脚注定义本身', () => {
+    const md = '正文[^1]继续。\n\n[^1]: 脚注内容'
+    const { editor, save } = create(md)
+    editor.view.dispatch(editor.state.tr.insertText('新', 1))
+    expect(save()).toBe('新正文[^1]继续。\n\n[^1]: 脚注内容')
+    const endPos = editor.state.doc.content.size - 1
+    editor.view.dispatch(editor.state.tr.insertText('补充', endPos))
+    expect(save()).toBe('新正文[^1]继续。\n\n[^1]: 脚注内容补充')
+  })
+
+  it('改自定义任务所在列表的另一项', () => {
+    const md = '- [/] 进行中\n- [-] 取消\n- 普通项'
+    const { editor, save } = create(md)
+    const list = editor.state.doc.child(0)
+    editor.view.dispatch(editor.state.tr.insertText('改', list.nodeSize - 3))
+    expect(save()).toBe('- [/] 进行中\n- [-] 取消\n- 普通项改')
+  })
+
+  it('改下标、删除线和裸链接所在段', () => {
+    const md = '化学式 H~2~O 与 ~~旧词~~，见 https://a.com/a_b?x=1&y=2。'
+    const { editor, save } = create(md)
+    editor.view.dispatch(editor.state.tr.insertText('新', 1))
+    expect(save()).toBe('新' + md)
+  })
+})
+
+describe('结构编辑与边界场景', () => {
+  it('增加、删除、拆分、合并、移动段落时，未改动块保留原写法', () => {
+    const md = '前段 [[甲]] 后段\n\n* 列表甲\n* 列表乙\n\n\n~~~py\nprint(1)\n~~~\n\n末尾 $a_1 * b_1$'
+    const { editor, save } = create(md)
+
+    // 拆分第一段
+    editor.commands.setTextSelection(1 + '前段 [[甲]]'.length)
+    editor.commands.splitBlock()
+    expect(save()).toBe('前段 [[甲]]\n\n 后段\n\n* 列表甲\n* 列表乙\n\n\n~~~py\nprint(1)\n~~~\n\n末尾 $a_1 * b_1$')
+
+    // 合并回去
+    editor.commands.joinBackward()
+    expect(save()).toBe(md)
+
+    // 末尾新增一段
+    editor.commands.insertContentAt(editor.state.doc.content.size, {
+      type: 'paragraph',
+      content: [{ type: 'text', text: '新增段' }],
+    })
+    expect(save()).toBe(md + '\n\n新增段')
+
+    // 删除第一段
+    editor.view.dispatch(editor.state.tr.delete(0, editor.state.doc.child(0).nodeSize))
+    expect(save()).toBe('* 列表甲\n* 列表乙\n\n\n~~~py\nprint(1)\n~~~\n\n末尾 $a_1 * b_1$\n\n新增段')
+
+    // 把代码块（当前索引 1）移到开头
+    const code = editor.state.doc.child(1)
+    const codeStart = editor.state.doc.child(0).nodeSize
+    editor.view.dispatch(editor.state.tr.delete(codeStart, codeStart + code.nodeSize).insert(0, code))
+    expect(save()).toBe('~~~py\nprint(1)\n~~~\n\n* 列表甲\n* 列表乙\n\n末尾 $a_1 * b_1$\n\n新增段')
+  })
+
+  it('撤销与重做：撤销后逐字回到原文，重做后仍保留未改块', () => {
+    const md = '第一段\n\n* 星号列表\n\n公式 $a_1 * b_1$ 与 [[甲]]'
+    const { editor, save } = create(md)
+    editor.commands.setTextSelection(1)
+    editor.commands.insertContent('改')
+    expect(save()).toBe('改' + md)
+    editor.commands.undo()
+    expect(save()).toBe(md)
+    editor.commands.redo()
+    expect(save()).toBe('改' + md)
+  })
+
+  it('列表、表格、提示框里的内容：未改块原样，改里面时不破坏双链和公式', () => {
+    const md = [
+      '开头',
+      '',
+      '> [!info]- 折叠提示',
+      '> 里面有 [[甲]] 和 $a_1 * b_1$',
+      '',
+      '| 列1 | 列2 |',
+      '|:---:|---:|',
+      '| [[乙]] | $x_1$ |',
+    ].join('\n')
+    const { editor, save } = create(md)
+    editor.view.dispatch(editor.state.tr.insertText('新', 1))
+    expect(save()).toBe('新' + md)
+
+    const quoteTextPos = 1 + editor.state.doc.child(0).nodeSize + 2
+    editor.view.dispatch(editor.state.tr.insertText('补充', quoteTextPos + '[!info]- 折叠提示\n'.length))
+    const out = save()
+    expect(out).toContain('[[甲]]')
+    expect(out).toContain('$a_1 * b_1$')
+    expect(out).toContain('|:---:|---:|')
+    expect(out).toContain('| [[乙]] | $x_1$ |')
+  })
+
+  it('同一段文字出现两次（原写法不同）：改或删哪一段都不影响另一段的原写法', () => {
+    const md = '* 相同项\n\n- 相同项'
+
+    const a = create(md)
+    a.editor.view.dispatch(a.editor.state.tr.insertText('改', 3))
+    expect(a.save()).toBe('- 改相同项\n\n- 相同项')
+
+    const b = create(md)
+    b.editor.view.dispatch(b.editor.state.tr.insertText('改', b.editor.state.doc.child(0).nodeSize + 3))
+    expect(b.save()).toBe('* 相同项\n\n- 改相同项')
+
+    const c = create(md)
+    c.editor.view.dispatch(c.editor.state.tr.delete(0, c.editor.state.doc.child(0).nodeSize))
+    expect(c.save()).toBe('- 相同项')
+
+    const d = create(md)
+    const secondStart = d.editor.state.doc.child(0).nodeSize
+    d.editor.view.dispatch(d.editor.state.tr.delete(secondStart, d.editor.state.doc.content.size))
+    expect(d.save()).toBe('* 相同项')
+  })
+
+  it('货币价格、行内代码、代码块和加粗包裹双链都互不干扰', () => {
+    const md = [
+      '价格 $100 到 $200，花$100买$200，看 **[[甲]]** 和 ==[[乙]]==。',
+      '',
+      '行内 `[[甲]]`、`$a_1$`、`H~2~O`、`[^1]`。',
+      '',
+      '```md',
+      '[[甲]]',
+      '$a_1$',
+      '[^1]: x',
+      '```',
+    ].join('\n')
+    const { editor, save } = create(md)
+    editor.view.dispatch(editor.state.tr.insertText('新', 1))
+    expect(save()).toBe('新' + md)
+  })
+})
