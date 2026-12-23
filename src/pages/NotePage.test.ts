@@ -83,6 +83,8 @@ vi.mock('./ConfirmPage.vue', () => {
               'data-image-index': props.job.images?.[0]?.noteImageIndex,
               'data-image-width': props.job.images?.[0]?.width,
               'data-original-text': props.edit.originalText,
+              'data-raw-type': props.edit.meta.rawType,
+              'data-raw-mode': props.edit.meta.rawMode,
               'data-recovered-body': props.recovery?.draft.body,
               'data-recovered-crop': JSON.stringify(props.recovery?.images[0]?.crop),
               'data-recovered-attachment': openedAttachment,
@@ -162,6 +164,24 @@ it('从收藏库打开复用全部已有标签，不重复扫描', async () => {
   const root = await mountNote('其他/笔记.md', undefined, undefined, undefined, ['其他领域标签'])
   expect(listVaultTags).not.toHaveBeenCalled()
   expect(root.querySelector('[data-tags]')?.getAttribute('data-tags')).toBe('其他领域标签')
+})
+
+it('别的程序写的类型和整理方式原样交给保存，不换成软件猜的', async () => {
+  const content = '---\n{"title":"笔记","type":"book","mode":"精读"}\n---\n\n正文'
+  vi.mocked(readNote).mockResolvedValueOnce(
+    parseNoteFile({
+      originalText: content,
+      content: '正文',
+      title: '笔记',
+      stem: '笔记',
+      domain: '其他',
+      kind: 'book',
+      mode: '精读',
+    }),
+  )
+  const root = await mountNote('其他/笔记.md')
+  expect(root.querySelector('[data-raw-type]')?.getAttribute('data-raw-type')).toBe('book')
+  expect(root.querySelector('[data-raw-mode]')?.getAttribute('data-raw-mode')).toBe('精读')
 })
 
 async function returnFromAnotherApp() {
