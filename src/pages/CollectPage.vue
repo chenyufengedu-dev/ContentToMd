@@ -43,7 +43,7 @@ import { m4aAudioSeconds } from '../core/m4aDuration'
 import FileTypeIcon from '../components/FileTypeIcon.vue'
 import { kindOfName, type FileKind } from '../components/fileKind'
 import { isScanned, LONG_TEXT_CHARS, readDocx, readPdf, setPdfWorker } from '../core/docText'
-import { estimateWait, lengthProblem, MAX_CHARS } from '../core/longText'
+import { estimateImageWait, estimateWait, REFINE_CHUNK, lengthProblem, MAX_CHARS } from '../core/longText'
 import { importFailed } from '../core/importMessages'
 import { localImagePaths } from '../core/importNote'
 import pdfWorker from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url'
@@ -55,6 +55,7 @@ import {
   clearDraft,
   destroyWindow,
   guardClose,
+  requestAttention,
   httpFetch,
   listVaultTags,
   loadDraft,
@@ -64,6 +65,7 @@ import {
 } from '../shell/tauri'
 import { collectShortcut, hasPrimaryModifier, isMac, isWindows, shortcutLabel } from '../shell/platform'
 import { fromDraft, toDraft, type DraftData } from '../core/draft'
+import { estimateTextCost, formatYuan } from '../core/cost'
 import NoticeDialog from '../components/NoticeDialog.vue'
 import { toast } from '../components/useToast'
 import { isTauri } from '@tauri-apps/api/core'
@@ -88,12 +90,23 @@ import {
 import ImageAddButton from '../components/ImageAddButton.vue'
 import CropDialog from '../components/CropDialog.vue'
 
-const props = withDefaults(defineProps<{ config: Config; prompts: Prompts; active?: boolean }>(), { active: true })
+const props = withDefaults(
+  defineProps<{
+    config: Config
+    prompts: Prompts
+    active?: boolean
+    /** 笔记或设置也没保存，关闭软件由那一页一起问 */
+    closeHandled?: boolean
+  }>(),
+  { active: true },
+)
 const emit = defineEmits<{
   goSettings: [missing?: ServiceKind[]]
   editPrompt: [Mode]
   configChanged: [Config]
   openNote: [path: string]
+  /** 在别的页面点「查看」：回到新增页 */
+  show: []
   revealForClose: []
   closeCancelled: []
 }>()
@@ -543,7 +556,21 @@ function onSourceInput() {
 
 function onDrop(e: DragEvent) {
   dragging.value = false
-  if (phase.value === 'drop' && e.dataTransfer) accept([...e.dataTransfer.files])
+  const files = [...(e.dataTransfer?.files ?? [])]
+  if (files.length && startNext()) accept(files)
+}
+
+/** 停在「已保存」时直接放入新内容：开始下一条。还有图片没存好时先不动，免得丢掉补存的机会 */
+function startNext() {
+  if (phase.value === 'drop') return true
+  if (phase.value !== 'saved' || retrying.value) return false
+  if (job.value?.partial) {
+    toast('还有图片没有保存，请先补存。', { kind: 'error' })
+    return false
+  }
+  clearContent()
+  phase.value = 'drop'
+  return true
 }
 
 const { sorting, startSort, afterDrag } = useImageSort(moveImage)
@@ -564,7 +591,7 @@ function onPaste(e: ClipboardEvent) {
   if (
     e.defaultPrevented ||
     !props.active ||
-    phase.value !== 'drop' ||
+    !['drop', 'saved'].includes(phase.value) ||
     starting.value ||
     regionEditing.value !== null ||
     askLong.value ||
@@ -591,6 +618,7 @@ function onPaste(e: ClipboardEvent) {
     )
       return
     e.preventDefault()
+    if (!startNext()) return
     if (hasPost.value) {
       toast(hasMaterial.value ? '已有补充文字，请在输入框内粘贴。' : '已有正文，请在正文框内粘贴。')
       openPost()
@@ -601,6 +629,7 @@ function onPaste(e: ClipboardEvent) {
     return
   }
   e.preventDefault()
+  if (!startNext()) return
   accept(
     files.map((f, i) =>
       f.type.startsWith('image/')
@@ -696,24 +725,21 @@ function keepDraft(withFiles = false) {
 const dropDraft = () =>
   void clearDraft().catch(() => toast('未能清除草稿，下次打开时可能仍会看到它。', { kind: 'error' }))
 const closing = ref(false)
-async function finishClose() {
-  if (closing.value) return
+/** 关闭前存好草稿、放掉正在转换的视频；返回 false 表示现在不能关 */
+async function prepareClose() {
+  if (closing.value) return false
   closing.value = true
   try {
     if (confirmPage.value?.saving || retrying.value) {
       toast('笔记正在保存，请稍后再关闭。')
-      cancelClose()
-      return
+      return false
     }
     if (job.value && (phase.value !== 'saved' || job.value.partial)) {
       if (phase.value === 'processing') keepDraft()
       confirmPage.value?.flushDraft()
       if (!(await lastWrite)) {
         keepDraft()
-        if (!(await lastWrite)) {
-          cancelClose()
-          return
-        }
+        if (!(await lastWrite)) return false
       }
     }
     // 窗口提前销毁会使系统转码来不及释放临时文件。
@@ -721,13 +747,19 @@ async function finishClose() {
       cancel()
       await movieRead.catch(() => {})
     }
-    // 恢复之前的页面，让它的未保存提示可见。
-    cancelClose()
-    await nextTick()
-    await destroyWindow()
+    return true
   } finally {
     closing.value = false
   }
+}
+async function finishClose() {
+  if (closing.value) return
+  const ready = await prepareClose()
+  // 恢复之前的页面，让它的未保存提示可见。
+  cancelClose()
+  if (!ready) return
+  await nextTick()
+  await destroyWindow()
 }
 
 function modeHelp(m: Mode) {
@@ -946,9 +978,16 @@ const textLength = computed(() => (hasMaterial.value && !usePost.value ? 0 : pos
 const lengthNotice = computed(() => lengthProblem(importChosen.value ? '提取内容' : mode.value, textLength.value))
 
 /** 内容比较长时的等待时间提示（不挡着开始） */
-const waitNotice = computed(() =>
-  !images.value.length && !importChosen.value ? estimateWait(mode.value, textLength.value) : null,
-)
+const waitNotice = computed(() => {
+  if (importChosen.value || missingService.value) return null
+  return images.value.length ? estimateImageWait(images.value.length) : estimateWait(mode.value, textLength.value)
+})
+/** 设置里填过价格才估得出来 */
+const longCost = computed(() => {
+  const rewrite = mode.value === '原文精修'
+  const chunks = rewrite ? Math.ceil(textLength.value / REFINE_CHUNK) : 1
+  return estimateTextCost(props.config.services.text.price, textLength.value, chunks, rewrite)
+})
 
 /** 文字超过 8000 字时先问一句（方案 US7），确认过就不再问 */
 const askLong = ref(false)
@@ -1141,6 +1180,7 @@ async function run(useDefault = false) {
     })
     selectedFrames = undefined
     phase.value = 'confirm'
+    if (!props.active) toast('整理完成。', { action: { label: '查看', run: () => emit('show') } })
   } catch (e) {
     if (isAppError(e, 'auth') && missingService.value && file.value && job.value.wavChunks?.length) {
       // 开头安静或系统不允许预读：沿用已提取的声音，回到同一个配置入口。
@@ -1157,6 +1197,8 @@ async function run(useDefault = false) {
     }
   } finally {
     clearInterval(ticker)
+    // 软件不在最前面时提醒一下；用户自己取消的不用提醒。
+    if (!abort?.signal.aborted) void requestAttention().catch(() => {})
     abort = null
     keepDraft()
   }
@@ -1302,7 +1344,15 @@ const hasUnsaved = () =>
   !!job.value?.partial ||
   (phase.value === 'drop' && hasContent.value) ||
   (!!job.value && ['processing', 'failed', 'confirm'].includes(phase.value))
-defineExpose({ hasUnsaved })
+/** 关闭软件时，新增页里的内容会怎样；没有内容时不提示 */
+function closeNotice(): string | undefined {
+  if (!hasUnsaved()) return
+  if (job.value?.partial) return '笔记已保存。下次打开软件后，可从草稿补存图片。'
+  return phase.value === 'drop'
+    ? '内容尚未处理，关闭后需要重新放入。'
+    : '关闭前会保存草稿，未完成转写的音视频需要重新导入。'
+}
+defineExpose({ hasUnsaved, closeNotice, prepareClose })
 let unguard: (() => void) | undefined
 let disposed = false
 
@@ -1413,7 +1463,7 @@ onMounted(() => {
       loadingDraft.value = false
     })
   guardClose(
-    hasUnsaved,
+    () => hasUnsaved() && !props.closeHandled,
     async () => {
       emit('revealForClose')
       await nextTick()
@@ -1456,7 +1506,7 @@ onBeforeUnmount(() => {
       @discard="next"
     />
 
-    <main v-else-if="phase === 'saved' && saved" class="proc-page">
+    <main v-else-if="phase === 'saved' && saved" class="proc-page" @dragover.prevent @drop.prevent="onDrop">
       <SavedView
         :cost="job?.costUnknown ? undefined : job?.cost"
         :cost-missed="job?.costMissed"
@@ -1478,6 +1528,7 @@ onBeforeUnmount(() => {
         :summary="summary"
         :error="error"
         :now="now"
+        :wait="waitNotice"
         @cancel="cancel"
         @retry="run()"
         @retry-default="run(true)"
@@ -1628,6 +1679,9 @@ onBeforeUnmount(() => {
           <div v-if="hasMaterial && (images.length || !postOpen)" class="material-tools">
             <p v-if="images.length" class="hint">
               {{ images.length > 1 ? '拖动排序，点击可框选范围。' : '点击图片可框选处理范围。' }}
+              <span v-if="images.length > 1" class="merge-hint"
+                >这些图片将合并为一篇笔记，不相关的内容请分开导入。</span
+              >
             </p>
 
             <button
@@ -1848,6 +1902,7 @@ onBeforeUnmount(() => {
     @ok="((askLong = false), (longOk = true), start())"
   >
     <p>共 {{ textLength.toLocaleString() }} 字，整理耗时和费用可能增加。{{ waitNotice }}</p>
+    <p v-if="longCost !== null">预计费用{{ formatYuan(longCost) }}。</p>
   </NoticeDialog>
   <CropDialog
     v-if="regionEditing !== null"
@@ -1864,12 +1919,7 @@ onBeforeUnmount(() => {
     @cancel="cancelClose"
     @ok="finishClose"
   >
-    <p v-if="job?.partial">笔记已保存。下次打开软件后，可从草稿补存图片。</p>
-    <p v-else>
-      {{
-        phase === 'drop' ? '内容尚未处理，关闭后需要重新放入。' : '关闭前会保存草稿，未完成转写的音视频需要重新导入。'
-      }}
-    </p>
+    <p>{{ closeNotice() }}</p>
   </NoticeDialog>
 </template>
 
@@ -2019,6 +2069,9 @@ onBeforeUnmount(() => {
       background var(--ease),
       color var(--ease);
   }
+}
+.merge-hint {
+  display: block;
 }
 .material-tools {
   display: flex;

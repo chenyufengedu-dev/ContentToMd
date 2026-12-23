@@ -24,6 +24,8 @@ const props = defineProps<{
   /** Esc和遮罩仍走保留内容的neutral回调，不要求显示第三个按钮。 */
   dismissToNeutral?: boolean
   closeInHeader?: boolean
+  /** 打开后停在确认按钮上，按回车就是确认 */
+  focusOk?: boolean
 }>()
 const emit = defineEmits<{ cancel: []; ok: []; neutral: [] }>()
 const dismiss = () => {
@@ -81,6 +83,7 @@ watch(
           v-press="'tactile'"
           :class="danger ? 'danger' : 'primary'"
           :disabled="busy || okDisabled"
+          :data-initial-focus="focusOk || undefined"
           @click="emit('ok')"
         >
           {{ okText }}

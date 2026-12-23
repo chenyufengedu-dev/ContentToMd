@@ -3,7 +3,7 @@ const cancelRecoveryExpiry = new Map<string, () => void | Promise<void>>()
 </script>
 
 <script setup lang="ts">
-import { UNSAVED_CHANGES } from '../core/editMessages'
+import { UNSAVED_CHANGES, DISCARD_WARNING } from '../core/editMessages'
 // 笔记页（F22）：在收藏库里点一条笔记进来，直接复用确认页的界面修改正文和属性、改领域、删除。
 // 这里管读笔记、读图片、删除确认、有改动还没保存时的提示；编辑和保存在 ConfirmPage 里
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
@@ -52,7 +52,15 @@ import ConfirmPage, { type EditInfo } from './ConfirmPage.vue'
 import NoticeDialog from '../components/NoticeDialog.vue'
 import SelectBox from '../components/SelectBox.vue'
 
-const props = defineProps<{ config: Config; path: string; initialTags?: string[] }>()
+const props = defineProps<{
+  config: Config
+  path: string
+  initialTags?: string[]
+  /** 新增页也有没处理完的内容时，关闭弹窗里一起说明 */
+  closeNotice?: () => string | undefined
+  /** 关闭前先存好新增页的草稿；没存成时不关 */
+  beforeClose?: () => Promise<boolean>
+}>()
 const emit = defineEmits<{
   /** deleted：笔记已经删了，收藏库页要重新读 */
   back: [changed: boolean]
@@ -247,8 +255,12 @@ async function discardEdits() {
 }
 async function leaveWithoutSaving(close = false) {
   if (!(await discardEdits())) return
-  if (close) await destroyWindow()
+  if (close) await closeSoftware()
   else emit('back', changed.value)
+}
+async function closeSoftware() {
+  if ((await props.beforeClose?.()) === false) askClose.value = false
+  else await destroyWindow()
 }
 async function chooseRecovery(restore: boolean) {
   const record = pendingRecovery.value
@@ -1105,19 +1117,27 @@ function back() {
   else emit('back', changed.value)
 }
 
+/** 确认真的存好、没有剩下的修改，才算可以离开 */
+async function saveEdits() {
+  if (busy.value || !(await editorPage.value?.saveChanges())) return false
+  await nextTick()
+  return !isDirty.value
+}
 async function saveAndBack() {
   if (busy.value) return
   askLeave.value = false
-  if (!(await editorPage.value?.saveChanges())) return
-  await nextTick()
-  if (!isDirty.value) emit('back', true)
+  if (await saveEdits()) emit('back', true)
+}
+async function saveAndClose() {
+  if (await saveEdits()) await closeSoftware()
+  else askClose.value = false
 }
 
 // ---- 删除 ----
 const askDelete = ref(false)
 const deleting = ref(false)
 const busy = computed(() => deleting.value || !!editorPage.value?.saving)
-defineExpose({ discardEdits, busy, refreshFile })
+defineExpose({ discardEdits, saveEdits, busy, refreshFile })
 const deleteError = ref('')
 async function remove() {
   if (busy.value || !edit.value || external.value) return
@@ -1479,19 +1499,24 @@ async function moveAttachmentsBack(folder: string) {
     @cancel="leaveWithoutSaving()"
     @ok="saveAndBack"
   >
-    <p>保存后返回收藏库。放弃后，这些修改将丢失。</p>
+    <p>{{ DISCARD_WARNING }}</p>
     <p v-if="recoveryError" class="err">{{ recoveryError }}</p>
   </NoticeDialog>
 
   <NoticeDialog
     v-if="askClose"
-    title="放弃修改并关闭？"
-    cancel-text="继续编辑"
-    ok-text="不保存并关闭"
-    @cancel="askClose = false"
-    @ok="leaveWithoutSaving(true)"
+    :title="UNSAVED_CHANGES"
+    group-actions
+    neutral-text="继续编辑"
+    cancel-text="放弃修改"
+    ok-text="保存并关闭"
+    :busy="busy"
+    @neutral="askClose = false"
+    @cancel="leaveWithoutSaving(true)"
+    @ok="saveAndClose"
   >
-    <p>本次修改将丢失，已保存的笔记不受影响。</p>
+    <p>{{ DISCARD_WARNING }}</p>
+    <p v-if="closeNotice?.()">新增页还有内容：{{ closeNotice() }}</p>
     <p v-if="recoveryError" class="err">{{ recoveryError }}</p>
   </NoticeDialog>
 

@@ -20,7 +20,9 @@ import {
   listVaultTags,
   writeClipboard,
   prepareImportNote,
+  requestAttention,
 } from '../shell/tauri'
+import { current } from '../components/useToast'
 
 vi.mock('../shell/tauri', () => ({
   loadDraft: vi.fn().mockResolvedValue(null),
@@ -32,6 +34,7 @@ vi.mock('../shell/tauri', () => ({
   writeClipboard: vi.fn().mockResolvedValue(undefined),
   httpFetch: vi.fn(),
   destroyWindow: vi.fn(),
+  requestAttention: vi.fn().mockResolvedValue(undefined),
   writeAttachment: vi.fn().mockResolvedValue('附件/2026-11/测试-原文.txt'),
   writeNote: vi.fn().mockResolvedValue('为人处世/测试.md'),
   noteDestination: vi.fn(async (_root: string, domain: string) => domain),
@@ -139,7 +142,7 @@ it.each([
   expect(button.textContent?.trim()).toBe('去配置服务')
   expect(button.disabled).toBe(false)
   expect(root.querySelector('.form-footer .actions .service-hint')?.textContent?.trim()).toBe(message)
-  expect(root.querySelector('.notice')).toBeNull()
+  expect(root.querySelector('.notice:not(.info)')).toBeNull()
   window.dispatchEvent(new KeyboardEvent('keydown', { ctrlKey: true, key: 'Enter' }))
   await flush()
   expect(goSettings).not.toHaveBeenCalled()
@@ -189,7 +192,7 @@ it.each(['pdf', 'docx'])('较早的%s解析失败不污染新的文件', async (
   old.reject(new Error('旧文件损坏'))
   await flush()
   expect(root.querySelector('.item-name')?.textContent).toBe('新.txt')
-  expect(root.querySelector('.notice')).toBeNull()
+  expect(root.querySelector('.notice:not(.info)')).toBeNull()
 })
 it('移除文件后，尚未完成的文字读取不能重新加入文件', async () => {
   const { root, pick } = await mount()
@@ -278,7 +281,7 @@ it('当前文字读取失败显示提示，旧读取失败则丢弃', async () =
   pick('新.txt', current.promise)
   old.reject(new Error('旧文件不可读'))
   await flush()
-  expect(root.querySelector('.notice')).toBeNull()
+  expect(root.querySelector('.notice:not(.info)')).toBeNull()
   current.reject(new Error('新文件不可读'))
   await flush()
   expect(root.querySelector('.notice')?.textContent).toContain('新.txt')
@@ -524,7 +527,7 @@ it('旧音视频的检测错误不能取消新文件的读取', async () => {
   current.resolve(bytes('新正文'))
   await flush()
   expect(root.querySelector('.item-name')?.textContent).toBe('新.txt')
-  expect(root.querySelector('.notice')).toBeNull()
+  expect(root.querySelector('.notice:not(.info)')).toBeNull()
 })
 
 it('图片导入先解码，坏图提示文件名，后续正常图仍可导入', async () => {
@@ -1465,4 +1468,63 @@ it.each([
   )
   expect(root.textContent).not.toContain('文字整理余额不足')
   expect(vi.mocked(runJob)).toHaveBeenCalledOnce()
+})
+
+const finishedDraft = () => ({
+  title: '测试笔记',
+  domainId: OTHER_DOMAIN_ID,
+  tags: [],
+  keywords: [],
+  summary: '',
+  body: '正文',
+  image_captions: [],
+})
+const primaryKey = (key: string) => window.dispatchEvent(new KeyboardEvent('keydown', { ctrlKey: true, key }))
+
+it('在别的页面时整理完成会提示并可跳回，在本页不多提示', async () => {
+  const { pick, state } = await mount()
+  const done = deferred<void>()
+  vi.mocked(runJob).mockImplementationOnce(async (job) => {
+    await done.promise
+    job.draft = finishedDraft()
+  })
+  pick('测试.txt')
+  await flush()
+  primaryKey('Enter')
+  await flush()
+  state.active = false
+  await flush()
+  done.resolve()
+  await vi.waitFor(() => expect(current.value?.text).toBe('整理完成。'))
+  expect(current.value?.action?.label).toBe('查看')
+  expect(requestAttention).toHaveBeenCalledOnce()
+})
+
+it('停在已保存页时直接拖入新文件就开始下一条', async () => {
+  const { root, pick } = await mount()
+  vi.mocked(runJob).mockImplementationOnce(async (job) => void (job.draft = finishedDraft()))
+  pick('测试.txt')
+  await flush()
+  primaryKey('Enter')
+  await flush()
+  primaryKey('s')
+  await vi.waitFor(() => expect(root.textContent).toContain('继续收藏'))
+  const file = new File([], '下一条.txt')
+  Object.defineProperty(file, 'arrayBuffer', { value: async () => bytes('下一条正文') })
+  const drop = new Event('drop', { bubbles: true, cancelable: true })
+  Object.defineProperty(drop, 'dataTransfer', { value: { files: [file] } })
+  root.querySelector('main')?.dispatchEvent(drop)
+  await vi.waitFor(() => expect(root.textContent).toContain('下一条.txt'))
+  expect(root.textContent).not.toContain('继续收藏')
+  expect(root.textContent).toContain('预计约 10～30 秒')
+})
+
+it('两张以上图片说明会合并成一篇', async () => {
+  const { root, pickFiles } = await mount()
+  const picture = (name: string) => new File(['x'], name, { type: 'image/png' })
+  pickFiles([picture('1.png')])
+  await flush()
+  expect(root.textContent).not.toContain('合并为一篇笔记')
+  pickFiles([picture('2.png')])
+  await vi.waitFor(() => expect(root.textContent).toContain('这些图片将合并为一篇笔记，不相关的内容请分开导入。'))
 })

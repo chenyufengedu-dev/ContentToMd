@@ -29,15 +29,20 @@ export function lengthProblem(mode: Mode, chars: number): string | null {
   return `内容超过 ${wan(max)}（当前 ${n} 字），请拆分后导入。`
 }
 
-/** 内容比较长时，告诉用户要等多久；不长就不提示。原文精修按每块 3000 字、同时 3 块、每轮约 30 秒估 */
+const WAIT = (time: string) => `预计约 ${time}，实际耗时取决于内容和服务响应。`
+
+/** 告诉用户要等多久；没有文字时不提示。原文精修按每块 3000 字、同时 3 块、每轮约 30 秒估；短内容按实测 */
 export function estimateWait(mode: Mode, chars: number): string | null {
-  if (mode === '原文精修' && chars > 20000) {
+  if (!chars) return null
+  if (chars <= REFINE_CHUNK) return WAIT('10～30 秒')
+  if (mode === '原文精修') {
     const rounds = Math.ceil(Math.ceil(chars / REFINE_CHUNK) / CONCURRENCY)
-    return `预计约 ${Math.max(1, Math.round((rounds * 30) / 60))} 分钟，实际耗时取决于内容和服务响应。`
+    return WAIT(rounds === 1 ? '30～60 秒' : `${Math.max(1, Math.round((rounds * 30) / 60))} 分钟`)
   }
-  if (mode === '要点提炼' && chars > 50000) return '预计约 1～2 分钟，实际耗时取决于内容和服务响应。'
-  return null
+  return WAIT(chars > 50000 ? '1～2 分钟' : '30～60 秒')
 }
+/** 几张图片一起整理，实测两张约 10～40 秒 */
+export const estimateImageWait = (count: number) => WAIT(count > 4 ? '30～90 秒' : '10～40 秒')
 
 /** 一整段特别长时在句子结尾拆开，攒到不超过 target；一句就超过 target 的硬切 */
 function splitSentences(p: string, target: number): string[] {

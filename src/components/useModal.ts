@@ -17,7 +17,13 @@ export function useModal(root: Ref<HTMLElement | undefined>, dismiss: () => void
         getComputedStyle(el).display !== 'none' &&
         getComputedStyle(el).visibility !== 'hidden',
     )
-  const focusFirst = () => (controls()[0] ?? root.value)?.focus()
+  // 说明文字里的链接排在按钮前面时，由弹窗标出打开后停在哪个按钮上。
+  const focusFirst = () =>
+    (
+      root.value?.querySelector<HTMLElement>('[data-initial-focus]:not(:disabled)') ??
+      controls()[0] ??
+      root.value
+    )?.focus()
   function onFocus(e: FocusEvent) {
     if (isTop() && e.target instanceof Node && !root.value?.contains(e.target)) focusFirst()
   }

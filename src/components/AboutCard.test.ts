@@ -111,7 +111,11 @@ it.each([false, true])('公开开关为%s时只控制反馈窗GitHub入口，关
 
 it('复制邮箱只写剪贴板并显示提示，不打开浏览器', async () => {
   const { dialog } = await openFeedback()
-  expect([...dialog.querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual(['复制', '关闭'])
+  expect([...dialog.querySelectorAll('button')].map((b) => b.textContent?.trim())).toEqual([
+    '复制',
+    '打开日志文件夹',
+    '关闭',
+  ])
   required<HTMLButtonElement>('[aria-label="复制邮箱"]', dialog).click()
   await settle()
   expect(writeClipboard).toHaveBeenCalledExactlyOnceWith(FEEDBACK_EMAIL)

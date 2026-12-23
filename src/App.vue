@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { Mode } from './core/note'
-import { UNSAVED_CHANGES, LEAVE_CHANGES_WARNING } from './core/editMessages'
+import { UNSAVED_CHANGES, DISCARD_WARNING } from './core/editMessages'
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
 import { vPageFade } from './components/pageFade'
 import { type Config, type ServiceKind, parseConfig, notesRoot } from './core/config'
@@ -75,6 +75,10 @@ function revealCollectForClose() {
   closeOrigin.value ??= page.value
   page.value = 'home'
 }
+/** 笔记或设置也没保存时，由那一页的弹窗一起说明，新增页不再单独问 */
+const closeHandled = computed(() => noteDirty.value || settingsPending.value)
+const closeNotice = () => collect.value?.closeNotice()
+const beforeClose = async () => (await collect.value?.prepareClose()) ?? true
 function cancelCollectClose() {
   if (closeOrigin.value) page.value = closeOrigin.value
   closeOrigin.value = null
@@ -450,6 +454,15 @@ function navigate(p: Page) {
   if (notePath.value && p === 'library') closeNote()
   page.value = p
 }
+async function saveNoteAndLeave() {
+  const saved = await notePage.value?.saveEdits()
+  const p = pendingPage.value
+  pendingPage.value = null
+  // 没存成就留在笔记页，那里会说明原因。
+  if (!saved) return
+  closeNote()
+  if (p) page.value = p
+}
 async function leaveNote() {
   if (!(await notePage.value?.discardEdits())) {
     pendingPage.value = null
@@ -618,6 +631,8 @@ async function markCelebrated() {
           :config="config"
           :path="notePath"
           :initial-tags="activeNote?.tags"
+          :close-notice="closeNotice"
+          :before-close="beforeClose"
           @back="closeNote"
           @deleted="onNoteDeleted"
           @dirty="(v) => (noteDirty = v)"
@@ -631,6 +646,8 @@ async function markCelebrated() {
           :prompts="prompts ?? DEFAULT_PROMPTS"
           :config="config"
           :first-run="false"
+          :close-notice="closeNotice"
+          :before-close="beforeClose"
           @saved="onSaved"
           @pending="(v) => (settingsPending = v)"
           @domain-busy="(v) => (settingsDomainBusy = v)"
@@ -642,12 +659,14 @@ async function markCelebrated() {
           v-if="prompts"
           ref="collect"
           :active="page === 'home'"
+          :close-handled="closeHandled"
           :config="config"
           :prompts="prompts"
           @go-settings="goToSettings"
           @edit-prompt="editFailedPrompt"
           @config-changed="(c) => (config = c)"
           @open-note="openSavedNote"
+          @show="navigate('home')"
           @reveal-for-close="revealCollectForClose"
           @close-cancelled="cancelCollectClose"
         />
@@ -718,12 +737,16 @@ async function markCelebrated() {
     <NoticeDialog
       v-if="pendingPage"
       :title="UNSAVED_CHANGES"
-      cancel-text="继续编辑"
-      ok-text="不保存，离开"
-      @cancel="pendingPage = null"
-      @ok="leaveNote"
+      group-actions
+      neutral-text="继续编辑"
+      cancel-text="放弃修改"
+      ok-text="保存并离开"
+      :busy="notePage?.busy"
+      @neutral="pendingPage = null"
+      @cancel="leaveNote"
+      @ok="saveNoteAndLeave"
     >
-      <p>{{ LEAVE_CHANGES_WARNING }}</p>
+      <p>{{ DISCARD_WARNING }}</p>
     </NoticeDialog>
   </template>
 </template>

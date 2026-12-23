@@ -37,8 +37,9 @@ vi.mock('./components/TitleBar.vue', () => ({
 }))
 vi.mock('./pages/SettingsPage.vue', () => ({
   default: {
+    props: ['closeNotice'],
     emits: ['pending'],
-    template: `<section><input data-source="设置" @input="$emit('pending', true)"></section>`,
+    template: `<section><i data-notice>{{ closeNotice() }}</i><input data-source="设置" @input="$emit('pending', true)"></section>`,
   },
 }))
 vi.mock('./pages/LibraryPage.vue', () => ({
@@ -49,8 +50,9 @@ vi.mock('./pages/LibraryPage.vue', () => ({
 }))
 vi.mock('./pages/NotePage.vue', () => ({
   default: {
+    props: ['closeNotice'],
     emits: ['dirty'],
-    template: `<section><input data-source="笔记" @input="$emit('dirty', true)"></section>`,
+    template: `<section><i data-notice>{{ closeNotice() }}</i><input data-source="笔记" @input="$emit('dirty', true)"></section>`,
   },
 }))
 let app: VueApp | undefined
@@ -68,7 +70,7 @@ function click(text: string) {
   if (!button) throw new Error(`缺少按钮${text}`)
   button.click()
 }
-it.each(['设置', '收藏库', '笔记'])('在%s页关闭时切回新增页，关闭询问可见', async (destination) => {
+async function openWithPendingContent(destination: string) {
   vi.stubGlobal('matchMedia', () => ({ matches: true }))
   document.body.innerHTML = '<div id="test"></div>'
   app = createApp(App)
@@ -92,9 +94,10 @@ it.each(['设置', '收藏库', '笔记'])('在%s页关闭时切回新增页，�
   sourceInput.value = '尚未保存的输入'
   sourceInput.dispatchEvent(new Event('input', { bubbles: true }))
   await settle()
-  expect(document.querySelector('header')?.getAttribute('data-page')).toBe(
-    destination === '设置' ? 'settings' : 'library',
-  )
+  return sourceInput
+}
+it('在收藏库页关闭时切回新增页，关闭询问可见', async () => {
+  const sourceInput = await openWithPendingContent('收藏库')
   const guard = [...guards].find((g) => g.shouldAsk())
   if (!guard) throw new Error('未拦截关闭')
   guard.ask()
@@ -110,10 +113,16 @@ it.each(['设置', '收藏库', '笔记'])('在%s页关闭时切回新增页，�
   expect(sourceInput.isConnected).toBe(true)
   click('暂不关闭')
   await settle()
+  expect(document.querySelector('header')?.getAttribute('data-page')).toBe('library')
+  expect(document.querySelector('[role="alertdialog"]')).toBeNull()
+  expect(document.querySelector(`[data-source="收藏库"]`)).toBe(sourceInput)
+  expect(sourceInput.value).toBe('尚未保存的输入')
+})
+it.each(['设置', '笔记'])('%s也没保存时只弹那一页的询问，并说明新增页的内容', async (destination) => {
+  await openWithPendingContent(destination)
+  expect([...guards].some((g) => g.shouldAsk())).toBe(false)
+  expect(document.querySelector('[data-notice]')?.textContent).toBe('内容尚未处理，关闭后需要重新放入。')
   expect(document.querySelector('header')?.getAttribute('data-page')).toBe(
     destination === '设置' ? 'settings' : 'library',
   )
-  expect(document.querySelector('[role="alertdialog"]')).toBeNull()
-  expect(document.querySelector(`[data-source="${destination}"]`)).toBe(sourceInput)
-  expect(sourceInput.value).toBe('尚未保存的输入')
 })

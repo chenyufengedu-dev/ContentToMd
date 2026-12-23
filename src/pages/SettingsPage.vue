@@ -67,7 +67,15 @@ import UnsavedDialog from '../components/UnsavedDialog.vue'
 import { dismiss, toast } from '../components/useToast'
 import { Check, ChevronRight, Circle, CircleCheck, Plus, X } from '../components/icons'
 
-const props = defineProps<{ config: Config; firstRun: boolean; prompts?: Prompts }>()
+const props = defineProps<{
+  config: Config
+  firstRun: boolean
+  prompts?: Prompts
+  /** 新增页也有没处理完的内容时，关闭弹窗里一起说明 */
+  closeNotice?: () => string | undefined
+  /** 关闭前先存好新增页的草稿；没存成时不关 */
+  beforeClose?: () => Promise<boolean>
+}>()
 const emit = defineEmits<{ saved: [Config]; pending: [boolean]; domainBusy: [boolean] }>()
 
 // 在副本上编辑，点“保存设置”才写入
@@ -1268,8 +1276,12 @@ watch(
 defineExpose({ save, openPromptEditor, showServices, saving })
 
 const askClose = ref(false)
+async function closeSoftware() {
+  if ((await props.beforeClose?.()) === false) askClose.value = false
+  else await destroyWindow()
+}
 async function saveAndClose() {
-  if (await save()) await destroyWindow()
+  if (await save()) await closeSoftware()
   else askClose.value = false // 没存成：留在设置页，保存条上会写原因
 }
 let unguard: (() => void) | undefined
@@ -1589,9 +1601,11 @@ onMounted(() => {
       v-if="askClose"
       :busy="saving"
       @save="saveAndClose"
-      @discard="destroyWindow()"
+      @discard="closeSoftware"
       @stay="askClose = false"
-    />
+    >
+      <p v-if="closeNotice?.()">新增页还有内容：{{ closeNotice() }}</p>
+    </UnsavedDialog>
 
     <!-- 删除领域：一次确认中说明笔记数、回收站和撤销 -->
     <NoticeDialog

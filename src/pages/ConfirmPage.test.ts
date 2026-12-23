@@ -87,6 +87,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   app?.unmount()
+  localStorage.clear()
   dismiss()
   vi.restoreAllMocks()
   document.body.replaceChildren()
@@ -1309,6 +1310,7 @@ it('保存失败后保留修改并可重新保存', async () => {
   expect(view.root.textContent).toContain('保存失败')
   const retry = [...view.root.querySelectorAll('button')].find((button) => button.textContent?.trim() === '重新保存')
   if (!retry) throw new Error('缺少重新保存入口')
+  expect(document.activeElement).toBe(retry)
   vi.mocked(saveNote).mockResolvedValue('为人处世/未保存标题.md')
   retry.click()
   await view.flush()
@@ -1608,6 +1610,23 @@ it('保留原视频时使用原文件的扩展名', async () => {
     expect.stringMatching(/-原视频\.webm$/),
     video,
   )
+  app?.unmount()
+  const next = await mount(
+    '正文',
+    false,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '原文精修',
+    '视频',
+    undefined,
+    undefined,
+    video,
+  )
+  next.save.click()
+  await next.flush()
+  expect(document.querySelector<HTMLInputElement>('[role=alertdialog] input[type=checkbox]')?.checked).toBe(true)
 })
 it('无声视频的提示只在编辑区显示，保留原视频后可保存空正文', async () => {
   const video = new File(['video'], '无声视频.mp4', { type: 'video/mp4' })

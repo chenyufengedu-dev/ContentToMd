@@ -53,6 +53,18 @@ export function estimateCost(price: Price | undefined, usage: Usage | undefined)
   return (hit * cached + miss * price.input + (usage.completion_tokens ?? 0) * price.output) / 1e6
 }
 
+/**
+ * 整理一篇文字前先估个大概：中文每字约 0.6 个 token，每段另带约 2000 个 token 的指令；
+ * 逐段改写的输出和原文差不多长，提炼要点的输出按 3000 个 token 算
+ */
+export function estimateTextCost(price: Price | undefined, chars: number, chunks: number, rewrite: boolean) {
+  const tokens = chars * 0.6
+  return estimateCost(price, {
+    prompt_tokens: tokens + chunks * 2000,
+    completion_tokens: rewrite ? tokens + 500 : 3000,
+  })
+}
+
 /** 转写：音频秒数 × 用户填的每小时单价；没填价格或不知道时长时返回 null */
 export function estimateAsrCost(price: Price | undefined, seconds: number | undefined): number | null {
   if (typeof price?.perHour !== 'number' || seconds === undefined) return null

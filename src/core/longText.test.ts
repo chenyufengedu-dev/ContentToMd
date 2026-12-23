@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { estimateWait, isCondensed, lengthProblem, mapPool, MAX_CHARS, splitTextChunks } from './longText'
+import {
+  estimateImageWait,
+  estimateWait,
+  isCondensed,
+  lengthProblem,
+  mapPool,
+  MAX_CHARS,
+  splitTextChunks,
+} from './longText'
 
 const para = (n: number, c = '字') => c.repeat(n - 1) + '。'
 
@@ -16,9 +24,13 @@ describe('lengthProblem', () => {
 })
 
 describe('estimateWait', () => {
-  it('不算长的内容不提示', () => {
-    expect(estimateWait('原文精修', 20000)).toBeNull()
-    expect(estimateWait('要点提炼', 50000)).toBeNull()
+  it('短内容也按实测给出时间，没有文字时不提示', () => {
+    expect(estimateWait('要点提炼', 0)).toBeNull()
+    expect(estimateWait('要点提炼', 662)).toContain('约 10～30 秒')
+    expect(estimateWait('原文精修', 4026)).toContain('约 30～60 秒')
+    expect(estimateWait('原文精修', 20000)).toContain('约 2 分钟')
+    expect(estimateWait('要点提炼', 50000)).toContain('约 30～60 秒')
+    expect(estimateImageWait(2)).toContain('约 10～40 秒')
   })
 
   it('原文精修：按每块 3000 字、同时 3 块、每轮约 30 秒估，说明要等多久', () => {

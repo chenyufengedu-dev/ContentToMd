@@ -6,7 +6,7 @@ import { Channel, invoke as call, isTauri, Resource } from '@tauri-apps/api/core
 import { check, type DownloadEvent } from '@tauri-apps/plugin-updater'
 import { listen } from '@tauri-apps/api/event'
 import type { HistoryAction } from '../editor/menuHistory'
-import { getCurrentWindow } from '@tauri-apps/api/window'
+import { getCurrentWindow, UserAttentionType } from '@tauri-apps/api/window'
 import { open } from '@tauri-apps/plugin-dialog'
 import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
 import type { Config } from '../core/config'
@@ -517,6 +517,8 @@ export const appendUsage = (r: UsageRecord) => invoke<void>('usage_append', { li
 export const readUsage = async () => parseUsage(await invoke<string>('usage_read'))
 
 // 自绘标题栏用的窗口操作（窗口没有系统标题栏，见 tauri.conf.json 的 decorations）
+/** 软件不在最前面时，Mac 的程序坞图标跳一下，Windows 的任务栏图标闪烁 */
+export const requestAttention = async () => getCurrentWindow().requestUserAttention(UserAttentionType.Informational)
 export const minimizeWindow = () => getCurrentWindow().minimize()
 export const toggleMaximizeWindow = () => getCurrentWindow().toggleMaximize()
 export const closeWindow = () => getCurrentWindow().close()

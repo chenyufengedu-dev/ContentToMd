@@ -293,7 +293,15 @@ const videoFrames = ref<RecoveryMedia['frames']>([])
 const addedTimes = computed(() => new Set(videoFrames.value.map((frame) => frame.sourceTime)))
 const removedFrames = ref<number[]>([])
 const askKeepVideo = ref(false)
-const keepVideo = ref(false)
+const KEEP_VIDEO = 'keep-original-video'
+function keptVideoLastTime() {
+  try {
+    return localStorage.getItem(KEEP_VIDEO) === '1'
+  } catch {
+    return false
+  }
+}
+const keepVideo = ref(keptVideoLastTime())
 const capturing = ref(false)
 const zoomFrame = ref('')
 let previewOrigin: HTMLElement | undefined
@@ -463,6 +471,11 @@ function switchFromVideo(compare: boolean) {
 
 function confirmVideoSave() {
   askKeepVideo.value = false
+  try {
+    localStorage.setItem(KEEP_VIDEO, keepVideo.value ? '1' : '0')
+  } catch {
+    // 记不住时，下次按没有勾选处理。
+  }
   void save(keepVideo.value)
 }
 
@@ -1779,7 +1792,10 @@ async function save(videoChoice?: boolean, copy = false, overwrite?: { expected:
     return
   }
   if (!props.edit && props.videoFile && videoChoice === undefined) {
-    keepVideo.value = false
+    paperEl.value
+      ?.closest('main')
+      ?.querySelectorAll('video')
+      .forEach((video) => video.pause())
     askKeepVideo.value = true
     return
   }
@@ -2854,6 +2870,7 @@ onBeforeUnmount(() => {
       tone="error"
       cancel-text="继续编辑"
       ok-text="重新保存"
+      focus-ok
       @cancel="failDialog = false"
       @ok="save()"
     >

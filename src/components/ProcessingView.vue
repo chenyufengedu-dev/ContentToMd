@@ -6,6 +6,7 @@ import { vPress } from './pressFeedback'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import FileTypeIcon from './FileTypeIcon.vue'
 import CopyErrorButton from './CopyErrorButton.vue'
+import { Check, X } from './icons'
 import { kindOfName, type FileKind } from './fileKind'
 import { canUseOriginal, COST_MISSED, type Job, STEP_LABELS } from '../core/pipeline'
 import { canRetry as canRetryError, type ErrorCode } from '../core/errors'
@@ -17,6 +18,8 @@ const props = defineProps<{
   summary: { name: string; info: string[] }
   error: { code?: ErrorCode; message: string; detail?: string } | null
   now: number
+  /** 预计要等多久 */
+  wait?: string | null
 }>()
 const emit = defineEmits<{
   cancel: []
@@ -89,6 +92,22 @@ const visibleSteps = computed(() => {
 const isAuthError = computed(() => props.error?.code === 'auth')
 const canRetry = computed(() => canRetryError(props.error?.code))
 const originalReady = computed(() => canUseOriginal(props.job))
+// ---- 等得比较久：45 秒没有新文字、也没有换步骤时说明一句 ----
+const SLOW_MS = 45_000
+const progress = computed(() =>
+  [props.job.preview?.length ?? 0, ...props.job.steps.map((s) => `${s.status}${s.note ?? ''}`)].join('|'),
+)
+const lastProgress = ref(props.now)
+watch(progress, () => (lastProgress.value = props.now))
+const slow = computed(() => !props.failed && props.now - lastProgress.value > SLOW_MS)
+
+/** 读屏软件听到的进度：只在换步骤时播报，不跟着秒数变 */
+const announced = computed(() => {
+  const step = props.job.steps.find((s) => s.status === 'running' || s.status === 'failed')
+  if (!step) return ''
+  return step.status === 'failed' ? `${STEP_LABELS[step.id]}失败` : `正在${STEP_LABELS[step.id]}`
+})
+
 function stepText(step: Job['steps'][number]) {
   if (step.status === 'failed') return '失败'
   if (step.status !== 'running' && step.status !== 'done') return ''
@@ -130,9 +149,19 @@ function parts(step: Job['steps'][number]) {
         >
       </div>
 
+      <p class="announce" role="status">{{ announced }}</p>
       <ol class="steps">
         <li v-for="s in visibleSteps" :key="s.id" class="step" :class="s.status">
-          <svg class="ring" viewBox="0 0 16 16" aria-hidden="true">
+          <Check
+            v-if="s.status === 'done'"
+            class="mark"
+            :size="14"
+            role="img"
+            aria-label="已完成"
+            aria-hidden="false"
+          />
+          <X v-else-if="s.status === 'failed'" class="mark" :size="14" />
+          <svg v-else class="ring" viewBox="0 0 16 16" aria-hidden="true">
             <circle cx="8" cy="8" r="6" />
             <path
               v-if="s.status === 'running'"
@@ -198,7 +227,9 @@ function parts(step: Job['steps'][number]) {
         </div>
       </template>
       <template v-else>
+        <p v-if="wait" class="hint wait-hint">{{ wait }}</p>
         <p class="hint wait-hint">完成后可编辑并保存。</p>
+        <p v-if="slow" class="hint wait-hint" role="status">服务响应较慢，仍在等待。</p>
         <div class="buttons">
           <button v-press class="soft" @click="emit('cancel')">取消</button>
         </div>
@@ -389,6 +420,14 @@ function parts(step: Job['steps'][number]) {
   align-items: center;
   gap: var(--sp-2);
   color: var(--faint);
+}
+.announce {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 .ring {
   width: 14px;

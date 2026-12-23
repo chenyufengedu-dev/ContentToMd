@@ -15,6 +15,7 @@ import {
   readNote,
   readCover,
   readEditRecoveryMedia,
+  destroyWindow,
   guardClose,
   findMovedNote,
   deleteNote,
@@ -457,6 +458,19 @@ it('保存并返回在编辑器确认保存之后才离开笔记', async () => {
   expect(saveAndBack.textContent).toBe('保存并返回')
   saveAndBack.click()
   await vi.waitFor(() => expect(back).toHaveBeenCalledExactlyOnceWith(true))
+})
+it('没保存就关闭软件：三个按钮，保存成功后才关闭', async () => {
+  vi.mocked(readNote).mockResolvedValue(version('正文'))
+  vi.mocked(guardClose).mockClear()
+  const root = await mountNote('其他/笔记.md')
+  root.querySelector<HTMLButtonElement>('.test-edit')!.click()
+  await vi.waitFor(() => expect(guardClose).toHaveBeenCalled())
+  vi.mocked(guardClose).mock.lastCall![1]()
+  await nextTick()
+  const labels = [...root.querySelectorAll('[role=alertdialog] button')].map((b) => b.textContent?.trim())
+  expect(labels).toEqual(['继续编辑', '放弃修改', '保存并关闭'])
+  root.querySelector<HTMLButtonElement>('[role=alertdialog] button.primary')!.click()
+  await vi.waitFor(() => expect(destroyWindow).toHaveBeenCalledOnce())
 })
 function recoveryRecord(): NoteRecovery {
   return {
