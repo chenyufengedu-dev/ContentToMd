@@ -1,16 +1,6 @@
-// 意外错误写进本机日志前先去掉正文、文件名和密钥，只留错误类型和代码位置
+// 意外错误写进本机日志时只记错误类型、编号和代码位置。错误原文可能带正文、文件名或密钥，一个字都不记
 
 const MAX = 1200
-
-/** 引号里的内容、中文、路径、网址和长串字符都可能来自用户，一律换成省略号 */
-function scrub(text: string): string {
-  return text
-    .replace(/(["'`“‘「])[^]*?["'`”’」]/g, '…')
-    .replace(/[a-z][a-z\d+.-]*:\/\/\S+/gi, '…')
-    .replace(/(?:[a-z]:)?[\\/][^\n]*/gi, '…')
-    .replace(/[^\s!-~…]+/g, '…')
-    .replace(/[\w-]{24,}/g, '…')
-}
 
 /** 调用位置只留函数名和打包后的文件名、行列号 */
 function frame(line: string): string | null {
@@ -21,8 +11,10 @@ function frame(line: string): string | null {
 }
 
 export function describeForLog(error: unknown): string {
-  if (!(error instanceof Error)) return `${typeof error}: ${scrub(String(error))}`.slice(0, MAX)
+  const system = /\(os error (\d+)\)/.exec(String(error))
+  const number = system ? ` os error ${system[1]}` : ''
+  if (!(error instanceof Error)) return `${typeof error}${number}`
   const code = 'code' in error && typeof error.code === 'string' ? ` ${error.code}` : ''
   const frames = (error.stack ?? '').split('\n').map(frame).filter(Boolean).slice(0, 12)
-  return [`${error.name}${code}: ${scrub(error.message)}`, ...frames].join(' | ').slice(0, MAX)
+  return [`${error.name}${code}${number}`, ...frames].join(' | ').slice(0, MAX)
 }

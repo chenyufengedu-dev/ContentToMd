@@ -881,6 +881,30 @@ it('长视频优先提取音轨，成功不读整段视频，取消不再回退'
   expect(calls.asr).toBe(2)
 })
 
+it.each([
+  ['草稿记下了切点', [0, SAMPLE_RATE * 590], [611]],
+  ['旧草稿没有切点', undefined, [600, 1]],
+])('接着转写时%s，只转剩下那一段，不漏也不重复', async (_name, chunkStarts, rest) => {
+  const total = SAMPLE_RATE * 1201
+  // 第 590 秒前后有停顿：现在重新找切点会切在这里，和旧草稿当时的不一样
+  const samples = new Float32Array(total).fill(0.5).fill(0, SAMPLE_RATE * 589, SAMPLE_RATE * 591)
+  const wav = await toWav(samples).arrayBuffer()
+  const sizes: number[] = []
+  const chat = fakeServices([chatOk(AI_RESULT)]).fetch
+  const context = ctx(async (url, init) => {
+    if (!url.includes('/audio/')) return chat(url, init)
+    sizes.push(((init?.body as FormData).get('file') as Blob).size)
+    return new Response(JSON.stringify({ text: '这是剩下那一段。' }))
+  })
+  context.systemAudio = { read: async () => wav, preferred: true }
+  const job = newJob('讲座.m4a', '音频', '要点提炼')
+  job.transcribedChunks = ['已经转写的第一段。']
+  job.chunkStarts = chunkStarts
+  await runJob(job, context)
+  expect(sizes.map((size) => Math.round((size - 44) / 2 / SAMPLE_RATE))).toEqual(rest)
+  expect(job.transcript).toContain('已经转写的第一段。')
+})
+
 describe('核对录音是否读完整', () => {
   const seconds = async (n: number) => toWav(new Float32Array(SAMPLE_RATE * n).fill(0.5)).arrayBuffer()
   async function runAudio(system: number | null, file: number, expected: number | undefined) {

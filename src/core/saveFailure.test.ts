@@ -38,3 +38,15 @@ it('外部修改冲突提示保留本地修改后重新打开，不建议盲目�
   expect(result.next).not.toContain('重新保存')
   expect(result.toSettings).toBe(false)
 })
+
+it.each([
+  ['无法写入“D:\\a.md”', '无法写入“D:\\a.md”。'],
+  ['无法写入“D:\\a.md”：没有权限', '没有权限写入收藏库。'],
+  ['无法写入“D:\\a.md”：磁盘空间不足', '磁盘空间不足，请清理空间后重新保存。'],
+  ['无法写入“D:\\a.md”：文件正在被其他程序使用，请关闭后重试', '文件正被其他程序占用，请关闭占用程序后重新保存。'],
+])('原文件没能放回时，不管什么原因都说明备份在哪：%s', (cause, reason) => {
+  const failure = saveFailure(`${cause}。原文件备份在「D:\\库\\.note-backup-1\\原笔记.md」`)
+  expect(failure.reason).toBe(reason)
+  expect(failure.backup).toBe('原文件备份在「D:\\库\\.note-backup-1\\原笔记.md」。')
+  expect(saveFailure(cause).backup).toBeUndefined()
+})

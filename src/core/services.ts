@@ -252,10 +252,11 @@ export async function chatJson(
     throw new AppError('blocked', '内容未通过服务商审核，无法整理。', 'finish_reason=content_filter')
   if (finish === 'insufficient_system_resource')
     throw new AppError('unavailable', `${SERVICE_LABELS[kind]}暂不可用，请稍后重试。`, `finish_reason=${finish}`)
+  // 先于空白判断：思考用完输出额度时正文也是空的，原样重发只会再花一次钱
+  if (finish === 'length') throw new AppError('truncated', '整理结果被截断，请减少内容后重试。', 'finish_reason=length')
   // 写完了却只有空白：JSON 模式偶尔会这样，再试一次就好。没写完的是连接断了
   if (typeof content === 'string' && !content.trim() && complete)
     throw new AppError('empty_reply', '服务返回内容异常，请重试。', `finish_reason=${String(finish)}`)
-  if (finish === 'length') throw new AppError('truncated', '整理结果被截断，请减少内容后重试。', 'finish_reason=length')
   if (typeof content !== 'string' || !content.trim()) throw new AppError('bad_response', '服务返回内容异常，请重试。')
   try {
     return parseJson(content)

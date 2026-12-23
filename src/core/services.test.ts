@@ -173,6 +173,10 @@ describe('chatJson', () => {
     expect(await codeOf(chatJson('text', text, 's', 'u', ok('{"title":', 'length')))).toBe('truncated')
   })
 
+  it('思考用完输出额度、正文是空的，也算被截断', async () => {
+    expect(await codeOf(chatJson('text', text, 's', 'u', ok('', 'length')))).toBe('truncated')
+  })
+
   it('请求里带上 JSON 格式要求、指令、材料和密钥', async () => {
     let sent: RequestInit | undefined
     const spy: Fetch = async (_url, init) => {

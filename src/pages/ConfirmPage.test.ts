@@ -1339,6 +1339,17 @@ it('收藏库丢失时保存失败提示只显示一次设置入口，继续编�
   expect(saveNote).toHaveBeenCalledTimes(1)
 })
 
+it('原文件没能放回原处时，保存失败弹窗说明备份在哪', async () => {
+  const view = await mount()
+  await view.setTitle('未保存标题')
+  vi.mocked(saveNote).mockRejectedValueOnce('无法写入“甲.md”：没有权限。原文件备份在「库/.note-backup-1/原笔记.md」')
+  view.save.click()
+  await view.flush()
+  const lines = [...document.querySelectorAll('[role="alertdialog"] p')].map((p) => p.textContent?.trim())
+  expect(lines).toContain('没有权限写入收藏库。')
+  expect(lines).toContain('原文件备份在「库/.note-backup-1/原笔记.md」。')
+})
+
 it('笔记编辑页 Esc 与返回按钮发出同一个返回事件', async () => {
   const view = await mount()
   await view.setTitle('没保存的标题')

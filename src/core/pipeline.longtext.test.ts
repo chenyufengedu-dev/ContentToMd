@@ -148,6 +148,27 @@ describe('长文的整理', () => {
     })
   })
 
+  it('思考用完输出额度、正文是空的：长文拆小重做，短文只发一次，不原样重发', async () => {
+    const sent: string[] = []
+    const fetch: Fetch = async (_url, init) => {
+      const msg = JSON.parse(String(init?.body)).messages[1].content as string
+      if (msg.includes('各段的标题和摘要')) return reply({ ...AI_RESULT, body: '' })
+      sent.push(msg)
+      const n = /长文的第 (\d)\/2 段，只整理这一段/.exec(msg)?.[1]
+      if (!n) return new Response(JSON.stringify({ choices: [{ message: { content: '' }, finish_reason: 'length' }] }))
+      return reply({ ...AI_RESULT, body: `要点${n}` })
+    }
+    const job = newTextJob('长文.txt', LONG, '要点提炼')
+    await runJob(job, ctx(fetch))
+    expect(job.draft?.body).toBe('要点1\n\n要点2')
+    expect(sent).toHaveLength(3)
+    sent.length = 0
+    await expect(runJob(newTextJob('短.txt', '短文', '要点提炼'), ctx(fetch))).rejects.toMatchObject({
+      code: 'truncated',
+    })
+    expect(sent).toHaveLength(1)
+  })
+
   it('改用默认指令时，已完成的分段也要按默认指令重做', async () => {
     const job = newTextJob('长文.pdf', LONG, '原文精修', '文档')
     const custom = ctx(async (_url, init) => {

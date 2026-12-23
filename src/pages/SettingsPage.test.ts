@@ -11,6 +11,7 @@ import {
   deleteDomain,
   restoreDomain,
   guardClose,
+  destroyWindow,
   inspectCollection,
   canSaveIn,
   pickFolder,
@@ -54,7 +55,7 @@ afterEach(() => {
   document.body.replaceChildren()
   vi.unstubAllGlobals()
 })
-async function mount(price?: number, setup?: (config: Config) => void) {
+async function mount(price?: number, setup?: (config: Config) => void, beforeClose?: () => Promise<boolean>) {
   const config = reactive(defaultConfig())
   config.domains.unshift({ id: 1, name: '为人处世' })
   setup?.(config)
@@ -67,6 +68,7 @@ async function mount(price?: number, setup?: (config: Config) => void) {
   app = createApp(SettingsPage, {
     config,
     firstRun: false,
+    beforeClose,
     prompts: { ...DEFAULT_PROMPTS, 要点提炼: '整理方式：要点提炼\n本机默认指令。' },
     onPending: pending,
     onSaved: saved,
@@ -236,6 +238,24 @@ it('设置页卸载后关闭监听才返回，也立即解除，不留下隐藏�
   finish(release)
   await nextTick()
   expect(release).toHaveBeenCalledTimes(1)
+})
+it.each([
+  ['都存好', true, true],
+  ['设置没存成', false, true],
+  ['新增页的草稿没存成', true, false],
+])('保存并关闭：%s时，全部存好才关闭软件', async (_name, settingsSaved, draftSaved) => {
+  const beforeClose = vi.fn().mockResolvedValue(draftSaved)
+  const { root, fill } = await mount(2, undefined, beforeClose)
+  await fill('3')
+  vi.mocked(guardClose).mock.lastCall![1]()
+  await nextTick()
+  if (!settingsSaved) vi.mocked(saveConfig).mockRejectedValueOnce(new Error('写入失败'))
+  root.querySelector<HTMLButtonElement>('[role=alertdialog] button.primary')!.click()
+  if (settingsSaved && draftSaved) return vi.waitFor(() => expect(destroyWindow).toHaveBeenCalledOnce())
+  await vi.waitFor(() => expect(root.querySelector('[role=alertdialog]')).toBeNull())
+  expect(saveConfig).toHaveBeenCalledOnce()
+  expect(beforeClose).toHaveBeenCalledTimes(settingsSaved ? 1 : 0)
+  expect(destroyWindow).not.toHaveBeenCalled()
 })
 it('隐私说明使用三句简明说明', async () => {
   const { root } = await mount()

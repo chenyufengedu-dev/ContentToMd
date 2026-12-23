@@ -4,7 +4,7 @@ import { createApp, h, nextTick, reactive, type App } from 'vue'
 import type * as DocText from '../core/docText'
 import type * as Pipeline from '../core/pipeline'
 import CollectPage from './CollectPage.vue'
-import { collectionSnapshot, defaultConfig, OTHER_DOMAIN_ID } from '../core/config'
+import { collectionSnapshot, defaultConfig, notesRoot, OTHER_DOMAIN_ID } from '../core/config'
 import { DEFAULT_PROMPTS } from '../core/defaultPrompts'
 import { readDocx, readPdf } from '../core/docText'
 import * as audioProbe from '../core/audio'
@@ -21,6 +21,7 @@ import {
   writeClipboard,
   prepareImportNote,
   requestAttention,
+  destroyWindow,
 } from '../shell/tauri'
 import { current } from '../components/useToast'
 
@@ -1528,4 +1529,53 @@ it('两张以上图片说明会合并成一篇', async () => {
   expect(root.textContent).not.toContain('合并为一篇笔记')
   pickFiles([picture('2.png')])
   await vi.waitFor(() => expect(root.textContent).toContain('这些图片将合并为一篇笔记，不相关的内容请分开导入。'))
+})
+
+it('关闭软件时草稿一直存不下就不关，存好了才关', async () => {
+  const { root, pick } = await mount()
+  vi.mocked(runJob).mockImplementationOnce(() => new Promise(() => {}))
+  pick('测试.txt')
+  await flush()
+  root.querySelector<HTMLButtonElement>('.start')!.click()
+  await flush()
+  const close = async () => {
+    vi.mocked(guardClose).mock.lastCall![1]()
+    await flush()
+    root.querySelector<HTMLButtonElement>('[role=alertdialog] button.primary')!.click()
+    await vi.waitFor(() => expect(root.querySelector('[role=alertdialog]')).toBeNull())
+    for (let i = 0; i < 4; i++) await flush()
+  }
+  vi.mocked(saveDraft).mockRejectedValue(new Error('磁盘已满'))
+  await close()
+  expect(destroyWindow).not.toHaveBeenCalled()
+  vi.mocked(saveDraft).mockResolvedValue(undefined)
+  await close()
+  expect(destroyWindow).toHaveBeenCalledOnce()
+})
+
+it('还有图片没补存时，拖入新文件不会换掉这一条', async () => {
+  const job = newTextJob('甲.txt', '原文', '原文精修')
+  const draft = finishedDraft()
+  job.draft = draft
+  job.partial = {
+    root: notesRoot(defaultConfig()),
+    path: '其他/测试笔记.md',
+    expected: '',
+    meta: {} as NonNullable<Pipeline.Job['partial']>['meta'],
+    draft,
+    slots: [{ index: 0, crop: null, caption: '' }],
+  }
+  vi.mocked(loadDraft).mockResolvedValueOnce({ data: toDraft(job).data, files: {} })
+  const { root } = await mount()
+  clickButton(root, '继续')
+  await flush()
+  expect(root.textContent).toContain('测试笔记')
+  const drop = new Event('drop', { bubbles: true, cancelable: true })
+  Object.defineProperty(drop, 'dataTransfer', { value: { files: [new File([], '下一条.txt')] } })
+  root.querySelector('main')?.dispatchEvent(drop)
+  await flush()
+  expect(current.value?.text).toBe('还有图片没有保存，请先补存。')
+  expect(root.textContent).toContain('测试笔记')
+  expect(root.textContent).not.toContain('下一条.txt')
+  expect(clearDraft).not.toHaveBeenCalled()
 })

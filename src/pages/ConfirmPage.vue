@@ -2894,6 +2894,7 @@ onBeforeUnmount(() => {
         >{{ saveError.next.replace(/^请到设置/, '') }}
       </p>
       <p v-else>{{ saveError.next }}</p>
+      <p v-if="saveError.backup">{{ saveError.backup }}</p>
     </NoticeDialog>
 
     <NoticeDialog

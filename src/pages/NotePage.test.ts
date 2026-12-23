@@ -36,7 +36,8 @@ vi.mock('../shell/tauri', () => ({
   readCover: vi.fn(),
   readEditRecoveryMedia: vi.fn(),
 }))
-const { overwriteFile, discardRecovery } = vi.hoisted(() => ({
+const { overwriteFile, discardRecovery, saveSucceeds } = vi.hoisted(() => ({
+  saveSucceeds: vi.fn(() => true),
   overwriteFile: vi.fn(),
   discardRecovery: vi.fn().mockResolvedValue(true),
 }))
@@ -72,8 +73,9 @@ vi.mock('./ConfirmPage.vue', () => {
         discardRecovery,
         currentDraft: () => ({ ...props.job.draft, domain: '其他', source: '' }),
         saveChanges: () => {
-          emit('dirty', false)
-          return Promise.resolve(true)
+          const saved = saveSucceeds()
+          if (saved) emit('dirty', false)
+          return Promise.resolve(saved)
         },
       })
       return () =>
@@ -148,10 +150,19 @@ async function mountNote(
   onBack = vi.fn(),
   onDeleted = vi.fn(),
   initialTags?: string[],
+  beforeClose?: () => Promise<boolean>,
 ) {
   const root = document.createElement('div')
   document.body.append(root)
-  app = createApp(NotePage, { initialTags, config: defaultConfig(), path, onConfigChanged, onBack, onDeleted })
+  app = createApp(NotePage, {
+    initialTags,
+    config: defaultConfig(),
+    path,
+    beforeClose,
+    onConfigChanged,
+    onBack,
+    onDeleted,
+  })
   app.mount(root)
   for (let i = 0; i < 8; i++) await nextTick()
   return root
@@ -471,6 +482,24 @@ it('没保存就关闭软件：三个按钮，保存成功后才关闭', async (
   expect(labels).toEqual(['继续编辑', '放弃修改', '保存并关闭'])
   root.querySelector<HTMLButtonElement>('[role=alertdialog] button.primary')!.click()
   await vi.waitFor(() => expect(destroyWindow).toHaveBeenCalledOnce())
+})
+it.each([
+  ['笔记没存成', false, true],
+  ['新增页的草稿没存成', true, false],
+])('%s时不关闭软件，收起询问留在原页', async (_name, noteSaved, draftSaved) => {
+  vi.mocked(readNote).mockResolvedValue(version('正文'))
+  const beforeClose = vi.fn().mockResolvedValue(draftSaved)
+  const root = await mountNote('其他/笔记.md', undefined, undefined, undefined, undefined, beforeClose)
+  root.querySelector<HTMLButtonElement>('.test-edit')!.click()
+  await vi.waitFor(() => expect(guardClose).toHaveBeenCalled())
+  vi.mocked(guardClose).mock.lastCall![1]()
+  await nextTick()
+  saveSucceeds.mockReturnValueOnce(noteSaved)
+  root.querySelector<HTMLButtonElement>('[role=alertdialog] button.primary')!.click()
+  await vi.waitFor(() => expect(root.querySelector('[role=alertdialog]')).toBeNull())
+  expect(saveSucceeds).toHaveBeenCalledOnce()
+  expect(beforeClose).toHaveBeenCalledTimes(noteSaved ? 1 : 0)
+  expect(destroyWindow).not.toHaveBeenCalled()
 })
 function recoveryRecord(): NoteRecovery {
   return {

@@ -1395,6 +1395,14 @@ fn io_msg(path: &std::path::Path, e: std::io::Error) -> String {
     format!("无法写入“{}”：{why}", path.display())
 }
 
+/// 补一句必须让用户看到的话。界面只显示第一行，所以接在第一行后面，不能直接加在末尾。
+fn add_notice(message: &str, notice: &str) -> String {
+    let (first, detail) = message.split_once('\n').unwrap_or((message, ""));
+    let first = first.trim_end_matches('。');
+    let gap = if detail.is_empty() { "" } else { "\n" };
+    format!("{first}。{notice}{gap}{detail}")
+}
+
 /// 第一行给用户看，第二行起是系统给的原因，由界面放进“复制错误信息”。
 fn read_msg(path: &std::path::Path, e: std::io::Error) -> String {
     format!(
@@ -2164,7 +2172,10 @@ fn replace_note_file(
                 let _ = fs::remove_dir(backup.parent().unwrap_or(dir));
                 return Err(message);
             }
-            return Err(format!("{message}。原文件备份在「{}」", backup.display()));
+            return Err(add_notice(
+                &message,
+                &format!("原文件备份在「{}」", backup.display()),
+            ));
         }
         return Err(message);
     }
@@ -3131,8 +3142,10 @@ fn rename_domain_at(
     }
     publish_new_file(&from, &to).map_err(|e| io_msg(&to, e))?;
     if let Err(error) = persist() {
-        publish_new_file(&to, &from)
-            .map_err(|e| format!("{error}。无法将文件夹移回「{}」：{e}", from.display()))?;
+        publish_new_file(&to, &from).map_err(|e| {
+            let notice = format!("无法将文件夹移回「{}」", from.display());
+            format!("{}\n{e}", add_notice(&error, &notice))
+        })?;
         return Err(error);
     }
     let mut warnings = Vec::new();
@@ -3218,7 +3231,10 @@ fn replace_domain_note(
     if let Err(error) = result {
         if publish_new_file(&backup, target).is_err() {
             let _ = staging.keep();
-            return Err(format!("{error}。另一份已保留在「{}」。", backup.display()));
+            return Err(add_notice(
+                &error,
+                &format!("另一份已保留在「{}」。", backup.display()),
+            ));
         }
         return Err(error);
     }
@@ -3430,6 +3446,37 @@ fn rename_domain(
         Some(root) => rename_domain_at(std::path::Path::new(&root), &old, &new, persist),
         None => persist().map(|()| Vec::new()),
     }
+}
+
+#[test]
+fn notice_stays_on_the_line_users_see() {
+    assert_eq!(
+        add_notice("无法写入“甲”\nAccess denied", "原文件备份在「乙」"),
+        "无法写入“甲”。原文件备份在「乙」\nAccess denied"
+    );
+    assert_eq!(
+        add_notice("没有权限。", "原文件备份在「乙」"),
+        "没有权限。原文件备份在「乙」"
+    );
+}
+
+#[test]
+fn failed_rename_tells_where_the_folder_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("旧领域")).unwrap();
+    let error = rename_domain_at(root, "旧领域", "新领域", || {
+        // 原处又出现同名文件夹，移不回去
+        fs::create_dir(root.join("旧领域")).unwrap();
+        fs::write(root.join("旧领域/占位.md"), "").unwrap();
+        Err("设置没有保存\nos error 5".into())
+    })
+    .unwrap_err();
+    let first = error.lines().next().unwrap();
+    assert!(
+        first.contains("设置没有保存。无法将文件夹移回「"),
+        "{error}"
+    );
 }
 
 #[test]

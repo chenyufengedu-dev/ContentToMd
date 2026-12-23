@@ -5,6 +5,7 @@ import App from './App.vue'
 import { defaultConfig } from './core/config'
 import { DEFAULT_PROMPTS } from './core/defaultPrompts'
 
+const saveEdits = vi.hoisted(() => vi.fn<() => Promise<boolean>>())
 const guards = vi.hoisted(() => new Set<{ shouldAsk: () => boolean; ask: () => void }>())
 vi.mock('./shell/tauri', () => ({
   loadConfigJson: async () => ({ json: JSON.stringify(defaultConfig()), status: 'ok' }),
@@ -52,6 +53,7 @@ vi.mock('./pages/NotePage.vue', () => ({
   default: {
     props: ['closeNotice'],
     emits: ['dirty'],
+    setup: (_props: unknown, { expose }: { expose: (exposed: object) => void }) => expose({ saveEdits }),
     template: `<section><i data-notice>{{ closeNotice() }}</i><input data-source="笔记" @input="$emit('dirty', true)"></section>`,
   },
 }))
@@ -125,4 +127,17 @@ it.each(['设置', '笔记'])('%s也没保存时只弹那一页的询问，并�
   expect(document.querySelector('header')?.getAttribute('data-page')).toBe(
     destination === '设置' ? 'settings' : 'library',
   )
+})
+it('保存并离开时笔记没存成，留在笔记页；存成了才离开', async () => {
+  const input = await openWithPendingContent('笔记')
+  for (const saved of [false, true]) {
+    click('去设置测试')
+    await settle()
+    saveEdits.mockResolvedValueOnce(saved)
+    click('保存并离开')
+    await settle()
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull()
+    expect(input.isConnected).toBe(!saved)
+    expect(document.querySelector('header')?.getAttribute('data-page')).toBe(saved ? 'settings' : 'library')
+  }
 })

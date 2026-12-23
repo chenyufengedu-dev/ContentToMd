@@ -534,4 +534,61 @@ describe('混着套的列表里，后面的内容不丢', () => {
     const { editor } = open('1. 甲\n\n正文\n\n\t代码')
     expect(shape(editor)).toContain('listItem(paragraph("甲"))), paragraph("正文")')
   })
+
+  const PARENTS = {
+    单独: ['', 0],
+    圆点里: ['- 上级\n', 2],
+    编号里: ['1. 上级\n', 3],
+    待办里: ['- [ ] 上级\n', 2],
+  } as const
+  const BELOW: Record<string, string[]> = {
+    说明: ['说明'],
+    图片: ['![图](a.png)'],
+    代码块: ['```', '码', '```'],
+    圆点子项: ['- 子'],
+    编号子项: ['1. 子'],
+    子待办: ['- [ ] 子'],
+  }
+  const cases = Object.entries(PARENTS).flatMap(([where, [head, base]]) =>
+    [0, 1, 2, 3].flatMap((more) =>
+      Object.keys(BELOW)
+        // 编号里套待办、待办里再套编号，官方会把内层编号提到外层，另记
+        .filter((kind) => where !== '编号里' || kind !== '编号子项')
+        .map((kind) => [where, base + more, kind, head] as const),
+    ),
+  )
+  it.each(cases)('%s的待办前面空 %i 格，下面的%s仍属于这一项，改别的项后也不变', (_where, indent, kind, head) => {
+    const pad = ' '.repeat(indent)
+    const below = BELOW[kind].map((line) => `${pad}  ${line}\n`).join('')
+    const { editor, save } = open(`${head}${pad}- [ ] 甲\n${below}${pad}- [ ] 乙`)
+    expect(shape(editor)).toMatch(/taskItem\(paragraph\("甲"\), .+\), taskItem\(paragraph\("乙"\)\)/)
+    if (kind !== '代码块') expect(shape(editor)).not.toContain('codeBlock')
+    cursorBefore(editor, '乙')
+    editor.commands.insertContent('改')
+    expect(shape(open(save()).editor)).toBe(shape(editor))
+  })
+
+  it.each([
+    [
+      '更浅的说明',
+      '- [ ] 上级\n   - [ ] 子\n  说明\n- [ ] 乙',
+      'taskList(taskItem(paragraph("子"))), paragraph("说明"))',
+    ],
+    [
+      '编号里的待办后面还有编号',
+      '- [ ] 上级\n  1. 甲\n     - [ ] 子\n  2. 丙\n     - [ ] 丁\n- [ ] 乙',
+      'listItem(paragraph("丙"), taskList(taskItem(paragraph("丁"))))',
+    ],
+    [
+      '同一层的圆点和它的第二行',
+      '- [ ] 上级\n - [ ] 子\n - 丙\n    第二行\n- [ ] 乙',
+      'bulletList(listItem(paragraph("丙\\n第二行")))',
+    ],
+  ])('待办移了缩进后，%s仍属于上一层，改别的项后也不变', (_name, md, expected) => {
+    const { editor, save } = open(md)
+    expect(shape(editor)).toContain(expected)
+    cursorBefore(editor, '乙')
+    editor.commands.insertContent('改')
+    expect(shape(open(save()).editor)).toBe(shape(editor))
+  })
 })

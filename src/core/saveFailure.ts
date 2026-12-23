@@ -7,11 +7,19 @@ export interface SaveFailure {
   /** 接下来怎么做；toSettings 时其中的“设置”可以点 */
   next: string
   toSettings: boolean
+  /** 原文件没能放回原处时，说明备份在哪 */
+  backup?: string
 }
 
 const KEEP = '当前修改仍保留。'
 
 export function saveFailure(raw: string): SaveFailure {
+  const backup = raw.match(/。?(原文件备份在「.+」)/)
+  if (!backup) return explain(raw)
+  return { ...explain(raw.replace(backup[0], '')), backup: `${backup[1]}。` }
+}
+
+function explain(raw: string): SaveFailure {
   if (raw.includes('已被其他程序修改'))
     return {
       reason: '笔记已在其他程序修改，本次未覆盖。',
