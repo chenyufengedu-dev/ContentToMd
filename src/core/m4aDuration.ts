@@ -53,19 +53,32 @@ export async function m4aAudioSeconds(file: Blob): Promise<number | undefined> {
   }
 }
 
+/** 文件头里标的秒数；写 0 或把每一位都写成 1，都表示没标，返回无穷大 */
+function toSeconds(v: DataView, box: Box, at: number, atLong: number, timescale: number): number {
+  const long = v.getUint8(box.start) === 1
+  const units = long ? Number(v.getBigUint64(box.start + atLong)) : v.getUint32(box.start + at)
+  const unknown = units === 0 || units >= (long ? 2 ** 64 : 2 ** 32 - 1)
+  return unknown || !timescale ? Infinity : units / timescale
+}
+
 function audioTrackSeconds(v: DataView): number | undefined {
   const moov = children(v, { start: 0, end: v.byteLength })
   const mvhd = moov.find((b) => b.type === 'mvhd')
   if (!mvhd) return
-  const timescale = v.getUint32(mvhd.start + (v.getUint8(mvhd.start) === 1 ? 20 : 12))
+  const timescale = (header: Box) => v.getUint32(header.start + (v.getUint8(header.start) === 1 ? 20 : 12))
   for (const trak of moov.filter((b) => b.type === 'trak')) {
     const parts = children(v, trak)
     const mdia = parts.find((b) => b.type === 'mdia')
     const tkhd = parts.find((b) => b.type === 'tkhd')
-    const hdlr = mdia && children(v, mdia).find((b) => b.type === 'hdlr')
-    if (!tkhd || !hdlr || v.getUint32(hdlr.start + 8) !== 0x736f756e /* soun */) continue
-    const units = v.getUint8(tkhd.start) === 1 ? Number(v.getBigUint64(tkhd.start + 28)) : v.getUint32(tkhd.start + 20)
-    const seconds = units / timescale
-    return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined
+    const media = mdia ? children(v, mdia) : []
+    const hdlr = media.find((b) => b.type === 'hdlr')
+    const mdhd = media.find((b) => b.type === 'mdhd')
+    if (!tkhd || !mdhd || !hdlr || v.getUint32(hdlr.start + 8) !== 0x736f756e /* soun */) continue
+    // 播放时长含开头的空白，解码出来的声音不含；声音数据的时长不含空白，但剪短过的录音仍标原长。
+    // 两个都可能偏大，取小的才不会把完整的录音当成没读完。
+    const shown = toSeconds(v, tkhd, 20, 28, timescale(mvhd))
+    const own = toSeconds(v, mdhd, 16, 24, timescale(mdhd))
+    const seconds = Math.min(shown, own)
+    return Number.isFinite(seconds) ? seconds : undefined
   }
 }

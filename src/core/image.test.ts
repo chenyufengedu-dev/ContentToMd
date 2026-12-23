@@ -131,6 +131,11 @@ describe('autoCrop', () => {
     expect(autoCrop(phone(), region)).toEqual(BODY)
   })
 
+  it('最多往外补图片高度的 8%，再远的行不补', () => {
+    // 框停在第三行上方：第四行在 8% 以内，第五行超出
+    expect(autoCrop(phone(), box(0, 110, 540, 205))).toEqual({ ...BODY, h: 178 })
+  })
+
   it('框正好停在另一块内容的边上时，不把那一块带进来', () => {
     const im = phone()
     // 正文下面隔着大片空白，有一张推荐图片

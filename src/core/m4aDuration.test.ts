@@ -8,11 +8,18 @@ const box = (type: string, ...body: number[][]) => {
   return [...u32(data.length + 8), ...tag(type), ...data]
 }
 const TIMESCALE = 600
-const track = (kind: string, seconds: number) =>
+const RATE = 44100
+const UNKNOWN = 0xffffffff
+/** shown 是轨道标的播放时长（含开头的空白），own 是声音数据自己的时长，两处的单位不同 */
+const track = (kind: string, shown: number, own = shown) =>
   box(
     'trak',
-    box('tkhd', u32(0, 0, 0, 1, 0, seconds * TIMESCALE), u32(0, 0)),
-    box('mdia', box('mdhd', u32(0, 0, 0, 0, 0, 0)), box('hdlr', u32(0, 0), tag(kind), u32(0, 0, 0))),
+    box('tkhd', u32(0, 0, 0, 1, 0, shown === UNKNOWN ? UNKNOWN : shown * TIMESCALE), u32(0, 0)),
+    box(
+      'mdia',
+      box('mdhd', u32(0, 0, 0, RATE, own === UNKNOWN ? UNKNOWN : own * RATE, 0)),
+      box('hdlr', u32(0, 0), tag(kind), u32(0, 0, 0)),
+    ),
   )
 const moov = (...tracks: number[][]) => box('moov', box('mvhd', u32(0, 0, 0, TIMESCALE, 0)), ...tracks)
 const ftyp = box('ftyp', tag('M4A '), u32(0))
@@ -28,6 +35,20 @@ it('有更长的章节或视频轨道时，仍取声音轨道的时长', async (
   expect(await m4aAudioSeconds(file(ftyp, moov(track('text', 3700), track('vide', 3650), track('soun', 3625))))).toBe(
     3625,
   )
+})
+
+it('声音晚几秒才开始时，不把开头的空白算进时长', async () => {
+  expect(await m4aAudioSeconds(file(ftyp, moov(track('soun', 25, 20)), media))).toBe(20)
+})
+
+it('剪短过的录音按剪短后的时长算', async () => {
+  expect(await m4aAudioSeconds(file(ftyp, moov(track('soun', 20, 60)), media))).toBe(20)
+})
+
+it('一处标成未知时用另一处，两处都未知时返回 undefined', async () => {
+  expect(await m4aAudioSeconds(file(ftyp, moov(track('soun', UNKNOWN, 20)), media))).toBe(20)
+  expect(await m4aAudioSeconds(file(ftyp, moov(track('soun', 20, 0)), media))).toBe(20)
+  expect(await m4aAudioSeconds(file(ftyp, moov(track('soun', UNKNOWN, UNKNOWN)), media))).toBeUndefined()
 })
 
 it('没传完的录音按目录里标的时长算', async () => {

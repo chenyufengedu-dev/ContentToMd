@@ -123,13 +123,16 @@ pub async fn send_upload(webview: Webview, request: ipc::Request<'_>) -> Result<
         .resources_table()
         .get::<Upload>(rid)
         .map_err(|_| "请求已取消。")?;
-    let client = reqwest::Client::builder()
+    upload.send(client()?, body.clone()).await
+}
+
+fn client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
         .user_agent(USER_AGENT)
         // 跳转后也不能落到明文地址
         .https_only(true)
         .build()
-        .map_err(|error| error.to_string())?;
-    upload.send(client, body.clone()).await
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -156,6 +159,25 @@ mod tests {
     fn plain_http_addresses_are_refused() {
         assert!(prepare("http://example.com/v1", vec![]).is_err());
         assert!(prepare("https://example.com/v1", vec![]).is_ok());
+    }
+
+    #[test]
+    fn the_real_client_never_connects_over_plain_http() {
+        // 跳转到明文地址时由同一个客户端拦下，这里直接让它连明文地址
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let upload = upload_to(server.local_addr().unwrap());
+        let (connected, connections) = std::sync::mpsc::channel();
+        // 一连上就断开并记下来，保护失效时测试才会马上失败，不会一直等回复
+        std::thread::spawn(move || {
+            for connection in server.incoming() {
+                drop(connection);
+                let _ = connected.send(());
+            }
+        });
+        assert!(async_runtime::block_on(upload.send(client().unwrap(), vec![1])).is_err());
+        assert!(connections
+            .recv_timeout(Duration::from_millis(200))
+            .is_err());
     }
 
     #[test]

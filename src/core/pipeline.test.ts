@@ -834,14 +834,26 @@ describe('核对录音是否读完整', () => {
     expect(job.duration).toBe(10)
   })
 
-  it('系统转换失败、又不知道总时长时报错，不退回可能读不完整的那条路', async () => {
-    const { fetch, calls } = fakeServices([])
+  it('系统转换失败、又不知道总时长时，小文件仍用原来的读法', async () => {
+    const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
     const context = ctx(fetch)
     context.readFile = vi.fn(() => seconds(5))
+    context.systemAudio = { read: () => Promise.reject(new Error('格式不符')), preferred: true }
+    context.audioSeconds = Promise.resolve(undefined)
+    const job = newJob('其实是wav.m4a', '音频', '要点提炼')
+    await runJob(job, context)
+    expect(job.duration).toBe(5)
+    expect(calls.asr).toBe(1)
+  })
+
+  it('系统转换失败、又不知道总时长时，大文件报错，不退回可能读不完整的那条路', async () => {
+    const { fetch, calls } = fakeServices([])
+    const context = ctx(fetch)
+    // 1000 秒的声音约 32 MB
+    context.readFile = vi.fn(() => seconds(1000))
     context.systemAudio = { read: () => Promise.reject(new Error('磁盘已满')), preferred: true }
     context.audioSeconds = Promise.resolve(undefined)
     await expect(runJob(newJob('讲座.m4a', '音频', '要点提炼'), context)).rejects.toMatchObject({ code: 'decode' })
-    expect(context.readFile).not.toHaveBeenCalled()
     expect(calls.asr).toBe(0)
   })
 

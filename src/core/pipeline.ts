@@ -293,6 +293,9 @@ export async function runJob(job: Job, ctx: RunContext): Promise<void> {
   }
 }
 
+/** Mac 的网页内核读声音数据超过约 32 MB 的 m4a 会提前结束，留一点余量 */
+const SAFE_DECODE_BYTES = 30 * 1024 ** 2
+
 async function decodeAudio(ctx: RunContext) {
   const whole = async <T extends { duration: number }>(audio: T) => {
     checkComplete(audio.duration, await ctx.audioSeconds)
@@ -310,9 +313,11 @@ async function decodeAudio(ctx: RunContext) {
       return await decodeSystem()
     } catch {
       if (ctx.cancel.aborted) throw new AppError('cancelled', '已取消')
-      // 退回的路可能只读出前半段。不知道总时长就无法发现，所以宁可报错。
-      if (ctx.audioSeconds && (await ctx.audioSeconds) === undefined) throw new AppError('decode', DECODE_FAILED)
-      return decodeFile()
+      const data = await ctx.readFile()
+      // 文件大时，退回的路可能只读出前半段。不知道总时长就无法发现，所以宁可报错。
+      if (data.byteLength > SAFE_DECODE_BYTES && ctx.audioSeconds && (await ctx.audioSeconds) === undefined)
+        throw new AppError('decode', DECODE_FAILED)
+      return whole(await decodeTo16kMono(data, ctx.cancel))
     }
   }
   try {

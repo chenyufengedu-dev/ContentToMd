@@ -1183,6 +1183,23 @@ it.each([
   },
 )
 
+it('换了录音以后，前一段迟到的时长不会显示出来', async () => {
+  const create = vi.spyOn(document, 'createElement')
+  const { root, pick } = await mount()
+  pick('旧.mp3')
+  const old = create.mock.results.find((r) => r.value instanceof HTMLAudioElement)!.value as HTMLAudioElement
+  create.mockRestore()
+  root.querySelector<HTMLButtonElement>('.item button[aria-label^="移除"]')?.click()
+  await flush()
+  pick('新.mp3')
+  await flush()
+  Object.defineProperty(old, 'duration', { value: 3625 })
+  old.dispatchEvent(new Event('loadedmetadata'))
+  await flush()
+  expect(root.querySelector('.item-name')?.textContent).toBe('新.mp3')
+  expect(root.querySelector('.item-info')?.textContent).not.toContain('60:25')
+})
+
 it('打不开的 HEIC 照片说明要转成 JPG，一次放几张也逐张说明', async () => {
   vi.mocked(createImageBitmap).mockRejectedValue(new Error('unsupported'))
   const { root, pickFiles } = await mount()
