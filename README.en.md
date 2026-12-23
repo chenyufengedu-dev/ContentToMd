@@ -54,6 +54,8 @@ ContentToMd shortens that distance: **drop scattered content in, let AI organize
 2. **Set up.** Follow the onboarding to choose a library folder and enter AI keys. [DeepSeek](https://platform.deepseek.com/api_keys) handles text and images; [SiliconFlow](https://cloud.siliconflow.cn/account/ak) handles audio and video transcription: sign up → top up as needed → create and copy a key. Other compatible services can be configured in Settings.
 3. **Organize.** Drag in, paste, or choose content; pick Key Points, Refine Original, Visual Collection, or Extract Content; review and save. Supports images, audio and video, MD/TXT, text-based PDFs, and DOCX.
 
+**From phone to computer.** From an iPhone to a Mac, use AirDrop. Otherwise use a messaging app (send images in original quality), a USB cable, or cloud storage, then drag the files into the app.
+
 **Upgrading.** When a new version is available, the app tells you and installs it in one click. Your settings, keys, and library are kept.
 
 ## Data and privacy

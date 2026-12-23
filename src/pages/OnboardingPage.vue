@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import ServiceKeyLink from '../components/ServiceKeyLink.vue'
 import { computed, nextTick, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
-import { Check, ChevronRight, ErrorCircle, Folder } from '../components/icons'
+import { Check, ChevronRight, ErrorCircle, Folder, Plus } from '../components/icons'
 import { vPress } from '../components/pressFeedback'
 import SelectBox from '../components/SelectBox.vue'
+import NewFolderField from '../components/NewFolderField.vue'
 import NoticeDialog from '../components/NoticeDialog.vue'
 import {
   checkBaseUrl,
@@ -33,6 +34,7 @@ import {
   httpFetch,
   guardClose,
   writeNote,
+  type OnboardingProgress,
 } from '../shell/tauri'
 import { buildWelcomeNote, WELCOME_TITLE } from '../core/welcome'
 import { isMac } from '../shell/platform'
@@ -43,21 +45,23 @@ import { describeError, sentence } from '../core/errors'
 import { toast } from '../components/useToast'
 import type { Config } from '../core/config'
 
-const props = defineProps<{ config: Config }>()
-const emit = defineEmits<{ done: [config: Config, welcomePath?: string] }>()
+const props = defineProps<{ config: Config; progress?: OnboardingProgress | null }>()
+const emit = defineEmits<{ done: [config: Config, welcomePath?: string]; progress: [value: OnboardingProgress] }>()
+// 上次中途关掉时的位置和已选的文件夹
+const last = props.progress
 const saving = ref(false)
 const APPLICATION_STEPS = '注册登录 → 充值几元 → 创建密钥并复制'
 const saveError = ref('')
 const defaultFolder = ref('')
 
-const step = ref(0)
+const step = ref(Math.min(2, Math.max(0, last?.step ?? 0)))
 const direction = ref('forward')
 const heading = ref<HTMLElement>()
 const result = ref(false)
 const askSkip = ref(false)
-const folder = ref('')
+const folder = ref(last?.folder ?? '')
 const usingDefaultFolder = computed(() => !folder.value || folder.value === defaultFolder.value)
-const locationKind = ref<'folder' | 'obsidian'>('folder')
+const locationKind = ref<'folder' | 'obsidian'>(last?.locationKind ?? 'folder')
 const needsVault = computed(() => locationKind.value === 'obsidian' && !vault.value)
 const contentScroll = ref<HTMLElement>()
 const vaultOpen = ref(false)
@@ -101,15 +105,19 @@ const customServices = reactive({
 })
 const services = computed(() => (aiMode.value === 'recommended' ? recommendedServices : customServices))
 const currentCustom = computed(() => customServices[customKind.value])
+const followsText = computed(() => sameVision.value && customKind.value === 'vision')
 const allServices = [...Object.values(recommendedServices), ...Object.values(customServices)]
 const recommendedState = computed(() => {
   const required = [recommendedServices.text, recommendedServices.vision]
   const failed = required.find((s) => s.status === 'fail')
-  if (failed) return { status: 'fail', message: failed.message, detail: failed.detail }
+  if (failed) return { status: 'fail', message: '' }
   if (required.every((s) => s.status === 'ok')) return { status: 'ok', message: '文字与图片已连接' }
   if (required.some((s) => s.status === 'testing')) return { status: 'testing', message: '正在测试文字与图片…' }
   return { status: 'idle', message: '' }
 })
+/** 连接失败的原因显示在底部，这里只说正在测试和成功 */
+const statusText = (s: OnboardingService) =>
+  s.status === 'testing' ? '正在测试连接…' : s.status === 'fail' ? '' : s.message
 const vaults = ref<{ name: string; path: string }[]>([])
 const subfolderList = ref<string[]>([])
 const selectedVault = computed(() => vaults.value.find((v) => v.path === vault.value))
@@ -119,6 +127,23 @@ const canFinish = computed(() =>
 const isTesting = computed(() => Object.values(services.value).some((s) => s.status === 'testing'))
 const finalActionLabel = computed(() => (isTesting.value ? '正在连接…' : canFinish.value ? '开始使用' : '暂时跳过'))
 const hasUntestedKey = computed(() => Object.values(services.value).some((s) => !!s.apiKey.trim() && s.status !== 'ok'))
+/** 没连上的服务：原因和重试固定显示在底部按钮上方，不用往下滚动就能看到 */
+const failure = computed(() => {
+  const list = Object.values(services.value)
+  const service =
+    list.find((s) => s === currentCustom.value && s.status === 'fail') ?? list.find((s) => s.status === 'fail')
+  if (!service) return undefined
+  // 推荐配置的文字和看图共用一把密钥，不用分开说
+  const name = SERVICE_LABELS[service.kind]
+  const plain = service.message.startsWith(name) || (aiMode.value === 'recommended' && service.kind !== 'asr')
+  return { message: plain ? service.message : `${name}：${service.message}`, detail: service.detail }
+})
+const newFolder = ref(false)
+function onFolderCreated(name: string) {
+  subfolderList.value = [...subfolderList.value, name].sort((a, b) => a.localeCompare(b))
+  subfolder.value = name
+  newFolder.value = false
+}
 const subfolders = computed(() => [
   { value: '', label: '仓库根目录' },
   ...subfolderList.value.map((value) => ({ value, label: value })),
@@ -134,6 +159,13 @@ onMounted(async () => {
     vaults.value = await listObsidianVaults()
   } catch {
     /* 检测失败时普通文件夹仍可使用，不显示 Obsidian 入口。 */
+  }
+  if (!last?.vault) return
+  if (vaults.value.some((v) => v.path === last.vault)) vault.value = last.vault
+  else if (locationKind.value === 'obsidian') {
+    // 上次选的仓库已经不在，回到选位置那一步重选
+    locationKind.value = 'folder'
+    step.value = Math.min(step.value, 1)
   }
 })
 
@@ -196,10 +228,18 @@ watch(recommendedKey, (key) => {
   recommendedServices.text.apiKey = key
   recommendedServices.vision.apiKey = key
 })
-function retryRequired() {
-  for (const service of [recommendedServices.text, recommendedServices.vision]) {
-    if (service.status === 'fail') scheduleTest(service)
-  }
+/** 看图和文字用同一个服务时，三个框都跟着文字走 */
+const sameVision = ref(false)
+watch(
+  () => [sameVision.value, customServices.text.baseUrl, customServices.text.model, customServices.text.apiKey],
+  () => {
+    if (!sameVision.value) return
+    const { baseUrl, model, apiKey } = customServices.text
+    Object.assign(customServices.vision, { baseUrl, model, apiKey })
+  },
+)
+function retryFailed() {
+  for (const service of Object.values(services.value)) if (service.status === 'fail') scheduleTest(service)
 }
 function resumeTests() {
   cancelTests()
@@ -211,8 +251,9 @@ watch(aiMode, () => {
   resumeTests()
 })
 watch(vault, async (path) => {
-  subfolder.value = ''
+  subfolder.value = path && path === last?.vault ? last.subfolder : ''
   subfolderList.value = []
+  newFolder.value = false
   if (!path) return
   try {
     const list = await listSubfolders(path)
@@ -222,6 +263,17 @@ watch(vault, async (path) => {
   }
 })
 watch(step, resumeTests)
+// 每走一步、每换一个文件夹都记下，中途关掉后从原处继续。第一步还没动过时不用记。
+watch([step, locationKind, folder, vault, subfolder], () => {
+  if (saving.value || result.value || (!step.value && !props.progress)) return
+  emit('progress', {
+    step: step.value,
+    locationKind: locationKind.value,
+    folder: usingDefaultFolder.value ? '' : folder.value,
+    vault: vault.value,
+    subfolder: subfolder.value,
+  })
+})
 // 转写配置和保存错误都出现在卡片末尾。只滚动引导内容，不转移键盘焦点。
 function revealEnd(value: boolean | string) {
   if (value && contentScroll.value) contentScroll.value.scrollTop = contentScroll.value.scrollHeight
@@ -427,7 +479,11 @@ async function chooseVault(path: string) {
           <div
             ref="contentScroll"
             class="content-scroll"
-            :class="{ 'welcome-scroll': step === 0, 'services-scroll': step === 2 }"
+            :class="{
+              'welcome-scroll': step === 0,
+              'services-scroll': step === 2,
+              'has-failure': step === 2 && failure,
+            }"
             :inert="saving || undefined"
             :data-direction="direction"
           >
@@ -504,10 +560,20 @@ async function chooseVault(path: string) {
                       </button>
                     </div>
                   </div>
-                  <label v-if="selectedVault && !vaultOpen" class="subfolder"
-                    ><span>存放文件夹</span
-                    ><SelectBox v-model="subfolder" :options="subfolders" accessible-label="存放文件夹"
-                  /></label>
+                  <div v-if="selectedVault && !vaultOpen" class="subfolder">
+                    <span>存放文件夹</span>
+                    <NewFolderField
+                      v-if="newFolder"
+                      :vault="vault"
+                      :existing="subfolderList"
+                      @cancel="newFolder = false"
+                      @created="onFolderCreated"
+                    />
+                    <div v-else class="folder-choice">
+                      <SelectBox v-model="subfolder" :options="subfolders" accessible-label="存放文件夹" />
+                      <button v-press class="soft" @click="newFolder = true"><Plus :size="16" />新建文件夹</button>
+                    </div>
+                  </div>
                 </div>
               </div>
               <div v-else key="services" class="services">
@@ -567,18 +633,16 @@ async function chooseVault(path: string) {
                       :aria-invalid="recommendedState.status === 'fail'"
                       placeholder="粘贴 API 密钥"
                     />
-                    <p class="test-state status-slot" :class="recommendedState.status" role="status">
+                    <p
+                      v-show="recommendedState.status !== 'fail'"
+                      class="test-state status-slot"
+                      :class="recommendedState.status"
+                      role="status"
+                    >
                       <span v-if="recommendedState.status === 'testing'" class="spinner" /><Check
                         v-else-if="recommendedState.status === 'ok'"
                         :size="14"
                       />{{ recommendedState.message }}
-                      <CopyErrorButton
-                        v-if="recommendedState.status === 'fail' && recommendedState.detail"
-                        :detail="recommendedState.detail"
-                      />
-                      <button v-if="recommendedState.status === 'fail'" v-press class="link" @click="retryRequired">
-                        重试
-                      </button>
                     </p>
                     <div class="audio-section">
                       <button v-press class="audio-toggle" :aria-expanded="audioOpen" @click="audioOpen = !audioOpen">
@@ -616,23 +680,7 @@ async function chooseVault(path: string) {
                           <span v-if="recommendedServices.asr.status === 'testing'" class="spinner" /><Check
                             v-else-if="recommendedServices.asr.status === 'ok'"
                             :size="14"
-                          />{{
-                            recommendedServices.asr.status === 'testing'
-                              ? '正在测试连接…'
-                              : recommendedServices.asr.message
-                          }}
-                          <CopyErrorButton
-                            v-if="recommendedServices.asr.status === 'fail' && recommendedServices.asr.detail"
-                            :detail="recommendedServices.asr.detail"
-                          />
-                          <button
-                            v-if="recommendedServices.asr.status === 'fail'"
-                            v-press
-                            class="link"
-                            @click="scheduleTest(recommendedServices.asr)"
-                          >
-                            重试
-                          </button>
+                          />{{ statusText(recommendedServices.asr) }}
                         </p>
                       </div>
                     </div>
@@ -645,22 +693,28 @@ async function chooseVault(path: string) {
                     role="tabpanel"
                     aria-labelledby="mode-custom"
                   >
-                    <div class="capability-tabs" role="tablist" aria-label="自定义服务用途">
-                      <button
-                        v-for="(kind, i) in SERVICE_KINDS"
-                        :id="`purpose-${kind}`"
-                        :key="kind"
-                        ref="customTabs"
-                        role="tab"
-                        :aria-selected="customKind === kind"
-                        :tabindex="customKind === kind ? 0 : -1"
-                        aria-controls="custom-fields"
-                        @click="customKind = kind"
-                        @keydown="onCustomTabKey($event, i)"
-                      >
-                        {{ SERVICE_LABELS[kind] }}<span v-if="kind === 'asr'" class="optional">选填</span
-                        ><Check v-if="customServices[kind].status === 'ok'" :size="12" />
-                      </button>
+                    <div class="capability-row">
+                      <div class="capability-tabs" role="tablist" aria-label="自定义服务用途">
+                        <button
+                          v-for="(kind, i) in SERVICE_KINDS"
+                          :id="`purpose-${kind}`"
+                          :key="kind"
+                          ref="customTabs"
+                          role="tab"
+                          :aria-selected="customKind === kind"
+                          :tabindex="customKind === kind ? 0 : -1"
+                          aria-controls="custom-fields"
+                          @click="customKind = kind"
+                          @keydown="onCustomTabKey($event, i)"
+                        >
+                          {{ SERVICE_LABELS[kind] }}<span v-if="kind === 'asr'" class="optional">选填</span
+                          ><Check v-if="customServices[kind].status === 'ok'" :size="12" />
+                        </button>
+                      </div>
+                      <label class="same-service">
+                        <input v-model="sameVision" type="checkbox" />
+                        <span>看图使用相同的服务</span>
+                      </label>
                     </div>
                     <div
                       id="custom-fields"
@@ -678,6 +732,7 @@ async function chooseVault(path: string) {
                           autocapitalize="off"
                           placeholder="https://…"
                           :aria-label="`${SERVICE_LABELS[customKind]}接口地址`"
+                          :disabled="followsText"
                       /></label>
                       <label
                         >模型名称<input
@@ -688,6 +743,7 @@ async function chooseVault(path: string) {
                           autocapitalize="off"
                           placeholder="填写模型名称"
                           :aria-label="`${SERVICE_LABELS[customKind]}模型名称`"
+                          :disabled="followsText"
                       /></label>
                       <label
                         >API 密钥<input
@@ -699,29 +755,22 @@ async function chooseVault(path: string) {
                           autocapitalize="off"
                           placeholder="粘贴 API 密钥"
                           :aria-label="`${SERVICE_LABELS[customKind]} API 密钥`"
+                          :disabled="followsText"
                           :aria-invalid="currentCustom.status === 'fail'"
                       /></label>
-                      <p class="test-state status-slot" :class="currentCustom.status" role="status">
+                      <p
+                        v-show="currentCustom.status !== 'fail'"
+                        class="test-state status-slot"
+                        :class="currentCustom.status"
+                        role="status"
+                      >
                         <span v-if="currentCustom.status === 'testing'" class="spinner" /><Check
                           v-else-if="currentCustom.status === 'ok'"
                           :size="14"
                         />{{
-                          currentCustom.status === 'testing'
-                            ? '正在测试连接…'
-                            : currentCustom.message || '填写完成后自动测试连接。'
+                          statusText(currentCustom) ||
+                          (currentCustom.status === 'idle' ? '填写完成后自动测试连接。' : '')
                         }}
-                        <CopyErrorButton
-                          v-if="currentCustom.status === 'fail' && currentCustom.detail"
-                          :detail="currentCustom.detail"
-                        />
-                        <button
-                          v-if="currentCustom.status === 'fail'"
-                          v-press
-                          class="link"
-                          @click="scheduleTest(currentCustom)"
-                        >
-                          重试
-                        </button>
                       </p>
                     </div>
                   </div>
@@ -732,10 +781,16 @@ async function chooseVault(path: string) {
               <ErrorCircle :size="15" aria-hidden="true" /><span>{{ saveError }}</span>
             </p>
           </div>
+          <p v-if="!result && step === 2 && failure" class="failure" role="alert">
+            <span :title="failure.message">{{ failure.message }}</span>
+            <CopyErrorButton v-if="failure.detail" :detail="failure.detail" />
+            <button v-press class="link" @click="retryFailed">重试</button>
+          </p>
           <button
             v-if="!result && step === 2"
             v-press="'tactile'"
-            class="primary finish-action"
+            class="finish-action"
+            :class="isTesting || canFinish || saving ? 'primary' : 'soft'"
             :disabled="isTesting || saving"
             :aria-busy="isTesting"
             @click="finalAction"
@@ -911,6 +966,28 @@ async function chooseVault(path: string) {
   /* 为左侧返回按钮保留空间，内容中心仅向右补偿12px。 */
   left: calc(var(--sp-7) * 2);
   right: calc(var(--sp-6) * 2);
+}
+/* 底部多让出一行，给连接失败的原因 */
+.content-scroll.has-failure {
+  bottom: calc(var(--sp-7) + var(--sp-6) + var(--sp-6));
+}
+.failure {
+  position: absolute;
+  bottom: calc(var(--sp-5) + var(--h-md) + var(--sp-2));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
+  max-width: calc(100% - var(--sp-7) * 4);
+  color: var(--err);
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+}
+.failure > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .content-scroll::-webkit-scrollbar {
   width: var(--sp-2);
@@ -1088,8 +1165,18 @@ h1 {
   display: grid;
   grid-template-columns: auto 1fr;
   gap: var(--sp-4);
-  align-items: center;
+  align-items: baseline;
   margin-top: var(--sp-2);
+}
+.folder-choice {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--sp-2);
+}
+.folder-choice .soft {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
 }
 .services .subtitle {
   font-size: var(--fs-md);
@@ -1194,11 +1281,16 @@ h1 {
 .audio-fields > input {
   margin-top: var(--sp-2);
 }
+.capability-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: var(--sp-5);
+}
 .capability-tabs {
   display: flex;
   gap: var(--sp-5);
-  border-bottom: 1px solid var(--line);
-  margin-bottom: var(--sp-5);
 }
 .capability-tabs button {
   display: flex;
@@ -1230,6 +1322,16 @@ h1 {
 }
 .custom-fields .test-state {
   padding-left: 72px;
+}
+.same-service {
+  display: flex;
+  align-items: center;
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+}
+.same-service input {
+  margin: 0 var(--sp-2) 0 0;
+  accent-color: var(--accent);
 }
 .status-slot {
   min-height: var(--sp-5);
@@ -1283,6 +1385,10 @@ input:not([type='checkbox']) {
   background: var(--card);
   color: var(--fg);
   font: inherit;
+}
+input:disabled {
+  background: var(--card-muted);
+  color: var(--muted);
 }
 input::placeholder {
   color: var(--faint);

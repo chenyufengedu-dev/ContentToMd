@@ -51,5 +51,9 @@ export function localImagePaths(body: string): string[] {
 /** 仅处理发给模型的副本，先处理完整 Markdown，再截断或分段。 */
 export function modelText(text: string) {
   if (!text.includes(']') && !text.includes('<')) return text
-  return rebaseBodyAttachments(text, (path) => (isLocalPath(path) || /^file:/i.test(path) ? 'local-file' : path), true)
+  return (
+    rebaseBodyAttachments(text, (path) => (isLocalPath(path) || /^file:/i.test(path) ? 'local-file' : path), true)
+      // Obsidian 嵌入的图片只留文件名：不带文件夹 Obsidian 也认得
+      .replace(/!\[\[[^\]|]*[\\/]/g, '![[')
+  )
 }

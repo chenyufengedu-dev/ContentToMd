@@ -7,6 +7,19 @@ use tauri::Manager;
 pub struct OnboardingState {
     pub finished: bool,
     pub celebrated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<OnboardingProgress>,
+}
+
+/// 引导中途关掉时记下的位置，走完就不再保存。密钥不记。
+#[derive(Default, Deserialize, Serialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct OnboardingProgress {
+    pub step: u8,
+    pub location_kind: String,
+    pub folder: String,
+    pub vault: String,
+    pub subfolder: String,
 }
 
 fn read_state(dir: &Path) -> Result<OnboardingState, String> {
@@ -60,7 +73,13 @@ mod tests {
         )
         .unwrap();
         let state = read_state(&dir).unwrap();
-        assert!(state.finished && state.celebrated);
+        assert!(state.finished && state.celebrated && state.progress.is_none());
+        let record = r#"{"finished":false,"celebrated":false,"progress":{"step":2,"locationKind":"obsidian","folder":"/a","vault":"/b","subfolder":"收藏"}}"#;
+        fs::write(dir.join("onboarding.json"), record).unwrap();
+        assert_eq!(
+            serde_json::to_string(&read_state(&dir).unwrap()).unwrap(),
+            record
+        );
         fs::write(dir.join("onboarding.json"), b"\0\0").unwrap();
         assert!(!read_state(&dir).unwrap().finished);
         fs::remove_file(dir.join("onboarding.json")).unwrap();

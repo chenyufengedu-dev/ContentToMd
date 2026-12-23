@@ -12,6 +12,9 @@ import {
   inspectCollection,
   dirExists,
   listObsidianVaults,
+  listSubfolders,
+  ensureSubfolder,
+  type OnboardingProgress,
 } from '../shell/tauri'
 import { testService } from '../core/services'
 import { AppError } from '../core/errors'
@@ -40,6 +43,7 @@ vi.mock('../components/OnboardingBrand.vue', () => ({ default: { template: '<spa
 
 let app: App | undefined
 const done = vi.fn()
+let saved: OnboardingProgress[] = []
 async function settle() {
   for (let i = 0; i < 10; i++) await Promise.resolve()
   await nextTick()
@@ -52,14 +56,18 @@ async function click(text: string) {
   button.click()
   await settle()
 }
-async function mountOnboarding() {
-  app = createApp({ render: () => h(OnboardingPage, { config: defaultConfig(), onDone: done }) })
+async function mountOnboarding(progress?: OnboardingProgress) {
+  app = createApp({
+    render: () =>
+      h(OnboardingPage, { config: defaultConfig(), progress, onDone: done, onProgress: (value) => saved.push(value) }),
+  })
   app.mount('#test')
   await settle()
 }
 beforeEach(async () => {
   vi.useFakeTimers()
   vi.clearAllMocks()
+  saved = []
   vi.stubGlobal('matchMedia', () => ({ matches: true }))
   vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => setTimeout(() => callback(0), 0))
   vi.stubGlobal('cancelAnimationFrame', clearTimeout)
@@ -285,5 +293,110 @@ it('引导页自定义服务的接口地址、模型名称和密钥关闭自动�
     expect(input.getAttribute('spellcheck')).toBe('false')
     expect(input.getAttribute('autocorrect')).toBe('off')
     expect(input.getAttribute('autocapitalize')).toBe('off')
+  }
+})
+
+const field = (label: string) => document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
+async function fill(label: string, value: string) {
+  field(label).value = value
+  field(label).dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+}
+const finishButton = () => document.querySelector<HTMLButtonElement>('.finish-action')!
+
+it('没连上时，原因和重试在滚动区外、按钮上方；跳过是不醒目的次按钮，连上后才是主按钮', async () => {
+  vi.mocked(testService).mockRejectedValueOnce(new AppError('auth', '旧提示'))
+  await click('开始')
+  await vi.advanceTimersByTimeAsync(40)
+  await click('下一步')
+  await vi.advanceTimersByTimeAsync(40)
+  expect(finishButton().textContent?.trim()).toBe('暂时跳过')
+  expect(finishButton().classList.contains('primary')).toBe(false)
+  await fill('DeepSeek API 密钥', 'example-bad-key')
+  await vi.advanceTimersByTimeAsync(650)
+  await settle()
+  const failure = document.querySelector('.failure')
+  expect(failure?.getAttribute('role')).toBe('alert')
+  expect(failure?.textContent).toContain('重试')
+  expect(failure?.closest('.content-scroll')).toBeNull()
+  expect(failure?.nextElementSibling).toBe(finishButton())
+  await click('重试')
+  await vi.advanceTimersByTimeAsync(650)
+  await settle()
+  expect(document.querySelector('.failure')).toBeNull()
+  expect(finishButton().textContent?.trim()).toBe('开始使用')
+  expect(finishButton().classList.contains('primary')).toBe(true)
+})
+
+it('自定义服务勾选后，看图跟着文字走，只填一份就能完成', async () => {
+  await click('开始')
+  await vi.advanceTimersByTimeAsync(40)
+  await click('下一步')
+  await vi.advanceTimersByTimeAsync(40)
+  await click('自定义')
+  await vi.advanceTimersByTimeAsync(300)
+  await settle()
+  const same = document.querySelector<HTMLInputElement>('.same-service input')!
+  same.checked = true
+  same.dispatchEvent(new Event('change', { bubbles: true }))
+  const text = document.querySelector('[id=purpose-text]')!.textContent!.trim()
+  await fill(`${text}接口地址`, 'https://example.com/v1')
+  await fill(`${text}模型名称`, 'some-model')
+  await fill(`${text} API 密钥`, 'example-key')
+  await vi.advanceTimersByTimeAsync(650)
+  await settle()
+  expect(vi.mocked(testService).mock.calls.map(([kind]) => kind)).toEqual(['text', 'vision'])
+  document.querySelector<HTMLButtonElement>('#purpose-vision')!.click()
+  await settle()
+  expect([...document.querySelectorAll<HTMLInputElement>('.custom-fields label input')].map((i) => i.disabled)).toEqual(
+    [true, true, true],
+  )
+  await click('开始使用')
+  const { services } = vi.mocked(saveConfig).mock.calls[0][0]
+  expect(services.vision).toMatchObject({
+    baseUrl: 'https://example.com/v1',
+    model: 'some-model',
+    apiKey: 'example-key',
+  })
+})
+
+it('中途关掉再打开，从原来那一步继续，已选的仓库和文件夹还在；不记密钥', async () => {
+  vi.mocked(listObsidianVaults).mockResolvedValue([{ name: '仓库', path: '/库' }])
+  vi.mocked(listSubfolders).mockResolvedValue(['收藏'])
+  try {
+    app?.unmount()
+    await mountOnboarding()
+    expect(saved).toEqual([])
+    await click('开始')
+    await vi.advanceTimersByTimeAsync(40)
+    await click('Obsidian 仓库')
+    await click('选择仓库')
+    document.querySelector<HTMLButtonElement>('button[role=radio]')!.click()
+    await settle()
+    await click('新建文件夹')
+    await fill('新文件夹的名字', '剪藏')
+    await click('新建')
+    expect(ensureSubfolder).toHaveBeenCalledWith('/库', '剪藏')
+    await click('下一步')
+    await vi.advanceTimersByTimeAsync(40)
+    await fill('DeepSeek API 密钥', 'example-secret')
+    const progress = saved.at(-1)!
+    expect(progress).toEqual({ step: 2, locationKind: 'obsidian', folder: '', vault: '/库', subfolder: '剪藏' })
+    app?.unmount()
+    await mountOnboarding(progress)
+    expect(field('DeepSeek API 密钥').value).toBe('')
+    await click('暂时跳过')
+    expect(saveConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ vaultPath: '/库', vault: { kind: 'obsidian', subfolder: '剪藏' } }),
+    )
+    // 仓库不在了，回到选位置那一步
+    app?.unmount()
+    vi.mocked(listObsidianVaults).mockResolvedValue([])
+    await mountOnboarding(progress)
+    await vi.advanceTimersByTimeAsync(40)
+    expect(document.body.textContent).toContain('笔记存在哪里')
+  } finally {
+    vi.mocked(listObsidianVaults).mockResolvedValue([])
+    vi.mocked(listSubfolders).mockResolvedValue([])
   }
 })

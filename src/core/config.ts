@@ -302,10 +302,17 @@ export function mergeCollectionDomains(config: Config, names: string[]): Config 
   return merged
 }
 
-/** 只有成功读出目录后才能判定它已不存在。目录名称原样保存，方便浏览外部笔记。 */
-export function inspectCollectionDomains(config: Config, names: string[]): Config {
+/** 不自动加为领域的文件夹：Obsidian 常用来放模板和日记。要用时可在设置里手动添加 */
+const SKIPPED_FOLDERS = new Set(['模板', '日记', 'templates', 'daily'])
+
+/**
+ * 只有成功读出目录后才能判定它已不存在。目录名称原样保存，方便浏览外部笔记。
+ * empty 是里面没有东西的文件夹，和模板、日记一样不自动加为领域；已经在列表里的都保留
+ */
+export function inspectCollectionDomains(config: Config, folders: string[], empty: string[] = []): Config {
+  const names = folders.filter((name) => !empty.includes(name) && !SKIPPED_FOLDERS.has(name.toLowerCase()))
   const merged = mergeCollectionDomains(config, names)
-  const existing = new Set(names)
+  const existing = new Set(folders)
   const domains = merged.domains.map((domain) => {
     if (domain.id === OTHER_DOMAIN_ID) return domain
     const missing = !existing.has(domain.name)

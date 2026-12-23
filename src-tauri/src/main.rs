@@ -349,6 +349,8 @@ fn is_legacy_default_prompt(name: &str, current: &str) -> bool {
 #[serde(rename_all = "camelCase")]
 struct CollectionInfo {
     domains: Vec<String>,
+    /// 其中没有任何可见内容的文件夹
+    empty: Vec<String>,
     has_notes: bool,
 }
 
@@ -359,6 +361,7 @@ fn inspect_collection(root: String) -> Result<CollectionInfo, String> {
     let entries = fs::read_dir(&root).map_err(|e| read_msg(&root, e))?;
     let mut info = CollectionInfo {
         domains: Vec::new(),
+        empty: Vec::new(),
         has_notes: false,
     };
     for entry in entries {
@@ -373,16 +376,22 @@ fn inspect_collection(root: String) -> Result<CollectionInfo, String> {
             continue;
         }
         if path.is_dir() {
-            info.domains.push(name);
             let files = fs::read_dir(&path).map_err(|e| read_msg(&path, e))?;
+            let mut empty = true;
             for file in files {
                 let file = file.map_err(|e| read_msg(&path, e))?;
                 let file_path = file.path();
+                // .DS_Store 这类系统文件不算内容。
+                empty &= file.file_name().to_string_lossy().starts_with('.');
                 if is_note_path(&file_path) {
                     info.has_notes |=
                         ensure_inside(&root, &file_path).is_ok() && file_path.is_file();
                 }
             }
+            if empty {
+                info.empty.push(name.clone());
+            }
+            info.domains.push(name);
         } else if path
             .extension()
             .is_some_and(|x| x.eq_ignore_ascii_case("md"))
@@ -5770,6 +5779,9 @@ cover: \"../附件/2026-10/a.png\"
         fs::write(v.0.join(".obsidian/忽略.md"), "内部文件").unwrap();
         let dirs = inspect_collection(v.path()).unwrap();
         assert_eq!(dirs.domains, vec!["其他", "设计UI"]);
+        fs::write(v.0.join("其他/.DS_Store"), "").unwrap();
+        fs::write(v.0.join("设计UI/图.png"), "").unwrap();
+        assert_eq!(inspect_collection(v.path()).unwrap().empty, vec!["其他"]);
         assert!(!dirs.has_notes);
         let note = v.0.join("设计UI/已有.MD");
         fs::write(&note, [0xff, 0xfe]).unwrap();

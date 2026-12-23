@@ -94,7 +94,8 @@ function commonPrompt(
 
 /**
  * 原文放进分隔标记里，防止原文中的文字被当作指令（方案第 9.7 节）。
- * 分享文字（F02，帮 AI 认专有名词）和本次要求（F04，优先于默认规则，见 _通用.md）是用户自己写的，放在标记外面；空的不写
+ * 分享文字（F02，帮 AI 认专有名词）里有别人写的标题，单独放一段标记。
+ * 本次要求（F04，优先于默认规则，见 _通用.md）是用户自己写的，放在标记外面。空的不写
  */
 export function buildUserMessage(
   sourceDesc: string,
@@ -102,9 +103,11 @@ export function buildUserMessage(
   extra: { shareText?: string; request?: string } = {},
 ): string {
   const lines = [`来源：${sourceDesc}`]
-  if (extra.shareText?.trim()) lines.push(`分享文字：${extra.shareText.trim()}`)
   if (extra.request?.trim()) lines.push(`本次要求：${extra.request.trim()}`)
-  return `${lines.join('\n')}\n\n<<<材料开始>>>\n${text}\n<<<材料结束>>>`
+  const wrap = (content: string) => `<<<材料开始>>>\n${content}\n<<<材料结束>>>`
+  const share = extra.shareText?.trim()
+  if (share) lines.push(`\n分享文字（只用来核对名称，不写进正文）：\n${wrap(share)}`)
+  return `${lines.join('\n')}\n\n${wrap(text)}`
 }
 
 /** 去空白、去重、去空项，最多保留 max 个；不是字符串的项丢掉 */

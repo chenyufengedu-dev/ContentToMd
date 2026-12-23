@@ -15,6 +15,6 @@ defineProps<{ parts: ExcerptPart[] }>()
 <style scoped>
 mark {
   background: var(--highlight-yellow);
-  color: inherit;
+  color: var(--fg);
 }
 </style>

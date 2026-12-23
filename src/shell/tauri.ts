@@ -139,9 +139,18 @@ export const clearEditRecovery = (root: string, path: string) =>
     recoveryFiles.delete(JSON.stringify([root, path]))
   })
 
+/** 首次引导走到哪了。密钥不记，只记位置和已选的文件夹 */
+export interface OnboardingProgress {
+  step: number
+  locationKind: 'folder' | 'obsidian'
+  folder: string
+  vault: string
+  subfolder: string
+}
 export interface OnboardingState {
   finished: boolean
   celebrated: boolean
+  progress?: OnboardingProgress | null
 }
 export const loadOnboarding = () => invoke<OnboardingState>('load_onboarding')
 export const saveOnboarding = (state: OnboardingState) => invoke<void>('save_onboarding', { state })
@@ -174,8 +183,10 @@ export async function noteDestination(_root: string, domain: string, staysAtRoot
   return staysAtRoot && domain === '其他' ? '' : domain
 }
 export async function inspectCollection(config: Config): Promise<{ config: Config; hasNotes: boolean }> {
-  const info = await invoke<{ domains: string[]; hasNotes: boolean }>('inspect_collection', { root: notesRoot(config) })
-  return { config: inspectCollectionDomains(config, info.domains), hasNotes: info.hasNotes }
+  const info = await invoke<{ domains: string[]; empty?: string[]; hasNotes: boolean }>('inspect_collection', {
+    root: notesRoot(config),
+  })
+  return { config: inspectCollectionDomains(config, info.domains, info.empty), hasNotes: info.hasNotes }
 }
 export const watchCollection = (root: string) => invoke<void>('watch_collection', { root })
 export const onCollectionChanged = (handle: (root: string, directories: boolean) => void) =>

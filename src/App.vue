@@ -18,6 +18,8 @@ import {
   restoreNote,
   loadOnboarding,
   saveOnboarding,
+  type OnboardingProgress,
+  type OnboardingState,
   inspectCollection,
   onCollectionChanged,
   saveConfig,
@@ -85,7 +87,7 @@ function cancelCollectClose() {
   closeOrigin.value = null
 }
 const showOnboarding = ref(false)
-const onboardingState = ref({ finished: false, celebrated: false })
+const onboardingState = ref<OnboardingState>({ finished: false, celebrated: false })
 const celebrationPending = ref(false)
 const loadError = ref<string | null>(null)
 const vaultMissing = ref(false)
@@ -594,9 +596,15 @@ async function onSaved(c: Config) {
   config.value = c
   vaultMissing.value = !!c.vaultPath && !(await dirExists(notesRoot(c)))
 }
+async function saveOnboardingProgress(progress: OnboardingProgress) {
+  onboardingState.value.progress = progress
+  // 记不下就从头开始，不打断引导。
+  await saveOnboarding({ ...onboardingState.value }).catch(() => {})
+}
 function finishOnboarding(c: Config, welcomePath?: string) {
   config.value = c
   onboardingState.value.finished = true
+  delete onboardingState.value.progress
   page.value = 'home'
   showOnboarding.value = false
   celebrationPending.value = !onboardingState.value.celebrated
@@ -638,7 +646,13 @@ async function markCelebrated() {
   <template v-else-if="config">
     <TitleBar :page="page" :only-settings="false" :hide-navigation="showOnboarding" @navigate="navigate" />
     <!-- 标题栏下面的内容区自己滚动，整个窗口不出滚动条，标题栏的宽度和位置就不会跟着页面变 -->
-    <OnboardingPage v-if="showOnboarding" :config="config" @done="finishOnboarding" />
+    <OnboardingPage
+      v-if="showOnboarding"
+      :config="config"
+      :progress="onboardingState.progress"
+      @progress="saveOnboardingProgress"
+      @done="finishOnboarding"
+    />
     <div v-else v-page-fade="`${page}:${notePath ?? ''}`" class="app-body">
       <div v-if="page === 'library' || closeOrigin === 'library'" v-show="page === 'library'">
         <LibraryPage

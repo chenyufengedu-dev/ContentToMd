@@ -14,6 +14,7 @@ export function buildWelcomeNote(domain: string, created: string, system: string
       summary: '放入内容，选一种整理方式，检查后保存到自己的收藏库。',
       body: `## 怎么放内容
 把文件拖进新增页、直接粘贴文字或截图，也可以点选文件。
+手机里的内容要先传到电脑：苹果手机传到 Mac 用隔空投送；其他情况用微信的文件传输助手（图片选原图）、数据线或网盘。
 
 ## 选哪种整理方式
 - 要点提炼：抓住重点，适合长文章、视频和音频。

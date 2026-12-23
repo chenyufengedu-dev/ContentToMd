@@ -16,7 +16,6 @@ import {
   nextDomainId,
   mergeCollectionDomains,
   checkSubfolder,
-  checkNewFolderName,
   switchVaultKind,
   storeLabel,
   joinCollectionPath,
@@ -62,6 +61,7 @@ import SettingCard from '../components/SettingCard.vue'
 // 关于卡片带书写动画的数据（约 110KB），用到才加载，不拖慢启动
 const AboutCard = defineAsyncComponent(() => import('../components/AboutCard.vue'))
 import SelectBox from '../components/SelectBox.vue'
+import NewFolderField from '../components/NewFolderField.vue'
 import NoticeDialog from '../components/NoticeDialog.vue'
 import UnsavedDialog from '../components/UnsavedDialog.vue'
 import { dismiss, toast } from '../components/useToast'
@@ -687,34 +687,9 @@ const subfolderError = computed(() => (connected.value ? checkSubfolder(draft.va
 const notePathPreview = computed(() => `${storeLabel(draft)} / 领域 / 标题.md`)
 
 const newFolder = ref(false)
-const newFolderName = ref('')
-const newFolderInput = ref<HTMLInputElement>()
-const creatingFolder = ref(false)
-const createError = ref('')
 /** 刚建好的文件夹名：显示“✓ 已新建文件夹”，换了别的选择就不再显示 */
 const createdFolder = ref('')
-const newFolderProblem = computed(() =>
-  newFolderName.value.trim() ? checkNewFolderName(newFolderName.value, subfolders.value) : null,
-)
-async function startNewFolder() {
-  newFolder.value = true
-  newFolderName.value = ''
-  createError.value = ''
-  await nextTick()
-  newFolderInput.value?.focus()
-}
-async function createFolder() {
-  const err = checkNewFolderName(newFolderName.value, subfolders.value)
-  if (err) return (createError.value = err)
-  const name = newFolderName.value.trim()
-  creatingFolder.value = true
-  try {
-    await ensureSubfolder(draft.vaultPath, name)
-  } catch (e) {
-    return (createError.value = `文件夹创建失败：${String(e)}`)
-  } finally {
-    creatingFolder.value = false
-  }
+async function onFolderCreated(name: string) {
   await loadSubfolders()
   draft.vault.subfolder = name
   createdFolder.value = name
@@ -1389,39 +1364,19 @@ onMounted(() => {
         <p v-else-if="pickedHere && pathIsVault === false" class="err vault-state">{{ NOT_VAULT }}</p>
         <div v-if="connected" class="field folder-field">
           <span>存放文件夹</span>
-          <div v-if="newFolder" class="new-folder">
-            <input
-              ref="newFolderInput"
-              v-model="newFolderName"
-              placeholder="文件夹名称，例如“收藏”"
-              aria-label="新文件夹的名字"
-              spellcheck="false"
-              autocorrect="off"
-              autocapitalize="off"
-              @input="createError = ''"
-              @keydown.enter.prevent="createFolder"
-              @keydown.esc.prevent="newFolder = false"
-            />
-            <button v-press class="soft" @click="newFolder = false">取消</button>
-            <button
-              v-press
-              class="primary"
-              :disabled="!newFolderName.trim() || !!newFolderProblem || creatingFolder"
-              @click="createFolder"
-            >
-              {{ creatingFolder ? '新建中…' : '新建' }}
-            </button>
-          </div>
+          <NewFolderField
+            v-if="newFolder"
+            :vault="draft.vaultPath"
+            :existing="subfolders"
+            @cancel="newFolder = false"
+            @created="onFolderCreated"
+          />
           <div v-else class="folder-choice">
             <SelectBox v-model="subfolderChoice" :options="subfolderOptions" accessible-label="存放文件夹" size="md" />
-            <button v-press class="soft" @click="startNewFolder"><Plus :size="16" />新建文件夹</button>
+            <button v-press class="soft" @click="newFolder = true"><Plus :size="16" />新建文件夹</button>
           </div>
-          <span v-if="newFolder && (createError || newFolderProblem)" class="err">{{
-            createError || newFolderProblem
-          }}</span>
-          <span v-else-if="newFolder" class="vault-hint">将在仓库根目录创建此文件夹。</span>
-          <span v-else-if="subfolderError" class="err">{{ subfolderError }}</span>
-          <template v-else>
+          <span v-if="!newFolder && subfolderError" class="err">{{ subfolderError }}</span>
+          <template v-else-if="!newFolder">
             <span v-if="createdFolder" class="ok vault-state">
               <Check :size="16" aria-hidden="true" />文件夹“{{ createdFolder }}”已创建；保存设置后使用。
             </span>
@@ -1536,7 +1491,7 @@ onMounted(() => {
             {{
               k === 'asr'
                 ? '选填，用于估算音频转写费用；免费模型无需填写。以服务商账单为准。'
-                : '选填，用于估算费用。价格请查服务商官网，实际费用以账单为准。'
+                : '选填，用于估算费用。价格请查服务商官网，实际费用以账单为准。部分服务商分时段定价，高峰时段费用可能更高。'
             }}
           </p>
           <div class="price-actions">
@@ -1957,7 +1912,7 @@ onMounted(() => {
       @activate="activate('privacy', $event)"
     >
       <ul class="privacy">
-        <li>整理时会按需向你配置的服务发送材料、本次要求、分享文字、领域名称和已有标签，用于整理和分类。</li>
+        <li>整理时会按需向你配置的服务发送材料、文件名、本次要求、分享文字、领域名称和已有标签，用于整理和分类。</li>
         <li>软件没有自己的服务器，不收集任何使用数据。</li>
         <li v-if="isMac">密钥加密后只保存在这台 Mac 上，换电脑后要重新填写。</li>
         <li v-else>密钥只保存在本机的 Windows 凭据管理器里。</li>
@@ -2559,24 +2514,17 @@ input:focus {
   background: none;
   color: var(--fg);
 }
-/* 新建文件夹：下拉框那一行原地换成输入框 + 取消 / 新建 */
-.new-folder {
-  display: flex;
-  gap: var(--sp-2);
-}
 .folder-choice {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: var(--sp-2);
 }
-.folder-choice button,
-.new-folder button {
+.folder-choice button {
   height: var(--h-md);
   font-size: var(--fs-action);
   white-space: nowrap;
 }
-.folder-choice .select,
-.new-folder input {
+.folder-choice .select {
   align-self: center;
 }
 .folder-choice button {
@@ -2587,12 +2535,6 @@ input:focus {
 .folder-field {
   width: 100%;
   max-width: var(--settings-folder-width);
-}
-.new-folder input {
-  flex: 1;
-}
-.new-folder button {
-  flex: none;
 }
 .vault-hint {
   font-size: var(--fs-xs);

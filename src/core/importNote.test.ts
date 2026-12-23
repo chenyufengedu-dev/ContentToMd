@@ -32,4 +32,5 @@ it('发给模型的副本隐藏本地链接、图片和引用路径，保留网�
   )
   expect(copy).not.toContain('private')
   expect(copy).toContain('https://example.com')
+  expect(modelText('看 ![[私人/2026/病历.png|300]] 和 ![[图.png]]')).toBe('看 ![[病历.png|300]] 和 ![[图.png]]')
 })
