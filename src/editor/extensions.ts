@@ -2,6 +2,7 @@
 import StarterKit from '@tiptap/starter-kit'
 import Paragraph from '@tiptap/extension-paragraph'
 import { Markdown } from '@tiptap/markdown'
+import { Marked, type marked } from 'marked'
 import { TableKit } from '@tiptap/extension-table'
 import { TaskItem, TaskList } from '@tiptap/extension-list'
 import { LinkedBlock } from './linkedBlock'
@@ -46,7 +47,8 @@ export const editorExtensions = (
   NumberedHeading,
   MarkdownPaste.configure({ onFormatted: onMarkdownPasted }),
   MermaidCodeBlock,
-  Markdown,
+  // 默认共用一份全局解析规则，每开一篇笔记就多攒一份，越开越慢；每个编辑器单独用一份
+  Markdown.configure({ marked: new Marked() as unknown as typeof marked }),
   CjkStrong,
   TableKit.configure({ table: { renderWrapper: true } }),
   TaskList,

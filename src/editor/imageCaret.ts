@@ -35,8 +35,10 @@ export const ImageCaret = Extension.create({
                 const el = document.createElement('span')
                 el.className = 'image-caret'
                 // 只量图片或失效灰格子本体（.pic-crop），不把下方「删除图片」按钮的高度算进去
-                const image = view.nodeDOM(spot.after ? spot.pos - 1 : spot.pos) as HTMLElement | null
-                const box = (image?.querySelector('.pic-crop') as HTMLElement | null) ?? image
+                const dom = view.nodeDOM(spot.after ? spot.pos - 1 : spot.pos)
+                // 撤销等操作重画到一半时，这个位置可能还是文字，量不了高度就用默认高度
+                const image = dom instanceof HTMLElement ? dom : null
+                const box = image?.querySelector<HTMLElement>('.pic-crop') ?? image
                 if (box?.offsetHeight) el.style.height = `${box.offsetHeight}px`
                 return el
               },

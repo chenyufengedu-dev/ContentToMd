@@ -58,3 +58,17 @@ it('假光标高度只量图片本体（.pic-crop），不算下方按钮高度'
 
   editor.destroy()
 })
+
+it('删掉图片前面的段落再撤销，不报错', () => {
+  const editor = new Editor({
+    element: document.createElement('div'),
+    extensions: editorExtensions(),
+    content: '段落\n\n![](a.png)\n\n末段',
+    contentType: 'markdown',
+  })
+  editor.view.dispatch(editor.state.tr.setMeta('addToHistory', false))
+  editor.view.dispatch(editor.state.tr.delete(0, editor.state.doc.child(0).nodeSize))
+  expect(() => editor.commands.undo()).not.toThrow()
+  expect(editor.state.doc.child(0).textContent).toBe('段落')
+  editor.destroy()
+})

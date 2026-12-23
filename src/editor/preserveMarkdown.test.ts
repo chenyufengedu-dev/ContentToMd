@@ -204,3 +204,84 @@ describe('结构编辑与边界场景', () => {
     expect(save()).toBe('新' + md)
   })
 })
+
+describe('反复改同一篇、反复打开笔记', () => {
+  const blocks: [string, string][] = [
+    ['待办清单', '- [ ] 甲\n- [x] 乙'],
+    ['嵌套待办', '- 甲\n  - [ ] 乙'],
+    ['无序列表', '* 甲'],
+    ['有序列表', '1) 甲'],
+    ['引用', '> 甲'],
+    ['表格', '| a |\n|:-:|\n| b |'],
+    ['代码块', '~~~\nx\n~~~'],
+    ['图片', '![](a.png)'],
+    ['分隔线', '***'],
+    ['标题', '标题\n==='],
+    ['公式', '$$\na\n$$'],
+  ]
+  it.each(blocks)('%s：前面的段落连改三次，每次重新打开，空行不增不减', (_name, block) => {
+    for (const gap of ['\n\n', '\n\n\n']) {
+      const rest = `首段${gap}${block}${gap}末段`
+      let md = rest
+      for (let i = 1; i <= 3; i++) {
+        const { editor, baseline, save } = create(md)
+        expect(baseline).not.toBeNull()
+        editor.view.dispatch(editor.state.tr.insertText('改', 1))
+        md = save()
+        expect(md).toBe('改'.repeat(i) + rest)
+      }
+    }
+  })
+
+  it('标题紧跟正文（中间没有空行）时，改标题或正文都不加空行；标题改成正文时才隔开', () => {
+    const md = '## 标题\n正文\n- 项\n\n末段'
+    const heading = create(md)
+    heading.editor.view.dispatch(heading.editor.state.tr.insertText('改', 1))
+    expect(heading.save()).toBe('## 改标题\n正文\n- 项\n\n末段')
+
+    const text = create(md)
+    const start = text.editor.state.doc.child(0).nodeSize + 1
+    text.editor.view.dispatch(text.editor.state.tr.insertText('改', start))
+    expect(text.save()).toBe('## 标题\n改正文\n- 项\n\n末段')
+
+    const plain = create(md)
+    plain.editor.commands.setTextSelection(1)
+    plain.editor.commands.setParagraph()
+    expect(plain.save()).toBe('标题\n\n正文\n- 项\n\n末段')
+
+    // 正文下面紧跟的列表只剩空项时，「-」贴着正文会让正文变成标题
+    const list = create('正文\n- 项')
+    const item = list.editor.state.doc.child(0).nodeSize + 3
+    list.editor.view.dispatch(list.editor.state.tr.delete(item, item + 1))
+    expect(list.save()).toMatch(/^正文\n\n-/)
+  })
+
+  it('表格里连改三次，每次重新打开，前后空行不变', () => {
+    let md = '首段\n\n| a |\n|---|\n| b |\n\n末段'
+    for (let i = 0; i < 3; i++) {
+      const { editor, save } = create(md)
+      editor.view.dispatch(editor.state.tr.insertText('改', editor.state.doc.child(0).nodeSize + 4))
+      md = save()
+    }
+    expect(md).toMatch(/^首段\n\n\| 改改改a \|\n[^\n]+\n[^\n]+\n\n末段$/)
+  })
+
+  it('待办清单在开头或结尾时，改别处不多出空行', () => {
+    const first = create('- [ ] 甲\n\n末段')
+    first.editor.view.dispatch(first.editor.state.tr.insertText('改', first.editor.state.doc.content.size - 1))
+    expect(first.save()).toBe('- [ ] 甲\n\n末段改')
+
+    const last = create('首段\n\n- [ ] 甲')
+    last.editor.view.dispatch(last.editor.state.tr.insertText('改', 1))
+    expect(last.save()).toBe('改首段\n\n- [ ] 甲')
+  })
+
+  it('每个编辑器用自己的一份解析规则，开得再多也不累积', () => {
+    const a = create('甲').editor.markdown!.instance
+    const count = a.defaults.extensions?.inline?.length
+    const b = create('乙').editor.markdown!.instance
+    expect(b).not.toBe(a)
+    expect(b.defaults.extensions?.inline?.length).toBe(count)
+    expect(a.defaults.extensions?.inline?.length).toBe(count)
+  })
+})

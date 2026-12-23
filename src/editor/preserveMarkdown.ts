@@ -281,15 +281,19 @@ export const preserveSyntaxExtensions = () => [
 const isEmptyParagraph = (node: PmNode | null | undefined) =>
   !!node && node.type.name === 'paragraph' && node.content.size === 0
 
+/** 单个块的 Markdown。表格导出时前面自带一个空行，去掉，前后的空行都由间隔决定 */
+const blockMarkdown = (md: string) => fixSpecialBlocks(md).replace(/^\n+/, '').trimEnd()
+
 function serializeBlock(editor: Editor, node: PmNode): string {
-  const md = editor.markdown!.serialize({ type: 'doc', content: [node.toJSON()] })
-  return fixSpecialBlocks(md).trimEnd()
+  return blockMarkdown(editor.markdown!.serialize({ type: 'doc', content: [node.toJSON()] }))
 }
 
 interface OrigUnit {
   raw: string
   sepAfter: string
   canonicals: string[]
+  /** 第一个块的类型，用来判断改过的块能不能沿用原来不空行的间隔 */
+  type: string
 }
 
 export interface BlockBaseline {
@@ -318,13 +322,17 @@ export function buildBlockBaseline(editor: Editor, originalBody: string): BlockB
       continue
     }
     if (token.type === 'def') return null
-    const rawTrimmed = token.raw.replace(/\n+$/, '')
-    const tail = token.raw.slice(rawTrimmed.length)
+    // 待办清单会把前面的空行也算进自己的原文，要还给上一段的间隔，否则每存一次就多出空行
+    const lead = /^\n*/.exec(token.raw)![0]
+    if (units.length === 0) leadingSpace += lead
+    else units[units.length - 1].sepAfter += lead
+    const rawTrimmed = token.raw.slice(lead.length).replace(/\n+$/, '')
+    const tail = token.raw.slice(lead.length + rawTrimmed.length)
     const parsed = manager.parse(rawTrimmed)
     const nodes = parsed.content ?? []
     if (nodes.length === 0) return null
-    const canonicals = nodes.map((n) => fixSpecialBlocks(manager.serialize({ type: 'doc', content: [n] })).trimEnd())
-    units.push({ raw: rawTrimmed, sepAfter: tail, canonicals })
+    const canonicals = nodes.map((n) => blockMarkdown(manager.serialize({ type: 'doc', content: [n] })))
+    units.push({ raw: rawTrimmed, sepAfter: tail, canonicals, type: nodes[0].type ?? '' })
   }
 
   const flatExpected = units.flatMap((u) => u.canonicals)
@@ -350,6 +358,8 @@ export function buildBlockBaseline(editor: Editor, originalBody: string): BlockB
   if (units.length > 0) {
     trailingSpace = units[units.length - 1].sepAfter
     units[units.length - 1].sepAfter = ''
+    // 末尾的待办清单会多带一个文件里没有的换行
+    if (!originalBody.endsWith(trailingSpace)) trailingSpace = /\n*$/.exec(originalBody)![0]
   }
 
   return { originalBody, leadingSpace, trailingSpace, units, syntheticTrailingPara }
@@ -498,29 +508,45 @@ export function serializePreservingBlocks(editor: Editor, baseline: BlockBaselin
     }
   }
 
-  const out: { text: string; unit?: number }[] = []
+  const out: { text: string; type: string; unit?: number; slot?: number }[] = []
   for (let pos = 0; pos < curr.length;) {
     const m = matchedAt.get(pos)
     if (m) {
-      out.push({ text: units[m.unit].raw, unit: m.unit })
+      out.push({ text: units[m.unit].raw, type: units[m.unit].type, unit: m.unit, slot: m.unit })
       pos += m.span
     } else {
-      out.push({ text: curr[pos] })
+      out.push({ text: curr[pos], type: doc.child(pos).type.name })
       pos++
     }
   }
 
+  // 改过的块如果和原文一一对应，前后的间隔也沿用原文
+  for (let i = 0; i < out.length;) {
+    if (out[i].unit !== undefined) {
+      i++
+      continue
+    }
+    let end = i
+    while (end < out.length && out[end].unit === undefined) end++
+    const before = i > 0 ? out[i - 1].unit! : -1
+    const after = end < out.length ? out[end].unit! : units.length
+    if (after - before - 1 === end - i && units.slice(before + 1, after).every((u) => u.canonicals.length === 1))
+      for (let k = i; k < end; k++) out[k].slot = before + 1 + k - i
+    i = end
+  }
+  const separator = (prev: (typeof out)[number], next: (typeof out)[number]) => {
+    if (prev.slot === undefined || next.slot !== prev.slot + 1) return '\n\n'
+    const sep = units[prev.slot].sepAfter
+    if (/\n[ \t]*\n/.test(sep) || (sep && prev.unit !== undefined && next.unit !== undefined)) return sep
+    // 原文中间没有空行（如标题紧跟正文）：改过的块类型没变、不会和相邻的块粘成一段时才照旧
+    const sameType = prev.type === units[prev.slot].type && next.type === units[next.slot].type
+    const apart = next.unit !== undefined || prev.type === 'heading' || next.type === 'heading'
+    return sep && prev.text && next.text && sameType && apart ? sep : '\n\n'
+  }
+
   let result = baseline.leadingSpace
   for (let i = 0; i < out.length; i++) {
-    if (i > 0) {
-      const prevUnit = out[i - 1].unit
-      const currUnit = out[i].unit
-      const sep =
-        prevUnit !== undefined && currUnit !== undefined && currUnit === prevUnit + 1 && units[prevUnit].sepAfter
-          ? units[prevUnit].sepAfter
-          : '\n\n'
-      result += sep
-    }
+    if (i > 0) result += separator(out[i - 1], out[i])
     result += out[i].text
   }
   return result + baseline.trailingSpace
