@@ -23,7 +23,6 @@ async function request(
   cancel?: AbortSignal,
   responseType: 'json' | 'stream' | 'discard' = 'json',
 ) {
-  const name = SERVICE_LABELS[kind]
   const insecure = checkBaseUrl(url)
   if (insecure) throw new AppError('insecure_url', insecure, url)
   if (cancel?.aborted) throw new AppError('cancelled', '已取消') // 分段转写时，取消后不再发下一段
@@ -57,7 +56,7 @@ async function request(
     const res = await Promise.race([fetch(url, { ...init, signal }), stopped])
     if (!res.ok) {
       const body = await Promise.race([res.text(), stopped])
-      throw responseError(name, res.status, body)
+      throw responseError(kind, res.status, body)
     }
     // 流式输出接管计时，普通响应和错误正文共用从发送开始的期限。
     if (responseType === 'stream' && res.body && /event-stream/i.test(res.headers.get('Content-Type') ?? ''))
@@ -82,15 +81,36 @@ async function request(
   }
 }
 
-function responseError(name: string, status: number, body: string) {
+// 各家服务的编号用法不统一，先看它返回的说明，看不出来再按编号判断
+const SAYS = {
+  balance: /insufficient[\s_-]*(balance|quota|funds|credit)|\bbalance\b|_balance|余额|欠费|arrear|quota/i,
+  badKey:
+    /(invalid|incorrect|expired|无效|错误)[^,.，。]{0,24}(api[\s_-]*key|token|密钥)|(api[\s_-]*key|密钥)[^,.，。]{0,24}(invalid|incorrect|expired|无效|错误|过期)/i,
+  tooLong:
+    /context[\s_-]*(length|window)|maximum[\s_-]*(context|(input|prompt)[\s_-]*(tokens?|length))|input[^,.，。]{0,20}too long|prompt is too long|range of input length|too many (input )?tokens|(输入|内容|上下文|文本)[^,.，。]{0,12}(过长|超长|超过|超出)/i,
+  blocked:
+    /content[\s_-]*(exists[\s_-]*risk|filter|policy|moderation)|data[\s_-]*inspection|inappropriate content|内容[^,.，。]{0,10}(审核|违规|安全)|敏感/i,
+}
+
+function responseError(kind: ServiceKind, status: number, body: string) {
+  const name = SERVICE_LABELS[kind]
   const detail = `HTTP ${status} ${body.slice(0, 500)}`
-  if (status === 401 || status === 403) return new AppError('auth', `${name}密钥无效，请到设置中检查。`, detail)
-  if (status === 402 || /balance|余额|insufficient|quota/i.test(body))
+  if (status === 408 || status >= 500) return new AppError('unavailable', `${name}暂不可用，请稍后重试。`, detail)
+  if (status === 402 || SAYS.balance.test(body))
     return new AppError('balance', `${name}余额不足，请充值后重试。`, detail)
+  if (status === 429) return new AppError('rate_limit', '请求太频繁，请稍后重试。', detail)
+  if (status === 401) return new AppError('auth', `${name}密钥无效，请到设置中检查。`, detail)
+  if (SAYS.blocked.test(body)) return new AppError('blocked', '内容未通过服务商审核，无法整理。', detail)
+  if (status === 403)
+    return SAYS.badKey.test(body)
+      ? new AppError('auth', `${name}密钥无效，请到设置中检查。`, detail)
+      : new AppError('forbidden', `${name}没有使用权限，请到服务商官网检查实名认证和账号权限。`, detail)
+  if (kind !== 'asr' && SAYS.tooLong.test(body))
+    return new AppError('too_long', '内容超过模型的长度上限，请缩短内容或更换模型。', detail)
+  if (status === 413) return new AppError('too_large', '文件超过服务商的大小限制。', detail)
   if (status === 404 || (status === 400 && /model/i.test(body)))
     return new AppError('not_found', `${name}接口或模型不存在，请检查地址和模型名。`, detail)
-  if (status === 429) return new AppError('rate_limit', '请求太频繁，请稍后重试。', detail)
-  return new AppError('unavailable', `${name}暂不可用，请稍后重试。`, detail)
+  return new AppError('rejected', `${name}不接受此请求，请检查接口地址和模型名。`, detail)
 }
 
 /** 1×1 白色 PNG，用来测试看图接口 */
@@ -165,10 +185,23 @@ export async function transcribe(s: ServiceConfig, wav: Blob, fetch: Fetch, canc
   return data.text
 }
 
+/** 有的模型会在 JSON 外面包一层代码块、思考过程或说明文字，去掉外层再解析 */
+function parseJson(content: string): unknown {
+  try {
+    return JSON.parse(content)
+  } catch (e) {
+    const text = content.replace(/^\s*<think>[\s\S]*?<\/think>/, '')
+    const start = text.indexOf('{')
+    const end = text.lastIndexOf('}')
+    if (start < 0 || end < start) throw e
+    return JSON.parse(text.slice(start, end + 1))
+  }
+}
+
 /**
  * 文字整理 / 看图理解：要求返回 JSON 对象，返回解析后的对象。
- * 传了 onText 时用流式请求，边生成边把已生成的内容交给 onText（处理中的预览框用，方案第 11 节）；
- * 服务商不支持流式、直接返回整段时照常解析
+ * 一律用流式请求：排队或写得慢时服务会不断发信号，只有连续 60 秒没有动静才算超时（方案第 11 节）。
+ * 传了 onText 时，边生成边把已生成的内容交出去（处理中的预览框用）；服务商不支持流式、直接返回整段时照常解析
  */
 export async function chatJson(
   kind: 'text' | 'vision',
@@ -191,7 +224,8 @@ export async function chatJson(
       body: JSON.stringify({
         model: s.model.trim(),
         response_format: { type: 'json_object' },
-        ...(onText ? { stream: true, stream_options: { include_usage: true } } : {}),
+        stream: true,
+        stream_options: { include_usage: true },
         messages: [
           { role: 'system', content: system },
           { role: 'user', content: user },
@@ -200,13 +234,13 @@ export async function chatJson(
     },
     undefined,
     cancel,
-    onText ? 'stream' : 'json',
+    'stream',
   )
   let content: unknown
   let finish: unknown
   let complete = true
-  if (onText && res.stream) {
-    ;({ content, finish, complete } = await readStream(res.stream, onText, cancel, onUsage))
+  if (res.stream) {
+    ;({ content, finish, complete } = await readStream(kind, res.stream, onText, cancel, onUsage))
   } else {
     const data = res.data
     if (cancel?.aborted) throw new AppError('cancelled', '已取消')
@@ -214,20 +248,28 @@ export async function chatJson(
     finish = data?.choices?.[0]?.finish_reason
     if (data?.usage) onUsage?.(data.usage)
   }
+  if (finish === 'content_filter')
+    throw new AppError('blocked', '内容未通过服务商审核，无法整理。', 'finish_reason=content_filter')
+  if (finish === 'insufficient_system_resource')
+    throw new AppError('unavailable', `${SERVICE_LABELS[kind]}暂不可用，请稍后重试。`, `finish_reason=${finish}`)
+  // 写完了却只有空白：JSON 模式偶尔会这样，再试一次就好。没写完的是连接断了
+  if (typeof content === 'string' && !content.trim() && complete)
+    throw new AppError('empty_reply', '服务返回内容异常，请重试。', `finish_reason=${String(finish)}`)
   if (finish === 'length') throw new AppError('truncated', '整理结果被截断，请减少内容后重试。', 'finish_reason=length')
   if (typeof content !== 'string' || !content.trim()) throw new AppError('bad_response', '服务返回内容异常，请重试。')
   try {
-    return JSON.parse(content)
+    return parseJson(content)
   } catch {
     if (!complete) throw new AppError('network', '连接已中断，请检查网络后重试。')
-    throw new AppError('format', '整理结果格式异常，请重试。', String(content).slice(0, 500))
+    throw new AppError('format', '整理结果格式异常，请重试。', content.slice(0, 500))
   }
 }
 
 /** 读流式返回（SSE）：每行 data: {...}，内容在 choices[0].delta.content，以 data: [DONE] 结束 */
 async function readStream(
+  kind: ServiceKind,
   body: ReadableStream<Uint8Array>,
-  onText: (soFar: string) => void,
+  onText?: (soFar: string) => void,
   cancel?: AbortSignal,
   onUsage?: (usage: Usage) => void,
 ): Promise<{ content: string; finish: unknown; complete: boolean }> {
@@ -259,11 +301,17 @@ async function readStream(
       }
       const chunk = JSON.parse(m[1])
       if (chunk?.usage) usage = chunk.usage
+      if (chunk?.error)
+        throw responseError(
+          kind,
+          typeof chunk.error.code === 'number' ? chunk.error.code : 500,
+          JSON.stringify(chunk.error),
+        )
       const choice = chunk?.choices?.[0]
       if (typeof choice?.delta?.content === 'string') content += choice.delta.content
       if (choice?.finish_reason) finish = choice.finish_reason
     }
-    if (content.length !== before) onText(content)
+    if (content.length !== before) onText?.(content)
   }
   cancel?.addEventListener('abort', stop)
   try {

@@ -23,7 +23,18 @@ async function codeOf(p: Promise<unknown>): Promise<ErrorCode | 'no-error'> {
 describe('服务返回的错误按错误码分类（方案第 8 节）', () => {
   const cases: [number, unknown, ErrorCode][] = [
     [401, { error: { message: 'Authentication Fails' } }, 'auth'],
-    [403, 'forbidden', 'auth'],
+    [403, 'forbidden', 'forbidden'],
+    [403, { code: 30003, message: 'Real-name verification is required for this model' }, 'forbidden'],
+    [403, { code: 30001, message: 'Sorry, your account balance is insufficient' }, 'balance'],
+    [403, { message: 'Invalid API key provided' }, 'auth'],
+    [400, { error: { message: "This model's maximum context length is 65536 tokens" } }, 'too_long'],
+    [400, { error: { message: 'Range of input length should be [1, 30720]' } }, 'too_long'],
+    [400, { error: { message: 'Content Exists Risk' } }, 'blocked'],
+    [400, { error: { code: 'data_inspection_failed' } }, 'blocked'],
+    [413, 'Request Entity Too Large', 'too_large'],
+    [422, { error: { message: 'Invalid parameter: temperature' } }, 'rejected'],
+    [429, { error: { code: 'insufficient_quota' } }, 'balance'],
+    [503, 'no healthy upstream from load balancer', 'unavailable'],
     [402, { error: { message: 'Insufficient Balance' } }, 'balance'],
     [400, { error: { message: 'The supported API model names are deepseek-flash' } }, 'not_found'],
     [404, 'not found', 'not_found'],
@@ -38,6 +49,15 @@ describe('服务返回的错误按错误码分类（方案第 8 节）', () => {
 
   it('密钥无效的提示写出是哪项服务', async () => {
     await expect(chatJson('text', text, 's', 'u', respond(401, ''))).rejects.toThrow('文字整理密钥无效，请到设置中检查')
+  })
+
+  it('没有权限时说清要去哪里检查，余额不足不说成密钥无效', async () => {
+    await expect(transcribe(asr, new Blob(['x']), respond(403, 'forbidden'))).rejects.toThrow(
+      '语音转写没有使用权限，请到服务商官网检查实名认证和账号权限。',
+    )
+    await expect(transcribe(asr, new Blob(['x']), respond(403, '账户余额不足'))).rejects.toThrow(
+      '语音转写余额不足，请充值后重试。',
+    )
   })
 
   it('http 地址不发请求 → insecure_url', async () => {
@@ -133,6 +153,22 @@ describe('chatJson', () => {
     expect(await codeOf(chatJson('text', text, 's', 'u', ok('好的，下面是整理结果')))).toBe('format')
   })
 
+  it.each([
+    ['代码块', '```json\n{"title":"标题"}\n```'],
+    ['思考过程', '<think>先看 {材料}</think>\n{"title":"标题"}'],
+    ['说明文字', '整理结果如下：\n{"title":"标题"}\n以上。'],
+  ])('外面包着%s时也能认出 JSON', async (_name, content) => {
+    expect(await chatJson('text', text, 's', 'u', ok(content))).toEqual({ title: '标题' })
+  })
+
+  it('服务商拦下内容、只返回空白、资源不足，分别说明', async () => {
+    expect(await codeOf(chatJson('text', text, 's', 'u', ok('', 'content_filter')))).toBe('blocked')
+    expect(await codeOf(chatJson('text', text, 's', 'u', ok('  \n  ')))).toBe('empty_reply')
+    expect(await codeOf(chatJson('text', text, 's', 'u', ok('{"a"', 'insufficient_system_resource')))).toBe(
+      'unavailable',
+    )
+  })
+
   it('输出被截断 → truncated', async () => {
     expect(await codeOf(chatJson('text', text, 's', 'u', ok('{"title":', 'length')))).toBe('truncated')
   })
@@ -209,6 +245,36 @@ describe('chatJson 边生成边返回（方案第 11 节：整理结果一边生
     }
     await chatJson('text', text, 's', 'u', fetch, undefined, () => {})
     expect(body.stream).toBe(true)
+  })
+
+  it('不需要预览时也用流式：排队超过 120 秒但一直有动静，不算超时', async () => {
+    vi.useFakeTimers()
+    try {
+      let stream!: ReadableStreamDefaultController<Uint8Array>
+      const fetch: Fetch = async () =>
+        new Response(new ReadableStream({ start: (c) => (stream = c) }), {
+          headers: { 'Content-Type': 'text/event-stream' },
+        })
+      const result = chatJson('text', text, 's', 'u', fetch)
+      const send = (line: string) => stream.enqueue(new TextEncoder().encode(line + '\n\n'))
+      for (let i = 0; i < 5; i++) {
+        await vi.advanceTimersByTimeAsync(50_000)
+        send(': keep-alive')
+      }
+      send('data: ' + JSON.stringify({ choices: [{ delta: { content: '{"a":1}' }, finish_reason: 'stop' }] }))
+      send('data: [DONE]')
+      expect(await result).toEqual({ a: 1 })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('流式返回里夹着错误时，按错误说明处理', async () => {
+    const fetch: Fetch = async () =>
+      new Response('data: {"error":{"code":429,"message":"slow down"}}\n\n', {
+        headers: { 'Content-Type': 'text/event-stream' },
+      })
+    expect(await codeOf(chatJson('text', text, 's', 'u', fetch))).toBe('rate_limit')
   })
 
   it('流式输出被截断 → truncated', async () => {

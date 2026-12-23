@@ -855,7 +855,7 @@ it.each(['request', 'source', 'unchanged'] as const)('重新开始时按 %s 判�
   await flush()
   vi.mocked(runJob).mockImplementationOnce(async (job) => {
     job.chunkResults = { 0: 'skip' }
-    job.chunkTotal = 2
+    job.chunkPlan = { target: 3000, sizes: [2, 2] }
     job.steps[0].status = 'done'
     const { AppError } = await import('../core/errors')
     throw new AppError('cancelled', '已取消')
@@ -1436,4 +1436,33 @@ it('视频检测到声音时按模式提前提示配置，换文件不沿用结�
   await flush()
   expect(root.querySelector('.start')?.textContent).toContain('开始处理')
   probe.mockRestore()
+})
+
+it.each([
+  ['提取内容失败：先用原文进入确认页', '提取内容', true],
+  ['要点提炼失败：正文要靠 AI，没有这个按钮', '要点提炼', false],
+] as const)('%s', async (_name, mode, offered) => {
+  const { root, pick } = await mount()
+  pick('会议记录.txt')
+  await flush()
+  vi.mocked(runJob).mockImplementationOnce(async (job) => {
+    job.mode = mode
+    job.steps[0].status = 'failed'
+    job.costMissed = true
+    const { AppError } = await import('../core/errors')
+    throw new AppError('balance', '文字整理余额不足，请充值后重试。')
+  })
+  root.querySelector<HTMLButtonElement>('.start')!.click()
+  await vi.waitFor(() => expect(root.textContent).toContain('文字整理余额不足'))
+  expect(root.textContent).toContain('已发出的请求可能产生费用，未计入估算。')
+  const button = [...root.querySelectorAll('button')].find((b) => b.textContent?.trim() === '先用原文')
+  expect(!!button).toBe(offered)
+  if (!button) return
+  button.click()
+  await flush()
+  await vi.waitFor(() =>
+    expect(root.querySelector<HTMLInputElement>('input[aria-label="标题"], .title-input, .title')).toBeTruthy(),
+  )
+  expect(root.textContent).not.toContain('文字整理余额不足')
+  expect(vi.mocked(runJob)).toHaveBeenCalledOnce()
 })

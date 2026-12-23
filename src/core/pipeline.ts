@@ -17,8 +17,16 @@ import {
 } from './audio'
 import { transcribe, chatJson, type Fetch } from './services'
 import { AppError, isAppError } from './errors'
-import { retryOnRateLimit } from './retry'
-import { CONCURRENCY, isCondensed, lengthProblem, mapPool, REFINE_SINGLE_MAX, splitTextChunks } from './longText'
+import { retryTransient } from './retry'
+import {
+  CONCURRENCY,
+  isCondensed,
+  lengthProblem,
+  mapPool,
+  REFINE_CHUNK,
+  REFINE_SINGLE_MAX,
+  splitTextChunks,
+} from './longText'
 import { estimateAsrCost, estimateCost, keyId, type Usage, type UsageRecord } from './cost'
 import { autoCrop, MAX_IMAGES, type Pixels, type Rect, type toAiDataUrls } from './image'
 import mediaReading from '../prompts/_音视频补充.md?raw'
@@ -133,6 +141,8 @@ export interface Job {
   /** 这一条到目前为止的估算花费（元，F14）；有调用不知道价格时 costUnknown */
   cost?: number
   costUnknown?: boolean
+  /** 有请求发出后被取消或超时，服务可能照样收费，但没有返回用量，估算里算不进去 */
+  costMissed?: boolean
   /** 确认页里改到一半的内容（标题、属性、正文 Markdown），存进草稿，恢复时接着改（F10） */
   edits?: NoteDraft
   draftMedia?: Pick<RecoveryMedia, 'inlineImages' | 'frames'> & { removed: number[] }
@@ -140,11 +150,14 @@ export interface Job {
   preview?: string
   /** 长文分块精修时已经精修好的块（按块号），失败重试时只补没做完的；整理完成后清掉 */
   chunkResults?: Record<number, { draft: NoteDraft; domainFallback: boolean } | 'skip'>
-  chunkTotal?: number
+  /** 这些块是怎么切的：每块约多少字，以及各块的实际字数。切法变了，已做好的块就不能再用 */
+  chunkPlan?: { target: number; sizes: number[] }
   organizePrompt?: string
   /** 导入笔记（F38）：笔记自带的标题、标签、关键词，AI 只补缺的 */
   imported?: ImportedFacts
 }
+
+export const COST_MISSED = '已发出的请求可能产生费用，未计入估算。'
 
 export function newJob(fileName: string, type: SourceType, mode: Mode): Job {
   const ids: StepId[] = ['extract', 'transcribe', 'organize']
@@ -226,20 +239,39 @@ async function recordUsage(job: Job, ctx: RunContext, kind: ServiceKind, usage?:
   })
 }
 
-/** 调服务：遇到 429 自动等一会儿再试，等的时候在这一步旁边写“N 秒后自动重试” */
-function call<T>(fn: () => Promise<T>, ctx: RunContext, step: StepState): Promise<T> {
+/** 调服务：请求太频繁或临时故障时自动等一会儿再试，等的时候在这一步旁边说明 */
+function call<T>(
+  kind: ServiceKind,
+  fn: (fetch: Fetch) => Promise<T>,
+  ctx: RunContext,
+  job: Job,
+  step: StepState,
+): Promise<T> {
   const before = step.note
-  return retryOnRateLimit(
+  let waited = false
+  return retryTransient(
     async () => {
-      const r = await fn()
-      step.note = before
-      return r
+      let sent = false
+      try {
+        const r = await fn((url, init) => {
+          sent = true
+          return ctx.fetch(url, init)
+        })
+        if (waited) step.note = before
+        return r
+      } catch (e) {
+        // 转写没填价格的按免费算，见 recordUsage
+        const billed = kind !== 'asr' || ctx.config.services.asr.price?.perHour !== undefined
+        if (sent && billed && (isAppError(e, 'cancelled') || isAppError(e, 'timeout'))) job.costMissed = true
+        throw e
+      }
     },
     {
       cancel: ctx.cancel,
       sleep: ctx.sleep,
-      onWait: (s) => {
-        step.note = `请求受限，${s} 秒后自动重试。`
+      onWait: (s, code) => {
+        waited = true
+        step.note = code === 'rate_limit' ? `请求受限，${s} 秒后自动重试。` : '服务繁忙，正在重试'
         ctx.onUpdate()
       },
     },
@@ -267,7 +299,7 @@ export async function runJob(job: Job, ctx: RunContext): Promise<void> {
   ) {
     const old = job.steps.find((step) => step.id === 'organize')
     if (old) old.status = 'pending'
-    job.chunkResults = job.chunkTotal = undefined
+    job.chunkResults = job.chunkPlan = undefined
     job.draft = job.edits = job.preview = job.domainFallback = undefined
   }
   job.organizePrompt = promptKey
@@ -376,7 +408,13 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
         step.note = `正在转写第 ${i + 1}/${chunks.length} 段`
         ctx.onUpdate()
       }
-      const raw = await call(() => transcribe(ctx.config.services.asr, chunks[i], ctx.fetch, ctx.cancel), ctx, step)
+      const raw = await call(
+        'asr',
+        (fetch) => transcribe(ctx.config.services.asr, chunks[i], fetch, ctx.cancel),
+        ctx,
+        job,
+        step,
+      )
       texts.push(cleanTranscript(raw))
       const seconds = wavSeconds(chunks[i])
       chunks[i] = new Blob()
@@ -475,25 +513,10 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
       if (!text.trim()) throw new AppError('no_text', '没有可提取的文字。')
       const problem = lengthProblem(job.mode === '导入笔记' ? '提取内容' : job.mode, text.length)
       if (problem) throw new AppError('too_long', problem)
-      job.draft = {
-        title: titleFromText(text, job.fileName),
-        domainId: OTHER_DOMAIN_ID,
-        tags: [],
-        keywords: [],
-        summary: '',
-        body: text,
-        image_captions: [],
-        image_texts: [],
-      }
+      job.draft = originalDraft(text, titleFromText(text, job.fileName))
       // 没配文字整理服务时照旧只用原文，不因此失败
       if (isServiceConfigured(ctx.config.services.text)) await fillMeta(job, ctx, step, text)
-      const own = job.imported
-      if (own) {
-        const draft = job.draft!
-        if (own.title) draft.title = own.title
-        draft.tags = mergeLabels(own.tags, draft.tags, 8)
-        draft.keywords = mergeLabels(own.keywords, draft.keywords, 12)
-      }
+      keepImported(job)
       if (job.mode === '提取内容') job.draft!.summary = '' // 提取内容不写摘要（确认页也不显示）
       return
     }
@@ -525,8 +548,11 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
       ctx.onUpdate()
     }
     // 只按转写长度分段精修，补充文字由程序在文末保留一次。
-    if (!images && mode === '原文精修' && job.transcript!.length > REFINE_SINGLE_MAX)
-      return organizeInChunks(job, ctx, step, system, extra, onText)
+    const byText = !images && !frames.length && !isVisualVideo(job) && (mode === '原文精修' || mode === '要点提炼')
+    // 上次因为输出被截断改成了分块，重试时接着做，不再整段发一次
+    const target = job.chunkPlan?.target
+    if (byText && (target || (mode === '原文精修' && job.transcript!.length > REFINE_SINGLE_MAX)))
+      return organizeInChunks(job, ctx, step, system, extra, onText, target ?? REFINE_CHUNK)
     const user = frames.length
       ? [
           { type: 'text', text: buildUserMessage('视频', withSupplement(videoSpeech(job), supplement), extra) },
@@ -574,10 +600,53 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
         if (images) await cropAll(images, parsed.imageRegions, ctx)
         return
       } catch (e) {
+        if (byText && isAppError(e, 'truncated') && job.transcript!.length >= SPLIT_MIN)
+          return organizeInChunks(job, ctx, step, system, extra, onText, Math.ceil(job.transcript!.length / 2))
         if (reader || !isAppError(e, 'format') || attempt >= 1) throw e
       }
     }
   },
+}
+
+const originalDraft = (body: string, title: string): NoteDraft => ({
+  title,
+  domainId: OTHER_DOMAIN_ID,
+  tags: [],
+  keywords: [],
+  summary: '',
+  body,
+  image_captions: [],
+  image_texts: [],
+})
+
+/** 笔记自带的标题、标签、关键词优先，AI 的只作补充 */
+function keepImported({ imported, draft }: Job) {
+  if (!imported || !draft) return
+  if (imported.title) draft.title = imported.title
+  draft.tags = mergeLabels(imported.tags, draft.tags, 8)
+  draft.keywords = mergeLabels(imported.keywords, draft.keywords, 12)
+}
+
+/** 导入笔记和提取内容的正文就是原文，AI 只补标题、标签这些。AI 失败时可以先存原文 */
+export function canUseOriginal(job: Job): boolean {
+  const text = job.transcript?.trim() ?? ''
+  return (
+    !job.images &&
+    (job.mode === '导入笔记' || job.mode === '提取内容') &&
+    !!text &&
+    !lengthProblem('提取内容', text.length) &&
+    job.steps.every((s) => s.id === 'organize' || s.status === 'done')
+  )
+}
+
+/** 不用 AI，直接把原文做成草稿：标题用文件名（粘贴的文字没有文件名，用第一行），领域为「其他」 */
+export function useOriginal(job: Job) {
+  const text = job.mode === '导入笔记' ? job.transcript! : job.transcript!.trim()
+  const stem = job.fileName.replace(/\.[^.]+$/, '')
+  job.draft = originalDraft(text, stem !== job.fileName ? stem : titleFromText(text, job.fileName))
+  keepImported(job)
+  job.domainFallback = undefined
+  for (const step of job.steps) step.status = 'done'
 }
 
 export function mediaSupplement(job: Job) {
@@ -702,24 +771,46 @@ async function askJson(
   user: string | unknown[],
   onText?: (soFar: string) => void,
 ) {
-  let used: Usage | undefined
-  let answered = false
-  try {
-    const raw = await call(
-      () => chatJson(kind, ctx.config.services[kind], system, user, ctx.fetch, ctx.cancel, onText, (u) => (used = u)),
-      ctx,
-      step,
-    )
-    answered = true
-    return raw
-  } finally {
-    if (used || answered) await recordUsage(job, ctx, kind, used)
-  }
+  return call(
+    kind,
+    async (fetch) => {
+      let used: Usage | undefined
+      let answered = false
+      try {
+        const raw = await chatJson(
+          kind,
+          ctx.config.services[kind],
+          system,
+          user,
+          fetch,
+          ctx.cancel,
+          onText,
+          (u) => (used = u),
+        )
+        answered = true
+        return raw
+      } finally {
+        if (used || answered) await recordUsage(job, ctx, kind, used)
+      }
+    },
+    ctx,
+    job,
+    step,
+  )
 }
 
+/** 输出被截断时，材料至少这么长才拆小重做；更短还被截断，说明问题不在长度 */
+const SPLIT_MIN = 800
+
+type ChunkResult = { draft: NoteDraft; domainFallback: boolean } | 'skip'
+
+const union = (parts: NoteDraft[], key: 'tags' | 'keywords', max: number) =>
+  [...new Set(parts.flatMap((p) => p[key]))].slice(0, max)
+
 /**
- * 长文的原文精修：切成每块约 3000 字，同时最多 3 块一起精修，按顺序拼起来（依据：docs/进度.md 的长文实测）。
- * 标题、摘要、领域取第一块，标签和关键词各块合并。某一块的输出比原文短了四成以上（被改成摘要）时自动重试一次
+ * 分块整理：同时最多 3 块，按顺序拼起来。用在两处：长文的原文精修（每块约 3000 字，依据 docs/进度.md 的长文实测）；
+ * 一次整理时输出被截断。某一块的输出仍被截断，就再对半拆。
+ * 标题、摘要、领域和标签由各块的摘要再合一次，这样能覆盖全文
  */
 async function organizeInChunks(
   job: Job,
@@ -728,69 +819,85 @@ async function organizeInChunks(
   system: string,
   extra: { shareText?: string; request?: string },
   onText: (soFar: string) => void,
+  target: number,
 ) {
-  const chunks = splitTextChunks(modelText(job.transcript!))
+  const refining = job.mode === '原文精修'
+  const chunks = splitTextChunks(modelText(job.transcript!), target)
   const supplement = mediaSupplement(job)
   // 分段精修只把简介开头作为校对依据，避免每段都发送长文。文末完整保留一次。
   const reference = supplement.slice(0, REFINE_SINGLE_MAX)
-  // 失败后重试：已经精修好的块留着，只补没做完的（内容变了、块数不一样时从头来）
-  if (job.chunkTotal !== chunks.length) {
-    job.chunkResults = {}
-    job.chunkTotal = chunks.length
-  }
-  const results = job.chunkResults!
+  // 失败后重试：已经做好的块留着，只补没做完的（内容或切法变了时从头来）
+  const sizes = chunks.map((chunk) => chunk.length)
+  if (!job.chunkResults || job.chunkPlan?.sizes.join() !== sizes.join()) job.chunkResults = {}
+  job.chunkPlan = { target, sizes }
+  const results = job.chunkResults
   const request = extra.request?.trim()
   const chunkSystem = request
     ? system +
       '\n\n分段规则：若用户明确限定保留范围，逐条判断句子、列表项和表格行。仅保留直接回答要求的内容，以及影响其含义的适用对象、条件和例外；同段有一条命中也要逐条筛选。整段无相关内容时，只返回 JSON {"skip":true}。若用户只要求调整措辞、术语或格式，保留原文全部信息。'
     : system
-  let done = Object.keys(results).length
-  const controller = new AbortController()
-  const cancel = ctx.cancel ? AbortSignal.any([ctx.cancel, controller.signal]) : controller.signal
-  const chunkContext = { ...ctx, cancel }
-  await mapPool(
-    chunks,
-    CONCURRENCY,
-    async (chunk, i) => {
-      if (results[i]) return
-      let instruction = chunkSystem
-      const user = buildUserMessage(
-        `${sourceDesc(job)}，长文的第 ${i + 1}/${chunks.length} 段，只精修这一段。保留材料中的称呼和术语，不猜前文，不补开场或结尾。摘要和标题按本段写`,
-        withSupplement(chunk, reference),
-        extra,
-      )
-      for (let attempt = 0; ; attempt++) {
-        try {
-          // 打字机预览只跟第一块
-          const raw = await askJson(job, chunkContext, step, 'text', instruction, user, i === 0 ? onText : undefined)
-          if (cancel.aborted) throw new AppError('cancelled', '已取消')
-          if (request && raw && typeof raw === 'object' && 'skip' in raw && raw.skip === true) {
-            results[i] = 'skip'
-          } else {
-            const parsed = requireDraft(raw, ctx)
-            if (attempt === 0 && !request && isCondensed(chunk.length, parsed.draft.body.length)) {
-              if (usesDefaultPrompt(ctx.prompts, '原文精修') && usesDefaultPrompt(ctx.prompts, '_通用')) {
-                instruction += '\n\n' + refineRetry.trim()
-              }
-              continue
-            }
-            results[i] = { draft: parsed.draft, domainFallback: parsed.domainFallback }
-          }
-          step.note = `已完成 ${++done}/${chunks.length} 段`
-          ctx.onUpdate()
-          return
-        } catch (e) {
-          if (!isAppError(e, 'format') || attempt >= 1) throw e
+  const ownPrompt = !usesDefaultPrompt(ctx.prompts, '原文精修') || !usesDefaultPrompt(ctx.prompts, '_通用')
+
+  async function organizePart(text: string, label: string, preview?: typeof onText): Promise<ChunkResult> {
+    let instruction = chunkSystem
+    const user = buildUserMessage(
+      `${sourceDesc(job)}，长文的${label}，只${refining ? '精修' : '整理'}这一段。保留材料中的称呼和术语，不猜前文，不补开场或结尾。摘要和标题按本段写`,
+      withSupplement(text, reference),
+      extra,
+    )
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const raw = await askJson(job, ctx, step, 'text', instruction, user, preview)
+        if (ctx.cancel.aborted) throw new AppError('cancelled', '已取消')
+        if (request && raw && typeof raw === 'object' && 'skip' in raw && raw.skip === true) return 'skip'
+        const { draft, domainFallback } = requireDraft(raw, ctx)
+        // 自己写的指令可能就是要精简，不当成 AI 偷懒
+        if (refining && attempt === 0 && !request && !ownPrompt && isCondensed(text.length, draft.body.length)) {
+          instruction += '\n\n' + refineRetry.trim()
+          continue
         }
+        return { draft, domainFallback }
+      } catch (e) {
+        if (isAppError(e, 'truncated') && text.length >= SPLIT_MIN) {
+          const halves = splitTextChunks(text, Math.ceil(text.length / 2))
+          const parts: Exclude<ChunkResult, 'skip'>[] = []
+          for (const [i, half] of halves.entries()) {
+            const part = await organizePart(half, `${label}（${i + 1}/${halves.length}）`)
+            if (part !== 'skip') parts.push(part)
+          }
+          if (!parts.length) return 'skip'
+          const drafts = parts.map((p) => p.draft)
+          return {
+            draft: {
+              ...drafts[0],
+              tags: union(drafts, 'tags', 8),
+              keywords: union(drafts, 'keywords', 12),
+              summary: drafts.map((d) => d.summary).join(''),
+              body: drafts.map((d) => d.body).join('\n\n'),
+            },
+            domainFallback: parts[0].domainFallback,
+          }
+        }
+        if (!isAppError(e, 'format') || attempt >= 1) throw e
       }
-    },
-    () => controller.abort(),
-  )
+    }
+  }
+
+  let done = Object.keys(results).length
+  await mapPool(chunks, CONCURRENCY, async (chunk, i) => {
+    if (results[i]) return
+    // 打字机预览只跟第一块
+    results[i] = await organizePart(chunk, `第 ${i + 1}/${chunks.length} 段`, i === 0 ? onText : undefined)
+    step.note = `已完成 ${++done}/${chunks.length} 段`
+    ctx.onUpdate()
+  })
   const parts = chunks.map((_, i) => results[i]).filter((part) => part !== 'skip')
   const first = parts[0]
   if (!first) throw new AppError('no_text', '未找到符合本次要求的内容，请调整要求后重试。')
-  const body = parts.map((part) => part.draft.body).join('\n\n')
-  let { title, summary } = first.draft
+  const drafts = parts.map((part) => part.draft)
+  const body = drafts.map((d) => d.body).join('\n\n')
+  let head: NoteDraft = { ...first.draft, tags: union(drafts, 'tags', 8), keywords: union(drafts, 'keywords', 12) }
+  let domainFallback = first.domainFallback
   if (request && parts.length > 1) {
     const raw = await askJson(
       job,
@@ -812,20 +919,48 @@ async function organizeInChunks(
       !raw.summary.trim()
     )
       throw new AppError('format', '未能生成长文标题和摘要，请重试。')
-    title = raw.title.trim()
-    summary = raw.summary.trim()
+    head = { ...head, title: raw.title.trim(), summary: raw.summary.trim() }
+  } else if (parts.length > 1) {
+    const merged = await mergeMeta(job, ctx, step, drafts)
+    if (merged) {
+      domainFallback = merged.domainFallback
+      head = {
+        ...merged.draft,
+        tags: merged.draft.tags.length ? merged.draft.tags : head.tags,
+        keywords: merged.draft.keywords.length ? merged.draft.keywords : head.keywords,
+        summary: merged.draft.summary || head.summary,
+      }
+    }
   }
   job.draft = {
-    ...first.draft,
-    tags: [...new Set(parts.flatMap((p) => p.draft.tags))].slice(0, 8),
-    keywords: [...new Set(parts.flatMap((p) => p.draft.keywords))].slice(0, 12),
-    title,
-    summary,
-    body: supplement ? body + '\n\n' + supplementSection(supplement) : body,
+    ...head,
+    // 精修的补充文字不进各段正文，在文末保留一次
+    body: supplement && refining ? body + '\n\n' + supplementSection(supplement) : body,
   }
-  job.domainFallback = first.domainFallback
+  job.domainFallback = domainFallback
   job.chunkResults = undefined
-  job.chunkTotal = undefined
+  job.chunkPlan = undefined
+}
+
+/** 用各块的标题和摘要写出全文的标题、摘要、领域和标签。正文已经整理好了，这一步失败时改用第一块的，不让整条失败 */
+async function mergeMeta(job: Job, ctx: RunContext, step: StepState, drafts: NoteDraft[]) {
+  const outline = drafts
+    .map((d, i) => `第 ${i + 1} 段\n标题：${d.title}\n摘要：${d.summary}\n关键词：${d.keywords.join('、')}`)
+    .join('\n\n')
+  try {
+    const raw = await askJson(
+      job,
+      ctx,
+      step,
+      'text',
+      buildMetaPrompt(ctx.prompts, ctx.config.domains, ctx.existingTags, false),
+      buildUserMessage('同一篇长文各段的标题和摘要，请为全文写标题和摘要', outline, { shareText: job.shareText }),
+    )
+    return parseMetaResult(raw, ctx.config.domains)
+  } catch (e) {
+    if (ctx.cancel.aborted || !(e instanceof AppError)) throw e
+    return null
+  }
 }
 
 /** 自动裁剪（F29）：读不出像素时那张图就不裁，不让整条失败 */

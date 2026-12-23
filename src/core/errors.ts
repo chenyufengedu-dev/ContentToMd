@@ -4,11 +4,16 @@ export type ErrorCode =
   | 'insecure_url' // 接口地址不是 https
   | 'network' // 断网、连不上
   | 'timeout' // 服务响应超时
-  | 'auth' // 密钥无效（401 / 403）
+  | 'auth' // 密钥无效（401）
+  | 'forbidden' // 密钥有效，但账号没有权限，例如没有实名认证（403）
   | 'balance' // 余额不足
   | 'not_found' // 接口地址或模型名不对
   | 'rate_limit' // 请求太频繁（429）
-  | 'unavailable' // 服务的其他错误
+  | 'unavailable' // 服务临时故障（5xx），自动重试
+  | 'rejected' // 服务不接受这个请求，重试也一样
+  | 'blocked' // 内容没有通过服务商审核
+  | 'too_large' // 文件超过服务商的大小限制
+  | 'empty_reply' // 服务返回了空白，自动重试
   | 'bad_response' // 服务返回的结构不对
   | 'truncated' // AI 输出被截断
   | 'format' // AI 返回的不是合法 JSON，或缺少必填字段；自动重试 1 次
@@ -16,7 +21,7 @@ export type ErrorCode =
   | 'decode' // 音视频解不出声音
   | 'no_speech' // 没有识别到语音
   | 'no_text' // 提取内容时图片里没有识别到文字
-  | 'too_long' // 文字太长，这种整理方式装不下
+  | 'too_long' // 文字太长，这种整理方式或模型装不下
 
 /** message 是给用户看的大白话，detail 可通过“复制错误信息”提供给作者。 */
 export class AppError extends Error {
@@ -28,6 +33,19 @@ export class AppError extends Error {
     super(message)
   }
 }
+
+/** 重试多少次结果都一样的错误：不给「重试」，只能改内容或改设置 */
+const FINAL: readonly ErrorCode[] = [
+  'decode',
+  'no_speech',
+  'no_text',
+  'too_long',
+  'truncated',
+  'blocked',
+  'too_large',
+  'rejected',
+]
+export const canRetry = (code?: ErrorCode) => !code || !FINAL.includes(code)
 
 export const isAppError = (e: unknown, code?: ErrorCode): e is AppError =>
   e instanceof AppError && (code === undefined || e.code === code)

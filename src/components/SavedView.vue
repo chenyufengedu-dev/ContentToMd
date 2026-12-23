@@ -6,6 +6,7 @@ import { computed } from 'vue'
 import { Check, CircleAlert, Coins, ExternalLink, Folder } from './icons'
 import type { SavedNote } from '../pages/ConfirmPage.vue'
 import { formatYuan } from '../core/cost'
+import { COST_MISSED } from '../core/pipeline'
 import { collectShortcut } from '../shell/platform'
 
 const props = defineProps<{
@@ -15,6 +16,8 @@ const props = defineProps<{
   location: string
   /** 这一条的估算花费（元，F14）；没填价格、算不出来时不显示 */
   cost?: number
+  /** 有请求可能收费但算不进去 */
+  costMissed?: boolean
 }>()
 const emit = defineEmits<{ retry: []; open: []; next: [] }>()
 
@@ -60,6 +63,7 @@ const lines = computed(() =>
       <p v-if="cost !== undefined" class="cost">
         <Coins :size="14" aria-hidden="true" />本次估算费用：{{ formatYuan(cost) }}
       </p>
+      <p v-if="costMissed" class="cost">{{ COST_MISSED }}</p>
 
       <p v-if="missing" class="img-fail-names">{{ note.failedImages.join('、') }}</p>
 

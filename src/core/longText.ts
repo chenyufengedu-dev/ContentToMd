@@ -79,13 +79,8 @@ export function splitTextChunks(text: string, target = REFINE_CHUNK): string[] {
 /** 精修的输出比原文短了四成以上，说明 AI 把它悄悄改成了摘要 */
 export const isCondensed = (srcLen: number, outLen: number) => outLen < srcLen * 0.6
 
-/** 同时最多跑 limit 个，结果按原来的顺序返回；有一个失败就报错，后面没开始的不再开始 */
-export async function mapPool<T, R>(
-  items: T[],
-  limit: number,
-  fn: (x: T, i: number) => Promise<R>,
-  onFailure?: () => void,
-): Promise<R[]> {
+/** 同时最多跑 limit 个，结果按原来的顺序返回；有一个失败，后面没开始的不再开始，已经在跑的等它们做完（花了钱的结果不丢），再报错 */
+export async function mapPool<T, R>(items: T[], limit: number, fn: (x: T, i: number) => Promise<R>): Promise<R[]> {
   const out = new Array<R>(items.length)
   let next = 0
   let failure: { error: unknown } | undefined
@@ -95,10 +90,7 @@ export async function mapPool<T, R>(
       try {
         out[i] = await fn(items[i], i)
       } catch (e) {
-        if (!failure) {
-          failure = { error: e }
-          onFailure?.()
-        }
+        failure ??= { error: e }
       }
     }
   }

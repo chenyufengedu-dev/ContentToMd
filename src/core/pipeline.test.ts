@@ -1,9 +1,18 @@
 import { describe, expect, it, vi } from 'vitest'
 import { SAMPLE_RATE, toWav } from './audio'
-import { defaultConfig, parseConfig } from './config'
+import { defaultConfig, OTHER_DOMAIN_ID, parseConfig } from './config'
 import { DEFAULT_PROMPTS, resolvePrompts } from './defaultPrompts'
 import { AppError } from './errors'
-import { newImageJob, newJob, newTextJob, runJob, type Job, type RunContext } from './pipeline'
+import {
+  canUseOriginal,
+  newImageJob,
+  newJob,
+  newTextJob,
+  runJob,
+  useOriginal,
+  type Job,
+  type RunContext,
+} from './pipeline'
 import type { Fetch } from './services'
 import type { UsageRecord } from './cost'
 
@@ -58,6 +67,7 @@ function ctx(fetch: Fetch): RunContext {
     readPixels: async () => ({ data: new Uint8ClampedArray(100 * 100 * 4).fill(255), width: 100, height: 100 }),
     cancel: new AbortController().signal,
     onUpdate: () => {},
+    sleep: async () => {},
   }
 }
 
@@ -116,9 +126,9 @@ describe('runJob', () => {
   })
 
   it('整理失败后重试，只重跑整理，不重新转写（US6）', async () => {
-    const { fetch, calls } = fakeServices([chatStatus(500), chatOk(AI_RESULT)])
+    const { fetch, calls } = fakeServices([chatStatus(422), chatOk(AI_RESULT)])
     const job = jobAfterExtract()
-    await expect(runJob(job, ctx(fetch))).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(runJob(job, ctx(fetch))).rejects.toMatchObject({ code: 'rejected' })
     expect(job.steps.map((s) => s.status)).toEqual(['done', 'done', 'failed'])
     await runJob(job, ctx(fetch))
     expect([calls.asr, calls.chat]).toEqual([2, 2])
@@ -155,7 +165,7 @@ describe('runJob', () => {
     context.config.services.text.apiKey = ''
     await runJob(job, context)
     expect(job.draft?.body).toBe('周五见。\n周五见。')
-    expect([calls.asr, calls.chat]).toEqual([2, 1])
+    expect([calls.asr, calls.chat]).toEqual([2, 3])
   })
 
   it('只有标点和音乐标记时，有画面也不把噪声当口播', async () => {
@@ -429,6 +439,45 @@ describe('runJob：图片', () => {
     expect(job.draft?.title).toBe('读书笔记三重点')
   })
 
+  it('服务临时故障、返回空白时自动再试，每次有用量的调用都记账', async () => {
+    const blank = () =>
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: ' ' }, finish_reason: 'stop' }],
+          usage: { prompt_tokens: 7 },
+        }),
+      )
+    const { fetch, calls } = fakeServices([chatStatus(503), blank, chatOk(AI_RESULT)])
+    const job = newTextJob('会议记录.txt', '决定下周上线', '原文精修')
+    const notes: (string | undefined)[] = []
+    const records: UsageRecord[] = []
+    await runJob(job, {
+      ...ctx(fetch),
+      onUpdate: () => notes.push(job.steps[0].note),
+      onUsage: (r) => records.push(r),
+    })
+    expect(calls.chat).toBe(3)
+    expect(notes).toContain('服务繁忙，正在重试')
+    expect(records.map((r) => r.tokens?.prompt_tokens)).toEqual([7, undefined])
+  })
+
+  it('请求发出后取消，标明花费可能没算全；还没发出就取消时不标', async () => {
+    for (const sent of [true, false]) {
+      const abort = new AbortController()
+      const job = newTextJob('会议记录.txt', '决定下周上线', '原文精修')
+      const context = {
+        ...ctx(async () => {
+          abort.abort()
+          return new Promise<Response>(() => {})
+        }),
+        cancel: abort.signal,
+      }
+      if (!sent) abort.abort()
+      await expect(runJob(job, context)).rejects.toMatchObject({ code: 'cancelled' })
+      expect(!!job.costMissed).toBe(sent)
+    }
+  })
+
   it('文字文件：只有整理一步，原文和本次要求都发给 AI（F07、F04）', async () => {
     const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
     const job = newTextJob('会议记录.txt', '决定下周上线', '原文精修')
@@ -512,25 +561,58 @@ describe('runJob：图片', () => {
     expect(job.draft).toMatchObject({ body: `${CLEANED}\n${CLEANED}`, summary: '', tags: [], keywords: [] })
   })
 })
-it('长文一段失败后会取消其他分段请求', async () => {
-  const job = newTextJob('long.md', '这一段是需要保留的会议记录。\n\n'.repeat(500), '原文精修')
-  const signals: AbortSignal[] = []
-  const fetch: Fetch = async (_url, init) => {
-    signals.push(init!.signal!)
-    if (signals.length === 1) return chatStatus(400)()
-    return new Promise((_resolve, reject) => {
-      init!.signal!.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')), { once: true })
-    })
+it('长文一段失败后不再开始新的段，已经在跑的做完并留下结果', async () => {
+  const job = newTextJob('long.md', '这一段是需要保留的会议记录。\n\n'.repeat(900), '原文精修')
+  let sent = 0
+  const fetch: Fetch = async () => {
+    if (++sent === 1) return chatStatus(422)()
+    await new Promise((resolve) => setTimeout(resolve, 5))
+    return chatOk({ ...AI_RESULT, body: '会议记录'.repeat(700) })()
   }
-  const controller = new AbortController()
-  try {
-    await expect(runJob(job, { ...ctx(fetch), cancel: controller.signal })).rejects.toBeDefined()
-    expect(signals.length).toBeGreaterThan(1)
-    expect(signals.slice(1).every((signal) => signal.aborted)).toBe(true)
-  } finally {
-    controller.abort()
-  }
+  await expect(runJob(job, ctx(fetch))).rejects.toMatchObject({ code: 'rejected' })
+  expect(sent).toBe(3)
+  expect(Object.keys(job.chunkResults ?? {})).toEqual(['1', '2'])
 })
+
+describe('AI 失败时先用原文', () => {
+  const failed = async (job: Job, status = 402) => {
+    const context = ctx(async () => chatStatus(status)())
+    context.config.services.text.apiKey = 'sk-test'
+    await expect(runJob(job, context)).rejects.toBeInstanceOf(AppError)
+    return job
+  }
+
+  it('提取内容：标题用文件名，正文一字不改，领域为其他', async () => {
+    const job = await failed(newTextJob('会议记录.txt', '\n第一行。\n\n第二行。\n', '提取内容'))
+    expect(canUseOriginal(job)).toBe(true)
+    useOriginal(job)
+    expect(job.draft).toMatchObject({
+      title: '会议记录',
+      domainId: OTHER_DOMAIN_ID,
+      body: '第一行。\n\n第二行。',
+      tags: [],
+    })
+    expect(job.steps.every((s) => s.status === 'done')).toBe(true)
+  })
+
+  it('导入笔记：保留笔记自带的标题和标签，正文首尾空行也不动', async () => {
+    const job = newTextJob('a.md', '\n正文\n', '导入笔记')
+    job.imported = { title: '自己的标题', tags: ['旧标签'], keywords: [] } as unknown as Job['imported']
+    await failed(job)
+    useOriginal(job)
+    expect(job.draft).toMatchObject({ title: '自己的标题', tags: ['旧标签'], body: '\n正文\n' })
+  })
+
+  it('要靠 AI 写正文、看图，或还没转写完时没有这个选择', async () => {
+    expect(canUseOriginal(newTextJob('a.txt', '正文', '要点提炼'))).toBe(false)
+    expect(canUseOriginal(newImageJob([new File(['1'], 'a.png')], '提取内容'))).toBe(false)
+    const media = jobAfterExtract()
+    media.mode = '提取内容'
+    media.transcript = '只转写了一半'
+    expect(canUseOriginal(media)).toBe(false)
+  })
+})
+
 it('分段转写失败后只重试未完成的音频段', async () => {
   const job = jobAfterExtract()
   const calls: number[] = []
@@ -540,10 +622,10 @@ it('分段转写失败后只重试未完成的音频段', async () => {
     const file = (init?.body as FormData).get('file') as Blob
     const part = (await file.text()) === 'a' ? 1 : 2
     calls.push(part)
-    if (part === 2 && fail) return chatStatus(500)()
+    if (part === 2 && fail) return chatStatus(422)()
     return new Response(JSON.stringify({ text: part === 1 ? CLEANED : '这是转写得到的第二部分。' }))
   }
-  await expect(runJob(job, ctx(fetch))).rejects.toMatchObject({ code: 'unavailable' })
+  await expect(runJob(job, ctx(fetch))).rejects.toMatchObject({ code: 'rejected' })
   fail = false
   await runJob(job, ctx(fetch))
   expect(calls).toEqual([1, 2, 2])

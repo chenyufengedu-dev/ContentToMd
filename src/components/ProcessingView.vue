@@ -7,8 +7,8 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import FileTypeIcon from './FileTypeIcon.vue'
 import CopyErrorButton from './CopyErrorButton.vue'
 import { kindOfName, type FileKind } from './fileKind'
-import { type Job, STEP_LABELS } from '../core/pipeline'
-import type { ErrorCode } from '../core/errors'
+import { canUseOriginal, COST_MISSED, type Job, STEP_LABELS } from '../core/pipeline'
+import { canRetry as canRetryError, type ErrorCode } from '../core/errors'
 
 const props = defineProps<{
   job: Job
@@ -18,7 +18,15 @@ const props = defineProps<{
   error: { code?: ErrorCode; message: string; detail?: string } | null
   now: number
 }>()
-const emit = defineEmits<{ cancel: []; retry: []; retryDefault: []; editPrompt: []; back: []; goSettings: [] }>()
+const emit = defineEmits<{
+  cancel: []
+  retry: []
+  retryDefault: []
+  editPrompt: []
+  useOriginal: []
+  back: []
+  goSettings: []
+}>()
 
 /** 右边文件那一行的小图标：图片、文字类按文件名认，音频、视频各一个 */
 const fileKind = computed<FileKind>(() =>
@@ -79,8 +87,8 @@ const visibleSteps = computed(() => {
   return props.failed && at >= 0 ? props.job.steps.slice(0, at + 1) : props.job.steps
 })
 const isAuthError = computed(() => props.error?.code === 'auth')
-/** 文件本身的问题（读不出声音、没有语音、图片里没有文字），重试多少次都一样，只给“返回修改” */
-const canRetry = computed(() => !['decode', 'no_speech', 'no_text', 'too_long'].includes(props.error?.code ?? ''))
+const canRetry = computed(() => canRetryError(props.error?.code))
+const originalReady = computed(() => canUseOriginal(props.job))
 function stepText(step: Job['steps'][number]) {
   if (step.status === 'failed') return '失败'
   if (step.status !== 'running' && step.status !== 'done') return ''
@@ -166,6 +174,7 @@ function parts(step: Job['steps'][number]) {
           }}
           <CopyErrorButton v-if="error.detail" :detail="error.detail" />
         </p>
+        <p v-if="job.costMissed" class="hint">{{ COST_MISSED }}</p>
         <div class="buttons">
           <template v-if="customPromptFailed">
             <button v-press class="soft" @click="emit('editPrompt')">编辑指令</button>
@@ -175,7 +184,17 @@ function parts(step: Job['steps'][number]) {
             去设置
           </button>
           <button v-else-if="canRetry" v-press="'tactile'" class="primary" @click="emit('retry')">重试</button>
-          <button v-press :class="canRetry || isAuthError ? 'soft' : 'primary'" @click="emit('back')">返回修改</button>
+          <button
+            v-if="originalReady"
+            v-press
+            :class="canRetry || isAuthError ? 'soft' : 'primary'"
+            @click="emit('useOriginal')"
+          >
+            先用原文
+          </button>
+          <button v-press :class="canRetry || isAuthError || originalReady ? 'soft' : 'primary'" @click="emit('back')">
+            返回修改
+          </button>
         </div>
       </template>
       <template v-else>

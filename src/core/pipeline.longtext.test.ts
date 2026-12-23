@@ -26,6 +26,7 @@ function ctx(fetch: Fetch): RunContext {
     readPixels: async () => ({ data: new Uint8ClampedArray(4), width: 1, height: 1 }),
     cancel: new AbortController().signal,
     onUpdate: () => {},
+    sleep: async () => {},
   }
 }
 
@@ -42,11 +43,23 @@ describe('长文的整理', () => {
   function chunkFetch(bodyFor: (n: number, attempt: number) => string) {
     const seen: number[] = []
     const systems: string[] = []
+    const outlines: string[] = []
     const inflight = { now: 0, peak: 0 }
     const fetch: Fetch = async (_url, init) => {
       const { messages } = JSON.parse(String(init?.body))
       systems.push(messages[0].content)
       const msg = messages[1].content
+      if (msg.includes('各段的标题和摘要')) {
+        outlines.push(msg)
+        return reply({
+          ...AI_RESULT,
+          title: '全文标题',
+          domain_id: 2,
+          tags: ['全文标签'],
+          summary: '全文摘要',
+          body: '',
+        })
+      }
       const n = Number(/第 (\d+)\/\d+ 段/.exec(msg)![1])
       seen.push(n)
       const attempt = seen.filter((x) => x === n).length
@@ -54,19 +67,26 @@ describe('长文的整理', () => {
       inflight.peak = Math.max(inflight.peak, inflight.now)
       await new Promise((ok) => setTimeout(ok, 5))
       inflight.now--
-      return reply({ ...AI_RESULT, title: `第${n}段标题`, tags: [`标签${n}`], body: bodyFor(n, attempt) })
+      return reply({
+        ...AI_RESULT,
+        title: `第${n}段标题`,
+        tags: [`标签${n}`],
+        summary: `第${n}段摘要`,
+        body: bodyFor(n, attempt),
+      })
     }
-    return { fetch, seen, inflight, systems }
+    return { fetch, seen, inflight, systems, outlines }
   }
 
-  it('原文精修：分块各自精修再按顺序拼起来；标题、领域取第一块，标签合并；同时最多 3 块', async () => {
-    const { fetch, seen, inflight } = chunkFetch((n) => filler(n))
+  it('原文精修：分块各自精修再按顺序拼起来；标题、摘要、领域和标签看全文；同时最多 3 块', async () => {
+    const { fetch, seen, inflight, outlines } = chunkFetch((n) => filler(n))
     const job = newTextJob('长文.pdf', LONG, '原文精修', '文档')
     await runJob(job, ctx(fetch))
     expect([...seen].sort()).toEqual([1, 2, 3])
     expect(inflight.peak).toBeLessThanOrEqual(3)
-    expect(job.draft?.title).toBe('第1段标题')
-    expect(job.draft?.tags).toEqual(['标签1', '标签2', '标签3'])
+    expect(job.draft).toMatchObject({ title: '全文标题', summary: '全文摘要', domainId: 99, tags: ['全文标签'] })
+    expect(outlines).toHaveLength(1)
+    expect(outlines[0]).toContain('第3段摘要')
     const body = job.draft!.body
     expect(body.startsWith('正文1')).toBe(true)
     expect(body.indexOf('正文2')).toBeGreaterThan(body.indexOf('正文1'))
@@ -80,6 +100,52 @@ describe('长文的整理', () => {
     expect(seen.filter((x) => x === 2)).toHaveLength(2)
     expect(job.draft?.body).not.toContain('只有摘要')
     expect(systems.filter((s) => s.includes('上次正文过短'))).toHaveLength(1)
+  })
+
+  it('自己写的指令要求精简时，不当成偷懒，每段只发一次', async () => {
+    const { fetch, seen } = chunkFetch(() => '精简后')
+    const context = ctx(fetch)
+    context.prompts = { ...DEFAULT_PROMPTS, 原文精修: '删到三分之一' }
+    await runJob(newTextJob('长文.pdf', LONG, '原文精修', '文档'), context)
+    expect([...seen].sort()).toEqual([1, 2, 3])
+  })
+
+  it('某一段输出被截断时对半拆开重做，按顺序拼回去', async () => {
+    const asked: string[] = []
+    const fetch: Fetch = async (_url, init) => {
+      const msg = JSON.parse(String(init?.body)).messages[1].content as string
+      if (msg.includes('各段的标题和摘要')) return reply({ ...AI_RESULT, body: '' })
+      const material = /<<<材料开始>>>\n([\s\S]*)\n<<<材料结束>>>/.exec(msg)![1]
+      asked.push(/长文的([^，]+)，/.exec(msg)![1])
+      if (material.length > 1500)
+        return new Response(
+          JSON.stringify({ choices: [{ message: { content: '{"body":"' }, finish_reason: 'length' }] }),
+        )
+      return reply({ ...AI_RESULT, body: material })
+    }
+    const job = newTextJob('长文.pdf', LONG, '原文精修', '文档')
+    await runJob(job, ctx(fetch))
+    expect(asked).toContain('第 1/3 段（2/2）')
+    expect(job.draft?.body.replace(/\s/g, '')).toBe(LONG.replace(/\s/g, ''))
+  })
+
+  it('要点提炼一次装整段被截断时，拆成两半重做；很短还被截断就报错', async () => {
+    const fetch: Fetch = async (_url, init) => {
+      const msg = JSON.parse(String(init?.body)).messages[1].content as string
+      if (msg.includes('各段的标题和摘要')) return reply({ ...AI_RESULT, title: '全文标题', body: '' })
+      const n = /长文的第 (\d)\/2 段，只整理这一段/.exec(msg)?.[1]
+      if (!n)
+        return new Response(
+          JSON.stringify({ choices: [{ message: { content: '{"body":"' }, finish_reason: 'length' }] }),
+        )
+      return reply({ ...AI_RESULT, body: `要点${n}` })
+    }
+    const job = newTextJob('长文.txt', LONG, '要点提炼')
+    await runJob(job, ctx(fetch))
+    expect(job.draft).toMatchObject({ title: '全文标题', body: '要点1\n\n要点2' })
+    await expect(runJob(newTextJob('短.txt', '短文', '要点提炼'), ctx(fetch))).rejects.toMatchObject({
+      code: 'truncated',
+    })
   })
 
   it('改用默认指令时，已完成的分段也要按默认指令重做', async () => {
@@ -170,11 +236,12 @@ describe('长文精修失败后重试', () => {
     const othersDone = new Promise<void>((resolve) => (finishOthers = resolve))
     const fetch: Fetch = async (_url, init) => {
       const msg = (JSON.parse(String(init?.body)) as { messages: { content: string }[] }).messages[1].content
+      if (msg.includes('各段的标题和摘要')) return new Response('', { status: 402 })
       const n = Number(/第 (\d+)\/\d+ 段/.exec(msg)![1])
       seen.push(n)
       if (n === 2 && failSecond) {
         await othersDone
-        return new Response('', { status: 500 })
+        return new Response('', { status: 422 })
       }
       return reply({ ...AI_RESULT, title: `第${n}段标题`, tags: [`标签${n}`], body: `正文${n}`.padEnd(2900, '。') })
     }
@@ -187,13 +254,14 @@ describe('长文精修失败后重试', () => {
           if (Object.keys(job.chunkResults ?? {}).length === 2) finishOthers()
         },
       }),
-    ).rejects.toMatchObject({ code: 'unavailable' })
+    ).rejects.toMatchObject({ code: 'rejected' })
     expect([...seen].sort()).toEqual([1, 2, 3])
     seen.length = 0
     failSecond = false
     const { job: resumed } = fromDraft(JSON.parse(JSON.stringify(toDraft(job).data)), {})
     await runJob(resumed, { ...ctx(fetch), existingTags: ['新增标签'] })
     expect(seen).toEqual([2])
+    expect(resumed.draft?.title).toBe('第1段标题') // 汇总失败时用第一段的，不让整条失败
     expect(resumed.draft?.tags).toEqual(['标签1', '标签2', '标签3'])
     expect(resumed.draft?.body.indexOf('正文3')).toBeGreaterThan(resumed.draft!.body.indexOf('正文2'))
   })

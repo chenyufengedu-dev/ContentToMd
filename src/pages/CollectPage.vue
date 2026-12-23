@@ -26,7 +26,16 @@ import {
   preselectMode,
 } from '../core/note'
 import { resolvePrompts } from '../core/defaultPrompts'
-import { type Job, newImageJob, newJob, newTextJob, runJob, supportsVideoFrames } from '../core/pipeline'
+import {
+  COST_MISSED,
+  type Job,
+  newImageJob,
+  newJob,
+  newTextJob,
+  runJob,
+  supportsVideoFrames,
+  useOriginal,
+} from '../core/pipeline'
 import { parseShareText, type ShareInfo } from '../core/shareText'
 import { formatDuration, probeVideoSound, readAudioInput } from '../core/audio'
 import { decodeText } from '../core/textFile'
@@ -1032,7 +1041,7 @@ async function start() {
     const index = current.steps.findIndex((step) => step.id === 'organize')
     if (index >= 0) current.steps[index] = { id: 'organize', status: 'pending' }
     current.chunkResults = undefined
-    current.chunkTotal = undefined
+    current.chunkPlan = undefined
     current.draft = undefined
     current.edits = undefined
     current.domainFallback = undefined
@@ -1140,6 +1149,7 @@ async function run(useDefault = false) {
       // 取消：已完成步骤的结果保留，回到投放区（方案第 8 节）
       job.value.steps.forEach((s) => s.status === 'failed' && (s.status = 'pending'))
       phase.value = 'drop'
+      if (job.value.costMissed) toast(COST_MISSED)
     } else {
       error.value = describeError(e)
       customPromptFailed.value = custom && isAppError(e, 'format')
@@ -1154,6 +1164,15 @@ async function run(useDefault = false) {
 
 function cancel() {
   abort?.abort()
+}
+
+/** AI 失败时先用原文：正文不需要 AI，直接进确认页 */
+function saveOriginal() {
+  if (!job.value || phase.value !== 'failed') return
+  useOriginal(job.value)
+  error.value = null
+  phase.value = 'confirm'
+  keepDraft()
 }
 
 /** 返回修改时保留已完成的转写，避免重新上传音视频。 */
@@ -1440,6 +1459,7 @@ onBeforeUnmount(() => {
     <main v-else-if="phase === 'saved' && saved" class="proc-page">
       <SavedView
         :cost="job?.costUnknown ? undefined : job?.cost"
+        :cost-missed="job?.costMissed"
         :note="saved"
         :retrying="retrying"
         :location="saved.partial?.root ?? storeLabel(config)"
@@ -1461,6 +1481,7 @@ onBeforeUnmount(() => {
         @cancel="cancel"
         @retry="run()"
         @retry-default="run(true)"
+        @use-original="saveOriginal"
         @edit-prompt="job.mode !== '导入笔记' && emit('editPrompt', job.mode)"
         @back="backToEdit"
         @go-settings="emit('goSettings')"
