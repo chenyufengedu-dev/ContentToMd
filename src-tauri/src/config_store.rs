@@ -161,7 +161,9 @@ fn set_aside_at(dir: &Path) -> Result<(), String> {
         match super::publish_new_file(&source, &target) {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            result => return result.map_err(|e| format!("无法保留损坏的配置文件：{e}")),
+            result => {
+                return result.map_err(|e| super::app_file_msg("写入", "设置文件", &target, e))
+            }
         }
     }
     Ok(())
@@ -179,12 +181,12 @@ fn read_valid(path: &Path) -> std::io::Result<Option<Value>> {
 fn read_backup(dir: &Path) -> Result<Option<Value>, String> {
     match read_valid(&dir.join(BACKUP)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        result => result.map_err(read_error),
+        result => result.map_err(|e| read_error(dir, e)),
     }
 }
 
-fn read_error(e: std::io::Error) -> String {
-    format!("无法读取配置文件：{e}")
+fn read_error(dir: &Path, e: std::io::Error) -> String {
+    super::app_file_msg("读取", "设置文件", &dir.join(FILE), e)
 }
 
 trait Secrets {
@@ -314,8 +316,6 @@ fn load_at(dir: &Path, secrets: &impl Secrets) -> Result<Loaded, String> {
                     status: Status::Damaged,
                 });
             };
-            set_aside_at(dir)?;
-            write_config(dir, &pretty(&config)?)?;
             status = Status::Recovered;
             config
         }
@@ -323,18 +323,24 @@ fn load_at(dir: &Path, secrets: &impl Secrets) -> Result<Loaded, String> {
             let Some(config) = read_backup(dir)? else {
                 return Ok(Loaded { json: None, status });
             };
-            write_config(dir, &pretty(&config)?)?;
             status = Status::Restored;
             config
         }
-        Err(e) => return Err(read_error(e)),
+        Err(e) => return Err(read_error(dir, e)),
     };
-    let legacy = take_keys(&mut config)?;
+    // 先读到密钥再写回设置：读不到时什么都不动，下次打开仍会恢复并告诉用户。
     let previous = secrets.read()?;
     let mut keys: BTreeMap<String, String> = match &previous {
         Some(json) => serde_json::from_str(json).map_err(|_| "凭据中的密钥格式不正确。")?,
         None => BTreeMap::new(),
     };
+    if status == Status::Recovered {
+        set_aside_at(dir)?;
+    }
+    if status != Status::Ok {
+        write_config(dir, &pretty(&config)?)?;
+    }
+    let legacy = take_keys(&mut config)?;
     // 迁移失败时仍可按旧格式加载，不影响打开其它设置。
     let migrated = migrate_fonts(dir, &mut config).unwrap_or(false);
     if !legacy.is_empty() {
@@ -394,7 +400,7 @@ fn persist(
     let keys: BTreeMap<_, _> = keys.iter().filter(|(_, value)| !value.is_empty()).collect();
     let encoded = serde_json::to_string(&keys).map_err(|_| "无法保存密钥。")?;
     let json = pretty(config)?;
-    fs::create_dir_all(dir).map_err(|e| format!("无法创建配置目录：{e}"))?;
+    fs::create_dir_all(dir).map_err(|e| super::app_file_msg("写入", "设置文件", dir, e))?;
     secrets.write(if keys.is_empty() {
         None
     } else {
@@ -402,8 +408,9 @@ fn persist(
     })?;
     if let Err(error) = write_config(dir, &json) {
         if secrets.write(previous).is_err() {
-            return Err(format!(
-                "{error}；密钥回退也失败了，请在设置中重新保存密钥。"
+            return Err(super::add_notice(
+                &error,
+                "密钥回退也失败了，请在设置中重新保存密钥。",
             ));
         }
         return Err(error);
@@ -421,7 +428,7 @@ fn write_config(dir: &Path, json: &str) -> Result<(), String> {
             file.sync_all()
         })
         .and_then(|()| fs::rename(&tmp, dir.join(FILE)))
-        .map_err(|e| format!("无法写入配置文件：{e}"))?;
+        .map_err(|e| super::app_file_msg("写入", "设置文件", &dir.join(FILE), e))?;
     // 备份写不进去不影响这次保存，下次保存时再写。
     let _ = super::write_durable(&dir.join(BACKUP), json.as_bytes());
     Ok(())
@@ -560,6 +567,33 @@ mod tests {
         fs::write(dir.0.join("config.backup.json"), "坏").unwrap();
         let loaded = load_at(&dir.0, &secrets).unwrap();
         assert!(loaded.json.is_none() && loaded.status == Status::Ok);
+    }
+
+    #[test]
+    fn unreadable_keys_leave_the_recovery_for_the_next_start() {
+        for damaged in [false, true] {
+            let dir = TempConfig::new();
+            let mut secrets = FakeSecrets::default();
+            save_at(&dir.0, LEGACY, &secrets).unwrap();
+            let config = dir.0.join("config.json");
+            fs::remove_file(&config).unwrap();
+            if damaged {
+                fs::write(&config, "坏").unwrap();
+            }
+            secrets.fail_read = true;
+            assert!(load_at(&dir.0, &secrets).is_err());
+            assert_eq!(config.exists(), damaged);
+            assert!(!dir.0.join("config.damaged-1.json").exists());
+
+            // 密钥能读到以后照常恢复，并告诉用户恢复过。
+            secrets.fail_read = false;
+            let expected = if damaged {
+                Status::Recovered
+            } else {
+                Status::Restored
+            };
+            assert_eq!(load_at(&dir.0, &secrets).unwrap().status, expected);
+        }
     }
 
     #[cfg(windows)]

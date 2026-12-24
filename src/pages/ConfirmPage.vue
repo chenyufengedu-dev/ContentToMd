@@ -3063,6 +3063,7 @@ onBeforeUnmount(() => {
   user-select: none;
 }
 .body :deep(pre) {
+  tab-size: 4;
   margin: var(--sp-2) 0;
   padding: var(--sp-3) var(--sp-4);
   border: 1px solid var(--line);

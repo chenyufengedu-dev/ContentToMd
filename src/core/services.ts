@@ -3,7 +3,7 @@
 import type { ServiceConfig, ServiceKind } from './config'
 import { SERVICE_LABELS, checkBaseUrl } from './config'
 import { toWav } from './audio'
-import { AppError } from './errors'
+import { AppError, isAppError } from './errors'
 import type { Usage } from './cost'
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>
@@ -125,6 +125,12 @@ export async function testService(
   cancel?: AbortSignal,
 ): Promise<void> {
   const auth = { Authorization: `Bearer ${s.apiKey.trim()}` }
+  // 测试连接时密钥框就在旁边，不用叫人去设置里检查。
+  const failed = (e: unknown): never => {
+    throw isAppError(e, 'auth')
+      ? new AppError('auth', `${SERVICE_LABELS[kind]}密钥无效，请检查后重新填写。`, e.detail)
+      : e
+  }
   if (kind === 'asr') {
     const form = new FormData()
     form.append('model', s.model.trim())
@@ -137,7 +143,7 @@ export async function testService(
       TEST_TIMEOUT_MS,
       cancel,
       'discard',
-    )
+    ).catch(failed)
     return
   }
   const content =
@@ -158,7 +164,7 @@ export async function testService(
     },
     TEST_TIMEOUT_MS,
     cancel,
-  )
+  ).catch(failed)
   if (!data?.choices)
     throw new AppError('bad_response', '服务返回内容异常，请检查接口地址和模型名。', JSON.stringify(data).slice(0, 500))
 }

@@ -51,6 +51,19 @@ describe('服务返回的错误按错误码分类（方案第 8 节）', () => {
     await expect(chatJson('text', text, 's', 'u', respond(401, ''))).rejects.toThrow('文字整理密钥无效，请到设置中检查')
   })
 
+  it('测试连接时密钥框就在旁边，不叫人去设置里检查', async () => {
+    for (const [kind, service, name] of [
+      ['text', text, '文字整理'],
+      ['asr', asr, '语音转写'],
+    ] as const) {
+      await expect(testService(kind, service, respond(401, '原因'))).rejects.toMatchObject({
+        code: 'auth',
+        message: `${name}密钥无效，请检查后重新填写。`,
+        detail: 'HTTP 401 原因',
+      })
+    }
+  })
+
   it('没有权限时说清要去哪里检查，余额不足不说成密钥无效', async () => {
     await expect(transcribe(asr, new Blob(['x']), respond(403, 'forbidden'))).rejects.toThrow(
       '语音转写没有使用权限，请到服务商官网检查实名认证和账号权限。',

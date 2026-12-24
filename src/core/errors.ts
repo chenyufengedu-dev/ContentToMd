@@ -67,11 +67,14 @@ export const canRetry = (code?: ErrorCode) => !code || !FINAL.includes(code)
 export const isAppError = (e: unknown, code?: ErrorCode): e is AppError =>
   e instanceof AppError && (code === undefined || e.code === code)
 
-/** 把任何错误转成给用户看的一句话 + 详细信息 */
+/** 把任何错误转成给用户看的一句话 + 详细信息。引导页的推荐配置传入 provider，直接说是哪家服务商 */
 export function describeError(e: unknown, provider?: string): { code?: ErrorCode; message: string; detail?: string } {
   if (e instanceof AppError) {
-    const message = e.code === 'balance' && provider ? `${provider} 账户余额不足，请先充值。` : e.message
-    return { code: e.code, message, detail: e.detail || undefined }
+    const named: Partial<Record<ErrorCode, string>> = {
+      balance: `${provider} 账户余额不足，请先充值。`,
+      auth: `${provider} 密钥无效，请检查后重新填写。`,
+    }
+    return { code: e.code, message: (provider && named[e.code]) || e.message, detail: e.detail || undefined }
   }
   if (e instanceof ShellError) return { message: e.message, detail: e.detail || undefined }
   return { message: '操作失败，请重试。', detail: e instanceof Error ? e.message : String(e) }

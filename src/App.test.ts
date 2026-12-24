@@ -6,7 +6,8 @@ import App from './App.vue'
 import { defaultConfig } from './core/config'
 import { useUpdate } from './components/useUpdate'
 import * as platform from './shell/platform'
-import { current, dismiss } from './components/useToast'
+import { current, dismiss, TOAST_MS } from './components/useToast'
+import { ShellError } from './core/errors'
 import {
   loadConfigJson,
   loadOnboarding,
@@ -120,7 +121,7 @@ async function mount() {
 beforeEach(() => {
   updateLevel = 'normal'
   vi.spyOn(platform, 'isWindows', 'get').mockReturnValue(true)
-  dismiss()
+  while (current.value) dismiss()
   vi.clearAllMocks()
   vi.mocked(loadConfigJson).mockResolvedValue(loaded(null))
   vi.mocked(loadOnboarding).mockResolvedValue({ finished: false, celebrated: false })
@@ -469,11 +470,13 @@ it('设置损坏时换用上次可用的设置，并提示放回了改名中断�
   expect(current.value?.text).toBe('设置文件已损坏，已恢复上次可用的设置。')
   expect(document.querySelector('[data-test="home"]')).not.toBeNull()
   app?.unmount()
+  dismiss()
 
   vi.mocked(loadConfigJson).mockResolvedValueOnce(loaded(JSON.stringify(config), 'restored'))
   await mount()
   expect(current.value?.text).toBe('找不到设置文件，已恢复上次可用的设置。')
   app?.unmount()
+  dismiss()
 
   vi.mocked(restoreRenamedNotes).mockResolvedValueOnce(2)
   vi.mocked(loadConfigJson).mockResolvedValueOnce(loaded(JSON.stringify(config)))
@@ -496,6 +499,66 @@ it('启动时发出的提示会真的显示出来', async () => {
     Reflect.deleteProperty(HTMLElement.prototype, 'showPopover')
     Reflect.deleteProperty(HTMLElement.prototype, 'hidePopover')
   }
+})
+
+it('启动较慢时，等页面出来才显示提示；有几条就依次显示', async () => {
+  vi.useFakeTimers()
+  const config = { ...defaultConfig(), vaultPath: '/tmp/临时库' }
+  vi.mocked(loadConfigJson).mockResolvedValueOnce(loaded(JSON.stringify(config), 'recovered'))
+  vi.mocked(restoreRenamedNotes).mockResolvedValueOnce(2)
+  vi.mocked(inspectCollection).mockRejectedValueOnce(new Error('同步失败'))
+  let ready!: (found: boolean) => void
+  vi.mocked(dirExists).mockReturnValueOnce(new Promise((resolve) => (ready = resolve)))
+  await mount()
+  expect(document.querySelector('[data-test="home"]')).toBeNull()
+  expect(current.value).toBeNull()
+
+  ready(true)
+  await settle()
+  expect(document.querySelector('[data-test="home"]')).not.toBeNull()
+  for (const text of [
+    '设置文件已损坏，已恢复上次可用的设置。',
+    '已恢复上次领域改名时中断的笔记。',
+    '已有领域同步失败，请重新打开软件后重试。',
+  ]) {
+    expect(current.value?.text).toBe(text)
+    vi.advanceTimersByTime(TOAST_MS)
+  }
+  expect(current.value).toBeNull()
+})
+
+it('启动失败时说清原因，英文收进复制错误信息；重试成功后照常打开，恢复提示不丢', async () => {
+  const button = (name: string) =>
+    [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === name) as HTMLButtonElement
+  const { ensurePrompts, openDataFolder } = await import('./shell/tauri')
+  vi.mocked(loadConfigJson).mockResolvedValue(loaded(JSON.stringify(defaultConfig())))
+  vi.mocked(loadConfigJson).mockResolvedValueOnce(loaded(JSON.stringify(defaultConfig()), 'recovered'))
+  vi.mocked(ensurePrompts).mockRejectedValueOnce(
+    new ShellError('没有权限读取整理指令，请修改权限后重试。\nPermission denied (os error 13)'),
+  )
+  await mount()
+  const dialog = document.querySelector('.dialog')
+  expect(dialog?.textContent).toContain('无法启动')
+  expect(dialog?.textContent).toContain('没有权限读取整理指令，请修改权限后重试。')
+  expect(dialog?.textContent).toContain('收藏库里的笔记不受影响。')
+  expect(dialog?.textContent).not.toContain('Permission denied')
+  expect(button('复制错误信息')).toBeDefined()
+  expect(document.querySelector('[data-test="library-link"]')).not.toBeNull()
+  button('打开所在文件夹').click()
+  expect(openDataFolder).toHaveBeenCalledOnce()
+
+  button('重试').click()
+  await settle()
+  expect(document.querySelector('.dialog')).toBeNull()
+  expect(document.querySelector('[data-test="home"]')).not.toBeNull()
+  expect(current.value?.text).toBe('设置文件已损坏，已恢复上次可用的设置。')
+})
+
+it('启动失败的原因里没有英文时，不显示复制错误信息', async () => {
+  vi.mocked(loadConfigJson).mockRejectedValueOnce('无法打开钥匙串。')
+  await mount()
+  expect(document.querySelector('.dialog')?.textContent).toContain('无法打开钥匙串。')
+  expect(document.body.textContent).not.toContain('复制错误信息')
 })
 
 it('设置损坏又没有备份时，可以打开文件夹或重新设置，标题栏一直在', async () => {

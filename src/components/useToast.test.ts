@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { current, dismiss, toast, TOAST_ACTION_MS, TOAST_MS } from './useToast'
+import { current, dismiss, toast, toastLater, TOAST_ACTION_MS, TOAST_MS } from './useToast'
 
 describe('toast', () => {
   beforeEach(() => vi.useFakeTimers())
@@ -26,6 +26,37 @@ describe('toast', () => {
     expect(current.value?.text).toBe('第二条。')
     vi.advanceTimersByTime(200)
     expect(current.value).toBeNull()
+  })
+})
+
+describe('排队的提示', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => {
+    vi.useRealTimers()
+    while (current.value) dismiss()
+  })
+
+  it('前一条消失后才显示下一条，每条都留足时间', () => {
+    toastLater('第一条。')
+    toastLater('第二条。', { kind: 'error' })
+    expect(current.value?.text).toBe('第一条。')
+    vi.advanceTimersByTime(TOAST_MS - 1)
+    expect(current.value?.text).toBe('第一条。')
+    vi.advanceTimersByTime(1)
+    expect(current.value).toMatchObject({ text: '第二条。', kind: 'error' })
+    vi.advanceTimersByTime(TOAST_MS - 1)
+    expect(current.value?.text).toBe('第二条。')
+    vi.advanceTimersByTime(1)
+    expect(current.value).toBeNull()
+  })
+
+  it('中途有操作结果要显示时先让它显示，排队的不会丢', () => {
+    toastLater('第一条。')
+    toastLater('第二条。')
+    toast('已保存。')
+    expect(current.value?.text).toBe('已保存。')
+    vi.advanceTimersByTime(TOAST_MS)
+    expect(current.value?.text).toBe('第二条。')
   })
 })
 

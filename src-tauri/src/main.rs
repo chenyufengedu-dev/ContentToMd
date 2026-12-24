@@ -263,7 +263,8 @@ fn restore_attachments(root: String, folder: String) -> Result<(), String> {
 #[tauri::command]
 fn ensure_prompts(defaults: HashMap<String, String>) -> Result<HashMap<String, String>, String> {
     let dir = data_dir()?.join("prompts");
-    fs::create_dir_all(&dir).map_err(|e| format!("无法创建指令目录：{e}"))?;
+    let failed = |action, path: &Path, e| app_file_msg(action, "整理指令", path, e);
+    fs::create_dir_all(&dir).map_err(|e| failed("写入", &dir, e))?;
     let mut out = HashMap::new();
     for (name, text) in defaults {
         let path = dir.join(format!("{name}.md"));
@@ -271,15 +272,15 @@ fn ensure_prompts(defaults: HashMap<String, String>) -> Result<HashMap<String, S
             Ok(current) if !is_legacy_default_prompt(&name, &current) => current,
             Ok(_) => {
                 let pending = path.with_extension("md.upgrade");
-                fs::write(&pending, &text).map_err(|e| format!("无法更新默认指令：{e}"))?;
-                fs::rename(&pending, &path).map_err(|e| format!("无法替换默认指令：{e}"))?;
+                fs::write(&pending, &text).map_err(|e| failed("写入", &pending, e))?;
+                fs::rename(&pending, &path).map_err(|e| failed("写入", &path, e))?;
                 text
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                fs::write(&path, &text).map_err(|e| format!("无法写入指令文件：{e}"))?;
+                fs::write(&path, &text).map_err(|e| failed("写入", &path, e))?;
                 text
             }
-            Err(e) => return Err(format!("无法读取指令文件 {name}.md：{e}")),
+            Err(e) => return Err(failed("读取", &path, e)),
         };
         out.insert(name, current);
     }
@@ -1409,6 +1410,19 @@ fn read_msg(path: &std::path::Path, e: std::io::Error) -> String {
         "无法读取文件，请检查文件是否已移动或被占用。\n{}：{e}",
         path.display()
     )
+}
+
+/// 软件自己的文件（设置、密钥、整理指令、引导记录）读写失败，多半发生在启动时，那时只能靠这句话知道怎么办。
+/// action 是“读取”或“写入”；第二行起是系统给的原因。
+fn app_file_msg(action: &str, what: &str, path: &Path, e: std::io::Error) -> String {
+    use std::io::ErrorKind::*;
+    let why = match e.kind() {
+        PermissionDenied => format!("没有权限{action}{what}，请修改权限后重试。"),
+        StorageFull => format!("磁盘空间不足，无法{action}{what}，请清理后重试。"),
+        _ if e.raw_os_error() == Some(32) => format!("{what}正被其他程序占用，请关闭后重试。"),
+        _ => format!("无法{action}{what}，请重试。"),
+    };
+    format!("{why}\n{}：{e}", path.display())
 }
 
 /// 复用笔记属性解析规则，普通笔记到结束标记就停止，不加载后面的正文。
@@ -2810,7 +2824,7 @@ impl RecycleBatch {
     }
 
     fn move_item(&mut self, path: &Path) -> Result<(), String> {
-        trash::delete(path).map_err(|e| format!("无法放进回收站：{e}"))
+        trash::delete(path).map_err(|e| format!("{}\n无法放进回收站：{e}", blocked_msg(path)))
     }
 
     fn finish(self, root: &Path, relative: &str, images: &[String]) -> Option<Vec<String>> {
@@ -3110,9 +3124,16 @@ fn domain_rename_error(from: &Path, to: &Path, e: std::io::Error) -> String {
     if e.kind() != std::io::ErrorKind::PermissionDenied && !in_use(&e) {
         return io_msg(to, e);
     }
-    match find_file_in_use(from) {
+    blocked_msg(from)
+}
+
+/// 改名、删除被系统拒绝时，说清是哪个文件挡住了；查不出来时，两种可能都说。
+#[cfg(windows)]
+fn blocked_msg(path: &Path) -> String {
+    match find_file_in_use(path) {
         Some(name) => format!("「{name}」正被其他程序占用，请关闭后重试。"),
-        None => "文件夹可能正被其他程序占用，或没有修改权限。".into(),
+        None if path.is_dir() => "文件夹可能正被其他程序占用，或没有修改权限。".into(),
+        None => "文件可能正被其他程序占用，或没有修改权限。".into(),
     }
 }
 
@@ -3126,29 +3147,29 @@ fn in_use(e: &std::io::Error) -> bool {
     e.raw_os_error() == Some(32)
 }
 
-/// 逐个要求独占打开，被拒绝的就是正被占用的文件。只打开，不读写内容。
+/// 要求独占打开，被拒绝的就是正被占用的文件；文件夹里的逐个试。只打开，不读写内容。
 #[cfg(windows)]
-fn find_file_in_use(dir: &Path) -> Option<String> {
+fn find_file_in_use(path: &Path) -> Option<String> {
     use std::os::windows::fs::OpenOptionsExt;
-    for entry in fs::read_dir(dir).ok()?.flatten() {
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        if kind.is_dir() {
-            if let Some(name) = find_file_in_use(&entry.path()) {
-                return Some(name);
-            }
-        } else if kind.is_file()
-            && fs::OpenOptions::new()
-                .read(true)
-                .share_mode(0)
-                .open(entry.path())
-                .is_err_and(|e| in_use(&e))
-        {
-            return Some(entry.file_name().to_string_lossy().into_owned());
-        }
+    let kind = fs::symlink_metadata(path).ok()?.file_type();
+    if kind.is_dir() {
+        let entries = fs::read_dir(path).ok()?;
+        return entries
+            .flatten()
+            .find_map(|entry| find_file_in_use(&entry.path()));
     }
-    None
+    let blocked = kind.is_file()
+        && fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(path)
+            .is_err_and(|e| in_use(&e));
+    blocked.then(|| {
+        path.file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    })
 }
 
 fn rename_domain_at(
@@ -3666,6 +3687,77 @@ fn domain_rename_names_the_file_that_blocks_it() {
     );
     assert_eq!(error, "文件夹可能正被其他程序占用，或没有修改权限。");
     rename_domain_at(root, "原领域", "新领域", || Ok(())).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn deleting_names_the_file_that_blocks_it() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let vault = tempfile::tempdir().unwrap();
+    let root = vault.path();
+    fs::create_dir_all(root.join("领域/子文件夹")).unwrap();
+    fs::write(root.join("领域/其他.md"), "内容").unwrap();
+    let path = root.join("领域/子文件夹/占用.md");
+    fs::write(&path, "原先").unwrap();
+    // 1：别人只能读，不能删
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&path)
+        .unwrap();
+    let revision = domain_contents(root, "领域").unwrap().revision;
+    let expected = "「占用.md」正被其他程序占用，请关闭后重试。";
+    let error = delete_domain_at(root, "领域", &revision).err().unwrap();
+    assert_eq!(error.lines().next(), Some(expected));
+    let note = "领域/子文件夹/占用.md";
+    let error = delete_note_at(root, note, "原先", &mut RecycleBatch::start()).unwrap_err();
+    assert_eq!(error.lines().next(), Some(expected));
+    drop(lock);
+    assert_eq!(fs::read_to_string(&path).unwrap(), "原先");
+    assert!(root.join("领域/其他.md").exists());
+
+    // 查不出是哪个文件时，两种可能都说。
+    assert_eq!(
+        blocked_msg(&root.join("领域")),
+        "文件夹可能正被其他程序占用，或没有修改权限。"
+    );
+    assert_eq!(
+        blocked_msg(&path),
+        "文件可能正被其他程序占用，或没有修改权限。"
+    );
+}
+
+#[test]
+fn app_file_failures_say_what_to_do_and_keep_the_system_reason() {
+    use std::io::{Error, ErrorKind};
+    let path = Path::new("config.json");
+    let first = |action, e| {
+        let text = app_file_msg(action, "设置文件", path, e);
+        let (first, detail) = text.split_once('\n').unwrap();
+        assert!(detail.starts_with("config.json："));
+        first.to_string()
+    };
+    let denied = || Error::from(ErrorKind::PermissionDenied);
+    assert_eq!(
+        first("读取", denied()),
+        "没有权限读取设置文件，请修改权限后重试。"
+    );
+    assert_eq!(
+        first("写入", denied()),
+        "没有权限写入设置文件，请修改权限后重试。"
+    );
+    assert_eq!(
+        first("读取", Error::from_raw_os_error(32)),
+        "设置文件正被其他程序占用，请关闭后重试。"
+    );
+    assert_eq!(
+        first("写入", Error::from(ErrorKind::StorageFull)),
+        "磁盘空间不足，无法写入设置文件，请清理后重试。"
+    );
+    assert_eq!(
+        first("读取", Error::other("x")),
+        "无法读取设置文件，请重试。"
+    );
 }
 
 #[test]

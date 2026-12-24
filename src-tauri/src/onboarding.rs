@@ -23,11 +23,12 @@ pub struct OnboardingProgress {
 }
 
 fn read_state(dir: &Path) -> Result<OnboardingState, String> {
-    match fs::read(dir.join("onboarding.json")) {
+    let path = dir.join("onboarding.json");
+    match fs::read(&path) {
         // 只记着引导走没走完，损坏时按没有记录处理，不挡住启动。
         Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_default()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(OnboardingState::default()),
-        Err(e) => Err(format!("引导记录读取失败：{e}")),
+        Err(e) => Err(super::app_file_msg("读取", "引导记录", &path, e)),
     }
 }
 

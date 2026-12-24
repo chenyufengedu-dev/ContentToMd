@@ -34,7 +34,7 @@ pub fn read(path: &Path, machine: &str) -> Result<Stored, String> {
     let bytes = match fs::read(path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Stored::Missing),
-        Err(e) => return Err(format!("无法读取密钥文件：{e}")),
+        Err(e) => return Err(crate::app_file_msg("读取", "密钥文件", path, e)),
     };
     let Some(plain) = bytes
         .strip_prefix(MAGIC)

@@ -29,7 +29,7 @@ import {
 import type { Prompts } from './core/note'
 import { loadImportedFont } from './core/importedFont'
 import { DEFAULT_PROMPTS } from './core/defaultPrompts'
-import { sentence } from './core/errors'
+import { describeError, sentence } from './core/errors'
 import { RECOVERY_CLEAR_ERROR } from './core/noteRecovery'
 import OnboardingPage from './pages/OnboardingPage.vue'
 import WelcomeCelebration from './components/WelcomeCelebration.vue'
@@ -46,9 +46,10 @@ import { createUpdateCheck, updateKey } from './components/useUpdate'
 import { closeWindow, openLink as openUpdateLink } from './shell/tauri'
 import { shouldPrompt } from './core/updatePolicy'
 import UnsavedDialog from './components/UnsavedDialog.vue'
+import CopyErrorButton from './components/CopyErrorButton.vue'
 import ToastHost from './components/ToastHost.vue'
 import TooltipHost from './components/TooltipHost.vue'
-import { toast } from './components/useToast'
+import { toast, toastLater } from './components/useToast'
 
 const config = ref<Config | null>(null)
 const prompts = ref<Prompts | null>(null)
@@ -89,7 +90,7 @@ function cancelCollectClose() {
 const showOnboarding = ref(false)
 const onboardingState = ref<OnboardingState>({ finished: false, celebrated: false })
 const celebrationPending = ref(false)
-const loadError = ref<string | null>(null)
+const loadError = ref<{ message: string; detail?: string } | null>(null)
 const vaultMissing = ref(false)
 
 // ---- 收藏库里打开的笔记（F22）：笔记页盖在收藏库页上面，收藏库页留着，回来时筛选和滚动位置都在 ----
@@ -359,7 +360,7 @@ watch(vaultMissing, (missing, _old, cleanup) => {
     try {
       const root = notesRoot(config.value)
       if (!(await dirExists(root)) || !vaultMissing.value || notesRoot(config.value) !== root) return
-      await repairVault(root)
+      if (await repairVault(root)) toast(RENAME_RESTORED)
       vaultMissing.value = false
       refreshLibraryOnFocus()
     } catch {
@@ -526,22 +527,25 @@ async function showDataFolder() {
   }
 }
 
-/** 每次重新找到收藏库时，收拾上次中断留下的文件 */
+const RENAME_RESTORED = '已恢复上次领域改名时中断的笔记。'
+/** 每次重新找到收藏库时，收拾上次中断留下的文件。返回放回了几篇笔记 */
 async function repairVault(root: string) {
   await cleanupAttachmentParts(root).catch(() => {})
-  const restored = await restoreRenamedNotes(root).catch(() => 0)
-  if (restored) toast('已恢复上次领域改名时中断的笔记。')
+  return restoreRenamedNotes(root).catch(() => 0)
 }
 
+/** 启动时要说的话：页面出来后再依次显示。启动失败时留着，重试成功后照样显示 */
+const startNotices: Parameters<typeof toastLater>[] = []
 async function start() {
+  loadError.value = null
   try {
     const { json, status } = await loadConfigJson()
     if (status === 'damaged') {
       configDamaged.value = true
       return
     }
-    if (status === 'recovered') toast('设置文件已损坏，已恢复上次可用的设置。')
-    if (status === 'restored') toast('找不到设置文件，已恢复上次可用的设置。')
+    if (status === 'recovered') startNotices.push(['设置文件已损坏，已恢复上次可用的设置。'])
+    if (status === 'restored') startNotices.push(['找不到设置文件，已恢复上次可用的设置。'])
     let loadedConfig = parseConfig(json)
     onboardingState.value = await loadOnboarding()
     showOnboarding.value = json === null && !onboardingState.value.finished
@@ -549,7 +553,7 @@ async function start() {
     if (!showOnboarding.value && loadedConfig.vaultPath) {
       vaultMissing.value = !(await dirExists(notesRoot(loadedConfig)))
       if (!vaultMissing.value) {
-        await repairVault(notesRoot(loadedConfig))
+        if (await repairVault(notesRoot(loadedConfig))) startNotices.push([RENAME_RESTORED])
         try {
           const collection = await inspectCollection(loadedConfig)
           if (collection.config !== loadedConfig) {
@@ -557,25 +561,28 @@ async function start() {
             await saveConfig(loadedConfig)
           }
         } catch {
-          toast('已有领域同步失败，请重新打开软件后重试。', { kind: 'error' })
+          startNotices.push(['已有领域同步失败，请重新打开软件后重试。', { kind: 'error' }])
         }
       }
     }
     config.value = loadedConfig
   } catch (e) {
-    loadError.value = String(e) // 配置或指令文件读取失败
+    // 外壳没附系统原因时直接返回一句话
+    loadError.value = typeof e === 'string' ? { message: e } : describeError(e)
     return
   }
+  await nextTick()
+  for (const notice of startNotices.splice(0)) toastLater(...notice)
   if (showOnboarding.value) return
   try {
     const root = notesRoot(config.value)
     const records = (
-      await listEditRecoveries(() => toast('部分未保存的修改无法读取，已保留恢复副本。', { kind: 'error' }))
+      await listEditRecoveries(() => toastLater('部分未保存的修改无法读取，已保留恢复副本。', { kind: 'error' }))
     ).filter((r) => r.root === root)
     const latest = records.sort((a, b) => b.savedAt - a.savedAt)[0]
     if (latest && !vaultMissing.value) openSavedNote(latest.path)
   } catch {
-    toast('未保存的修改读取失败，请稍后重试。', { kind: 'error' })
+    toastLater('未保存的修改读取失败，请稍后重试。', { kind: 'error' })
   }
 }
 onMounted(start)
@@ -628,7 +635,21 @@ async function markCelebrated() {
 <template>
   <template v-if="loadError || configDamaged">
     <TitleBar page="home" :only-settings="false" hide-navigation />
-    <p v-if="loadError" class="fatal">启动失败：配置或整理指令无法读取。{{ loadError }}</p>
+    <NoticeDialog
+      v-if="loadError"
+      title="无法启动"
+      tone="error"
+      cancel-text="打开所在文件夹"
+      ok-text="重试"
+      focus-ok
+      dismiss-to-neutral
+      @cancel="showDataFolder"
+      @ok="start"
+    >
+      <p>{{ loadError.message }}</p>
+      <p>收藏库里的笔记不受影响。</p>
+      <p v-if="loadError.detail"><CopyErrorButton :detail="loadError.detail" /></p>
+    </NoticeDialog>
     <NoticeDialog
       v-else
       title="无法读取设置"

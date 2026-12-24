@@ -317,6 +317,7 @@ it('没连上时，原因和重试在滚动区外、按钮上方；跳过是不�
   await settle()
   const failure = document.querySelector('.failure')
   expect(failure?.getAttribute('role')).toBe('alert')
+  expect(failure?.textContent).toContain('DeepSeek 密钥无效，请检查后重新填写。')
   expect(failure?.textContent).toContain('重试')
   expect(failure?.closest('.content-scroll')).toBeNull()
   expect(failure?.nextElementSibling).toBe(finishButton())

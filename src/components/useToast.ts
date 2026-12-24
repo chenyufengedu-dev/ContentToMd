@@ -13,6 +13,7 @@ export interface ToastAction {
 
 type ToastOptions = { action?: ToastAction; kind?: 'ok' | 'error' }
 export const current = ref<(ToastOptions & { text: string; id: number; kind: 'ok' | 'error' }) | null>(null)
+const waiting: [text: string, opts: ToastOptions][] = []
 let timer: ReturnType<typeof setTimeout> | undefined
 let seq = 0
 
@@ -20,13 +21,21 @@ let seq = 0
 export function toast(text: string, opts: ToastOptions = {}) {
   clearTimeout(timer)
   current.value = { ...opts, text, id: ++seq, kind: opts.kind ?? 'ok' }
-  timer = setTimeout(() => (current.value = null), opts.action ? TOAST_ACTION_MS : TOAST_MS)
+  timer = setTimeout(() => dismiss(), opts.action ? TOAST_ACTION_MS : TOAST_MS)
   return seq
 }
 
-/** 马上收起提示 */
+/** 正在显示别的提示时排在后面，等它消失再显示。软件自己发出的几条提示用它，免得后一条顶掉前一条 */
+export function toastLater(text: string, opts: ToastOptions = {}) {
+  if (current.value) waiting.push([text, opts])
+  else toast(text, opts)
+}
+
+/** 马上收起提示，有排队的就接着显示 */
 export function dismiss(id?: number) {
   if (id !== undefined && current.value?.id !== id) return
   clearTimeout(timer)
   current.value = null
+  const next = waiting.shift()
+  if (next) toast(...next)
 }
