@@ -857,7 +857,9 @@ function chooseVault(path: string) {
   inset-inline: calc(var(--sp-7) * 2 - var(--sp-2));
 }
 .content-scroll.services-scroll {
-  right: var(--sp-6);
+  /* 为左侧返回按钮保留空间，内容中心仅向右补偿12px。 */
+  left: calc(var(--sp-7) * 2);
+  right: calc(var(--sp-6) * 2);
 }
 .content-scroll::-webkit-scrollbar {
   width: var(--sp-2);

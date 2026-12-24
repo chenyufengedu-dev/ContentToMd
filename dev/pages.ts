@@ -57,8 +57,9 @@ if (p === 'settings' && query.has('domain')) {
   Object.assign(window, {
     __TAURI_INTERNALS__: {
       invoke: async (cmd: string) => {
-        if (cmd === 'count_domain_notes') return Number(query.get('domain'))
-        if (cmd === 'delete_domain') return { images: [] }
+        if (cmd === 'count_domain_notes')
+          return { notes: Number(query.get('domain')), otherFiles: 0, revision: 'preview' }
+        if (cmd === 'delete_domain') return { images: [], recycleIds: ['preview'], existed: true }
         if (cmd === 'restore_domain' || cmd === 'save_config') return
         throw new Error('预览里没有外壳')
       },
