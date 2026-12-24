@@ -354,7 +354,7 @@ struct CollectionInfo {
 }
 
 /// 连接收藏库时只检查目录和文件名，不读取或改写笔记正文。
-#[tauri::command]
+#[tauri::command(async)]
 fn inspect_collection(root: String) -> Result<CollectionInfo, String> {
     let root = PathBuf::from(root);
     let entries = fs::read_dir(&root).map_err(|e| read_msg(&root, e))?;
@@ -375,15 +375,17 @@ fn inspect_collection(root: String) -> Result<CollectionInfo, String> {
         }
         if path.is_dir() {
             info.domains.push(name);
-            let files = fs::read_dir(&path).map_err(|e| read_msg(&path, e))?;
-            for file in files {
-                let file = file.map_err(|e| read_msg(&path, e))?;
-                let file_path = file.path();
-                if is_note_path(&file_path) {
-                    info.has_notes |=
-                        ensure_inside(&root, &file_path).is_ok() && file_path.is_file();
+            let tree = domain_tree(&path);
+            // 领域本身打不开才算连不上；里面某个子文件夹打不开，由收藏库页提示。
+            for (folder, e) in tree.unreadable {
+                if folder == path {
+                    return Err(read_msg(&folder, e));
                 }
             }
+            info.has_notes |= tree
+                .notes
+                .iter()
+                .any(|note| ensure_inside(&root, note).is_ok() && note.is_file());
         } else if path
             .extension()
             .is_some_and(|x| x.eq_ignore_ascii_case("md"))
@@ -858,6 +860,19 @@ fn check_domain_target(name: &str) -> Result<(), String> {
     check_output_name(name)
 }
 
+/// 另存副本时可以放在领域的子文件夹里。子文件夹是用户自己建的，名称不要求两端通用。
+fn check_note_folder(folder: &str) -> Result<(), String> {
+    let mut parts = folder.split('/');
+    check_domain_target(parts.next().unwrap_or_default())?;
+    for part in parts {
+        check_segment(part)?;
+        if part == "附件" || part.starts_with('.') {
+            return Err(format!("名称“{part}”不合法"));
+        }
+    }
+    Ok(())
+}
+
 /// 新文件尚不存在时检查最近的已存在上级；目录链接和文件链接都按真实位置判断。
 fn ensure_inside(root: &std::path::Path, path: &std::path::Path) -> Result<(), String> {
     let canonical_root = root.canonicalize().map_err(|e| read_msg(root, e))?;
@@ -984,6 +999,12 @@ fn prepare_note_dir(
     // “其他”文件夹由软件按需新建，让归入其他的笔记不堆在收藏库最外层。
     if domain == "其他" && !path.exists() {
         return fs::create_dir(path).map_err(|e| io_msg(path, e));
+    }
+    // 领域还在、只是里面的子文件夹刚被移走时补建，副本才存得下来。
+    if let Some((top, _)) = domain.split_once('/') {
+        if !path.exists() && root.join(top).is_dir() {
+            return fs::create_dir_all(path).map_err(|e| io_msg(path, e));
+        }
     }
     if !path.is_dir() {
         return Err(format!(
@@ -1156,7 +1177,7 @@ fn write_note(
     content: String,
 ) -> Result<String, String> {
     if !domain.is_empty() {
-        check_domain_target(&domain)?;
+        check_note_folder(&domain)?;
     }
     check_output_name(&title)?;
     validate_note_output(&content)?;
@@ -1477,7 +1498,58 @@ fn is_note_path(path: &Path) -> bool {
             .is_some_and(|name| name.to_string_lossy().starts_with('.'))
 }
 
-/// 收藏库页的一条笔记。path 相对存放文件夹（领域/文件名.md），cover 相对存放文件夹（附件/年-月/图.png）
+/// 一个领域文件夹里各层的文件夹和笔记；读不了的文件夹单独列出。
+#[derive(Default)]
+struct DomainTree {
+    folders: Vec<PathBuf>,
+    notes: Vec<PathBuf>,
+    unreadable: Vec<(PathBuf, std::io::Error)>,
+}
+
+/// 用户在领域里自建的子文件夹也算。跳过隐藏文件夹、「附件」和子文件夹的链接（链接可能绕回上层）。
+fn domain_tree(domain: &Path) -> DomainTree {
+    let mut tree = DomainTree::default();
+    let mut pending = vec![domain.to_owned()];
+    while let Some(folder) = pending.pop() {
+        let entries = match fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(e) => {
+                tree.unreadable.push((folder, e));
+                continue;
+            }
+        };
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => {
+                    tree.unreadable.push((folder.clone(), e));
+                    continue;
+                }
+            };
+            let path = entry.path();
+            let name = entry.file_name();
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                if !name.to_string_lossy().starts_with('.') && name != "附件" {
+                    pending.push(path);
+                }
+            } else if is_note_path(&path) {
+                tree.notes.push(path);
+            }
+        }
+        tree.folders.push(folder);
+    }
+    tree
+}
+
+/// 相对收藏库的路径，统一用 /。
+fn relative_path(root: &Path, path: &Path) -> String {
+    path.strip_prefix(root)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+/// 收藏库页的一条笔记。path 相对存放文件夹（领域/文件名.md，领域里可以有子文件夹），cover 相对存放文件夹（附件/年-月/图.png）
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct NoteEntry {
@@ -1506,49 +1578,41 @@ fn visit_notes(
     root: &Path,
     mut visit: impl FnMut(&Path, &str, &str) -> Option<()>,
 ) -> Result<Vec<String>, String> {
-    let domains = fs::read_dir(root).map_err(|e| read_msg(root, e))?;
     let mut failed = Vec::new();
-    let domain_dirs = domains
-        .flatten()
-        .filter(|d| d.path().is_dir())
-        .filter_map(|d| {
-            let domain = d.file_name().to_string_lossy().into_owned();
-            if domain.starts_with('.') || domain == "附件" {
-                return None;
+    let mut check = |path: &Path, domain: &str| {
+        let rel = relative_path(root, path);
+        if ensure_inside(root, path).is_err() || visit(path, &rel, domain).is_none() {
+            failed.push(rel);
+        }
+    };
+    let mut unreadable = Vec::new();
+    for entry in fs::read_dir(root).map_err(|e| read_msg(root, e))?.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            if is_note_path(&path) {
+                check(&path, "其他");
             }
-            Some((domain, d.path()))
-        });
-    for (domain, folder) in
-        std::iter::once(("其他".to_string(), root.to_owned())).chain(domain_dirs)
-    {
-        if ensure_inside(root, &folder).is_err() {
-            failed.push(domain);
             continue;
         }
-        let Ok(files) = fs::read_dir(&folder) else {
-            failed.push(domain);
+        let domain = entry.file_name().to_string_lossy().into_owned();
+        if domain.starts_with('.') || domain == "附件" {
             continue;
-        };
-        for f in files.flatten() {
-            let p = f.path();
-            if !is_note_path(&p) {
-                continue;
-            }
-            let name = f.file_name().to_string_lossy().into_owned();
-            let rel = if folder == root {
-                name
-            } else {
-                format!("{domain}/{name}")
-            };
-            if ensure_inside(root, &p).is_err() || visit(&p, &rel, &domain).is_none() {
-                failed.push(rel);
-            }
         }
+        if ensure_inside(root, &path).is_err() {
+            unreadable.push(domain);
+            continue;
+        }
+        let tree = domain_tree(&path);
+        for note in &tree.notes {
+            check(note, &domain);
+        }
+        unreadable.extend(tree.unreadable.iter().map(|(p, _)| relative_path(root, p)));
     }
+    failed.append(&mut unreadable);
     Ok(failed)
 }
 
-/// 领域按所在文件夹算，用户在 Obsidian 里挪过文件也对得上
+/// 领域按最外层文件夹算，用户在 Obsidian 里挪过文件也对得上
 #[tauri::command(async)]
 fn list_notes(root: String) -> Result<NoteList, String> {
     let mut notes = Vec::new();
@@ -1996,10 +2060,11 @@ fn parse_note_snapshot(rel: &str, text: String) -> Result<NoteFile, String> {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let domain = rel_path
-        .parent()
-        .and_then(|p| p.file_name())
-        .map(|s| s.to_string_lossy().into_owned())
+    let mut parts = rel_path.components();
+    let domain = parts
+        .next()
+        .filter(|_| parts.next().is_some())
+        .map(|top| top.as_os_str().to_string_lossy().into_owned())
         .unwrap_or_else(|| "其他".into());
     let clean = |v: Vec<String>| -> Vec<String> {
         v.into_iter()
@@ -2108,7 +2173,7 @@ fn find_moved_note(
     let root = PathBuf::from(root);
     let mut matches = all_note_paths(&root)?.into_iter().filter(|path| {
         path != &previous
-            && path.split('/').count() <= 2
+            && !path.split('/').any(|part| part == "附件")
             && inside_root(&root, path)
                 .ok()
                 .and_then(|path| fs::File::open(path).ok())
@@ -2345,7 +2410,9 @@ fn save_note_at(
     content: &str,
     expected: &str,
 ) -> Result<NoteSaveResult, String> {
-    if !domain.is_empty() {
+    // 没换领域时留在原来的子文件夹；换领域只能放进领域的第一层。
+    let stays = Path::new(rel).parent() == Some(Path::new(domain));
+    if !domain.is_empty() && !stays {
         check_segment(domain)?;
     }
     check_segment(stem)?;
@@ -2367,7 +2434,7 @@ fn save_note_at(
         && matches!((target.canonicalize(), old.canonicalize()), (Ok(a), Ok(b)) if a == b);
     // 允许旧笔记原位修改，只有新建或移动时才要求跨平台名称。
     if !same {
-        if !at_root {
+        if !at_root && !domain.contains('/') {
             check_domain_target(domain)?;
         }
         check_output_name(stem)?;
@@ -3216,43 +3283,28 @@ fn rename_domain_at(
         })?;
         return Err(error);
     }
-    let mut warnings = Vec::new();
-    let entries = match fs::read_dir(&to) {
-        Ok(entries) => entries,
-        Err(e) => return Ok(vec![read_msg(&to, e)]),
-    };
-    for entry in entries {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(e) => {
-                warnings.push(read_msg(&to, e));
-                continue;
-            }
-        };
-        let path = entry.path();
-        if !is_note_path(&path) {
-            continue;
-        }
+    let tree = domain_tree(&to);
+    let mut warnings: Vec<String> = tree
+        .unreadable
+        .into_iter()
+        .map(|(folder, e)| read_msg(&folder, e))
+        .collect();
+    for path in tree.notes {
         let result = (|| {
-            let metadata = entry.file_type().map_err(|e| read_msg(&path, e))?;
-            if metadata.is_dir() {
-                return Ok(());
-            }
+            let metadata = fs::symlink_metadata(&path).map_err(|e| read_msg(&path, e))?;
             if !metadata.is_file() {
                 return Err("无法安全修改链接笔记。".into());
             }
             ensure_inside(root, &path)?;
+            let dir = path.parent().ok_or("笔记的位置不合法")?;
             let original = fs::read_to_string(&path).map_err(|e| read_msg(&path, e))?;
             let updated = note_with_domain(&original, new)?;
-            let pending = pending_file(&to, updated.as_bytes())?;
+            let pending = pending_file(dir, updated.as_bytes())?;
             check_note_unchanged(&path, &original)?;
-            replace_domain_note(&to, &path, &pending, &original)
+            replace_domain_note(dir, &path, &pending, &original)
         })();
         if let Err(warning) = result {
-            warnings.push(format!(
-                "{}：{warning}",
-                entry.file_name().to_string_lossy()
-            ));
+            warnings.push(format!("{}：{warning}", relative_path(&to, &path)));
         }
     }
     Ok(warnings)
@@ -3329,8 +3381,15 @@ fn restore_renamed_notes_at(root: &Path) -> usize {
             .collect::<Vec<_>>()
     };
     let mut restored = 0;
-    for domain in folders(root) {
-        for staging in folders(&domain) {
+    let places = folders(root).into_iter().flat_map(|domain| {
+        let name = domain.file_name().unwrap_or_default().to_owned();
+        let tree = domain_tree(&domain);
+        tree.folders
+            .into_iter()
+            .map(move |folder| (name.clone(), folder))
+    });
+    for (domain_name, folder) in places {
+        for staging in folders(&folder) {
             let leftover = staging
                 .file_name()
                 .is_some_and(|name| name.to_string_lossy().starts_with(".domain-note-"));
@@ -3345,14 +3404,14 @@ fn restore_renamed_notes_at(root: &Path) -> usize {
                 let Some(name) = original_note_name(&backup) else {
                     continue;
                 };
-                let target = domain.join(&name);
+                let target = folder.join(&name);
                 if publish_new_file(&backup, &target).is_ok() {
                     restored += 1;
                 } else if let (Ok(old), Ok(new)) =
                     (fs::read_to_string(&backup), fs::read_to_string(&target))
                 {
                     // 新的一份已经写好，只差没来得及清理。
-                    let domain_name = domain.file_name().unwrap_or_default().to_string_lossy();
+                    let domain_name = domain_name.to_string_lossy();
                     if note_with_domain(&old, &domain_name).is_ok_and(|text| text == new) {
                         let _ = fs::remove_file(&backup);
                     }
@@ -3468,6 +3527,147 @@ fn collection_folder_check_leaves_nothing_behind() {
     assert!(try_collection_folder(dir.path()).is_ok());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     assert!(try_collection_folder(&dir.path().join("不存在")).is_err());
+}
+
+/// 领域里还有子文件夹时：笔记归到最外层的领域，没换领域就留在原处。
+#[cfg(test)]
+fn nested_vault() -> tempfile::TempDir {
+    let vault = tempfile::tempdir().unwrap();
+    let write = |rel: &str, text: &str| {
+        let path = vault.path().join(rel);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    };
+    write("工作/周报.md", "---\ntags: [周报]\n---\n甲");
+    write(
+        "工作/项目A/会议.md",
+        "---\ndomain: 工作\ntags: [会议]\n---\n乙",
+    );
+    write("工作/项目A/存档/旧会议.md", "丙");
+    write("工作/附件/转写.md", "不是笔记");
+    write("工作/项目A/附件/转写.md", "不是笔记");
+    write("工作/.trash/删掉的.md", "不是笔记");
+    vault
+}
+
+#[test]
+fn notes_in_subfolders_are_listed_under_their_domain() {
+    let vault = nested_vault();
+    let root = vault.path().to_string_lossy().into_owned();
+    let list = list_notes(root.clone()).unwrap();
+    let mut found: Vec<_> = list
+        .notes
+        .iter()
+        .map(|note| (note.path.as_str(), note.domain.as_str()))
+        .collect();
+    found.sort_unstable();
+    assert_eq!(
+        found,
+        [
+            ("工作/周报.md", "工作"),
+            ("工作/项目A/会议.md", "工作"),
+            ("工作/项目A/存档/旧会议.md", "工作"),
+        ]
+    );
+    assert!(list.failed.is_empty());
+    assert!(list_vault_tags(root).contains(&"会议".to_string()));
+    let opened = read_note_at(vault.path(), "工作/项目A/存档/旧会议.md").unwrap();
+    assert_eq!(opened.domain, "工作");
+}
+
+#[test]
+fn subfolder_notes_alone_count_as_existing_notes() {
+    let vault = tempfile::tempdir().unwrap();
+    fs::create_dir_all(vault.path().join("工作/项目A")).unwrap();
+    let has_notes = || {
+        inspect_collection(vault.path().to_string_lossy().into_owned())
+            .unwrap()
+            .has_notes
+    };
+    assert!(!has_notes());
+    fs::write(vault.path().join("工作/项目A/会议.md"), "乙").unwrap();
+    assert!(has_notes());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_subfolder_is_reported_without_blocking_the_rest() {
+    use std::os::unix::fs::PermissionsExt;
+    let vault = nested_vault();
+    let root = vault.path().to_string_lossy().into_owned();
+    let locked = vault.path().join("工作/项目A/存档");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+    let list = list_notes(root.clone());
+    let info = inspect_collection(root);
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    let list = list.unwrap();
+    assert_eq!(
+        (list.notes.len(), list.failed),
+        (2, vec!["工作/项目A/存档".to_string()])
+    );
+    assert!(info.unwrap().has_notes);
+}
+
+#[test]
+fn saving_a_subfolder_note_keeps_its_place_unless_the_domain_changes() {
+    let vault = nested_vault();
+    let root = vault.path();
+    let old = fs::read_to_string(root.join("工作/项目A/会议.md")).unwrap();
+    let save = |rel: &str, folder: &str, stem: &str, text: &str, old: &str| {
+        save_note_at(root, rel, folder, stem, text, old).unwrap()
+    };
+    let saved = |path: &str| NoteSaveResult::Saved(path.into());
+    assert_eq!(
+        save("工作/项目A/会议.md", "工作/项目A", "会议", "改后", &old),
+        saved("工作/项目A/会议.md")
+    );
+    assert_eq!(
+        save("工作/项目A/会议.md", "工作/项目A", "纪要", "改名", "改后"),
+        saved("工作/项目A/纪要.md")
+    );
+    assert!(!root.join("工作/项目A/会议.md").exists());
+    fs::create_dir(root.join("生活")).unwrap();
+    assert_eq!(
+        save("工作/项目A/纪要.md", "生活", "纪要", "搬走", "改名"),
+        saved("生活/纪要.md")
+    );
+    assert!(!root.join("工作/项目A/纪要.md").exists());
+    // 只认笔记现在所在的子文件夹，不能借这个入口写到别的层级。
+    assert!(save_note_at(root, "生活/纪要.md", "工作/项目A", "纪要", "x", "搬走").is_err());
+}
+
+#[test]
+fn a_copy_stays_beside_the_subfolder_note() {
+    let vault = nested_vault();
+    let root = vault.path().to_string_lossy().into_owned();
+    let copy = |folder: &str| write_note(root.clone(), folder.into(), "副本".into(), "x".into());
+    assert_eq!(copy("工作/项目A").unwrap(), "工作/项目A/副本.md");
+    // 原来的子文件夹刚被删掉时也要能存下来，但不凭空新建领域。
+    fs::remove_dir_all(vault.path().join("工作/项目A")).unwrap();
+    assert_eq!(copy("工作/项目A").unwrap(), "工作/项目A/副本.md");
+    assert!(copy("没有/项目A").is_err());
+    for bad in ["工作/../外面", "工作/附件", "工作/.隐藏", "工作//x"] {
+        assert!(copy(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn renaming_a_domain_updates_and_restores_subfolder_notes() {
+    let vault = nested_vault();
+    let root = vault.path();
+    let warnings = rename_domain_at(root, "工作", "职场", || Ok(())).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let note = fs::read_to_string(root.join("职场/项目A/会议.md")).unwrap();
+    assert!(note.contains("domain: \"职场\""), "{note}");
+    assert_eq!(
+        fs::read_to_string(root.join("职场/项目A/附件/转写.md")).unwrap(),
+        "不是笔记"
+    );
+    let staging = root.join("职场/项目A/.domain-note-x");
+    fs::create_dir(&staging).unwrap();
+    fs::write(staging.join("丢失.md"), "原文").unwrap();
+    assert_eq!(restore_renamed_notes_at(root), 1);
+    assert!(root.join("职场/项目A/丢失.md").exists() && !staging.exists());
 }
 
 /// 用真实的外接磁盘格式验证：CONTENTTOMD_DISK_TEST 指向挂载好的临时磁盘。
@@ -5246,9 +5446,9 @@ aliases:
         fs::write(root.join("笔记.md"), original).unwrap();
         fs::write(root.join("设计/项目/另一个引用.md"), "![[共享.png|240]]").unwrap();
         let collection = list_notes(root.to_string_lossy().into_owned()).unwrap();
-        assert_eq!(collection.notes.len(), 1);
-        assert_eq!(collection.notes[0].path, "笔记.md");
-        assert_eq!(collection.notes[0].domain, "其他");
+        assert_eq!(collection.notes.len(), 2);
+        let at_root = collection.notes.iter().find(|n| n.path == "笔记.md");
+        assert_eq!(at_root.unwrap().domain, "其他");
         assert!(unused_attachments(root, "笔记.md").unwrap().is_empty());
         let result = save_note_at(root, "笔记.md", "其他", "笔记", "新正文", original).unwrap();
         assert_eq!(result, NoteSaveResult::Saved("笔记.md".into()));

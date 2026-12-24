@@ -24,7 +24,7 @@ import {
 } from '../core/config'
 import { describeError, ShellError } from '../core/errors'
 import CopyErrorButton from '../components/CopyErrorButton.vue'
-import { resolveAttachment } from '../core/library'
+import { resolveAttachment, topFolder } from '../core/library'
 import { frontmatterKeys, parseNoteBody } from '../core/note'
 import { imageFilePath } from '../core/imageMarkup'
 import { editorExtensions } from '../editor/extensions'
@@ -309,7 +309,7 @@ async function chooseRecovery(restore: boolean) {
 const restoringRecovery = ref(false)
 async function restoreEdits(record: NoteRecovery, media?: RecoveryMedia) {
   const restored = { ...record, images: record.images.map((image) => ({ ...image })) }
-  const originalDomain = record.path.split('/').at(-2) ?? '其他'
+  const originalDomain = topFolder(record.path) || '其他'
   if (path.value !== record.path && record.domainName === originalDomain && job.value?.draft) {
     restored.draft = { ...restored.draft, domainId: job.value.draft.domainId }
   } else if (record.domainName) {

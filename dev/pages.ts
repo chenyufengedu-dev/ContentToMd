@@ -1,8 +1,9 @@
 // 设置页、投放页预览（只在开发时用：npx vite 后打开 /dev/pages.html）。
-// ?p=library 收藏库页（&lib=empty|fail|many|missing）；?p=note 笔记页（&note=gone|imgmiss，&obs=1）；?p=settings 设置页（&freeze=卡片id:毫秒 点开这张卡片并把动画停在第几毫秒，逐帧检查动画用）；?p=proc 处理中（出字前），&typing=1 模拟逐字生成，&failed=1 处理失败；?p=saved 保存成功，&imgfail=1 有图片没写入。；?drop=video|images|txt|bad|draft 投放页放入内容后的样子。
+// ?p=library 收藏库页（&lib=empty|fail|many|missing）；?p=note 笔记页（&note=gone|imgmiss|deep（在子文件夹里），&obs=1）；?p=settings 设置页（&freeze=卡片id:毫秒 点开这张卡片并把动画停在第几毫秒，逐帧检查动画用）；?p=proc 处理中（出字前），&typing=1 模拟逐字生成，&failed=1 处理失败；?p=saved 保存成功，&imgfail=1 有图片没写入。；?drop=video|images|txt|bad|draft 投放页放入内容后的样子。
 // 不连外壳，点保存、选文件夹会报错，只用来对照样式
 import { createApp, h, reactive, ref } from 'vue'
 import '../src/style.css'
+import '../src/components/picture.css'
 import SettingsPage from '../src/pages/SettingsPage.vue'
 import LibraryPage from '../src/pages/LibraryPage.vue'
 import NotePage from '../src/pages/NotePage.vue'
@@ -161,7 +162,11 @@ const body =
   p === 'library'
     ? () => h(LibraryPage, { config })
     : p === 'note'
-      ? () => h(NotePage, { config, path: '设计UI/Dribbble 卡片式仪表盘的配色和布局-2.md' })
+      ? () =>
+          h(NotePage, {
+            config,
+            path: `设计UI/${query.get('note') === 'deep' ? '作品集/2026/' : ''}Dribbble 卡片式仪表盘的配色和布局-2.md`,
+          })
       : p === 'saved'
         ? savedView
         : p === 'settings'

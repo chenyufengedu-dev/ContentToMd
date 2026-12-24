@@ -195,6 +195,15 @@ export function resolveAttachment(notePath: string, rel: string): string {
   return parts.join('/')
 }
 
+/** 笔记所在的文件夹（相对收藏库，可以有几层）；直接放在收藏库最外层时为空 */
+export const folderOf = (notePath: string): string => notePath.split('/').slice(0, -1).join('/')
+
+/** 笔记所在的最外层文件夹，也就是领域；直接放在收藏库最外层时为空 */
+export const topFolder = (notePath: string): string => folderOf(notePath).split('/')[0]
+
+/** 从这个文件夹里的笔记指向收藏库最外层要写几个 ../，用来拼附件路径 */
+export const attachmentPrefix = (folder: string): string => (folder ? '../'.repeat(folder.split('/').length) : '')
+
 /** 封面图相对存放文件夹的路径；没有封面时为空 */
 export const coverPath = (n: LibraryNote): string => (n.cover ? resolveAttachment(n.path, n.cover) : '')
 

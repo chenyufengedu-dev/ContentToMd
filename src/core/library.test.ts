@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest'
 import {
+  attachmentPrefix,
   cardDate,
   coverPath,
   domainCounts,
   filterNotes,
+  folderOf,
   parseNoteList,
   noteExcerpt,
   previewLines,
+  resolveAttachment,
   tagCounts,
+  topFolder,
   type LibraryNote,
 } from './library'
 
@@ -207,4 +211,11 @@ it('收藏库列表和笔记页一样，软件笔记的标题跟着文件名走'
   const titles = (appNote: boolean) => parseNoteList({ notes: [{ ...note, appNote }] }).notes[0].title
   expect(titles(true)).toBe('新名')
   expect(titles(false)).toBe('旧名')
+})
+
+it('按笔记路径算出领域、所在文件夹和附件的相对写法', () => {
+  expect([topFolder('工作/项目A/会议.md'), topFolder('工作/周报.md'), topFolder('散.md')]).toEqual(['工作', '工作', ''])
+  expect([folderOf('工作/项目A/会议.md'), folderOf('散.md')]).toEqual(['工作/项目A', ''])
+  for (const note of ['工作/项目A/会议.md', '工作/周报.md', '散.md'])
+    expect(resolveAttachment(note, `${attachmentPrefix(folderOf(note))}附件/2026-12/a.png`)).toBe('附件/2026-12/a.png')
 })

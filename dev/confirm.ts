@@ -5,6 +5,7 @@
 // ?savefail=1 模拟保存失败（见文件末尾）
 import { createApp, h, nextTick, reactive } from 'vue'
 import '../src/style.css'
+import '../src/components/picture.css'
 import ConfirmPage from '../src/pages/ConfirmPage.vue'
 import TitleBar from '../src/components/TitleBar.vue'
 import { defaultConfig } from '../src/core/config'

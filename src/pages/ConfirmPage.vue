@@ -37,7 +37,7 @@ import {
 } from '../core/config'
 import { writeImage as storeImage, writeImages } from '../shell/noteImages'
 import { mediaSupplement, type Job, type PartialNote } from '../core/pipeline'
-import { resolveAttachment } from '../core/library'
+import { attachmentPrefix, folderOf, resolveAttachment, topFolder } from '../core/library'
 import { isLocalPath } from '../core/importNote'
 import {
   buildMarkdown,
@@ -1021,7 +1021,7 @@ function pickInlineImages(event: Event) {
 }
 
 function inlineImageLinks(body: string, linkFor: (path: string) => string) {
-  const prefix = props.edit?.path.includes('/') ? '../' : ''
+  const prefix = attachmentPrefix(folderOf(props.edit?.path ?? ''))
   return rebaseBodyAttachments(body, (path) => {
     const stored = inlineImages.get(path)?.stored
     return stored ? `${prefix}${stored}` : linkFor(path)
@@ -1529,8 +1529,11 @@ function chooseDomain(id: number, config = props.config) {
 const domainName = computed(() => (needsDomain.value ? '请重新选择领域' : (selectedDomain.value?.name ?? '其他')))
 // 改领域后、保存前，定位的仍是磁盘上的原文件。
 const currentFolder = computed(() => props.edit?.path.split('/').slice(0, -1).join(' / ') ?? '')
+/** 笔记现在算哪个领域：看最外层文件夹，直接放在收藏库最外层的算“其他” */
+const domainOf = (path: string) => topFolder(path) || '其他'
+// 没换领域就留在原处，包括领域里的子文件夹。
 const saveFolder = computed(() =>
-  props.edit && !currentFolder.value && domainName.value === '其他' ? '' : domainName.value,
+  props.edit && domainName.value === domainOf(props.edit.path) ? currentFolder.value : domainName.value,
 )
 
 function writeImage(title: string, root: string, picture: { file: File; crop: Rect | null }, index: number) {
@@ -1578,6 +1581,10 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
     originalDraft: savedFrontmatterDraft,
   }
   const written: string[] = []
+  const folder = folderOf(e.path)
+  const oldPrefix = attachmentPrefix(folder)
+  // 笔记换了层级时，图片的新写法对应原来的写法
+  const rebasedImages = new Map<string, string>()
   try {
     for (const p of pictures) {
       if (removedFrames.value.includes(p.index) || !images[p.index]) continue
@@ -1595,7 +1602,7 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
       if (!path) {
         const rel = await writeImage(title, root, p, p.index)
         written.push(rel)
-        path = `../${rel}`
+        path = oldPrefix + rel
       }
       const originalPath = previous.original ?? (imageCompare.value && p.crop ? previous.path : undefined)
       images[p.index] = {
@@ -1615,20 +1622,20 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
     }
     if (!meta.cover && !images[0]?.wiki) meta.cover = images[0]?.path ?? ''
     if (props.job.type === '视频') {
-      if (videoFrames.value.length) await appendVideoFrames(root, title, images, written)
+      if (videoFrames.value.length) await appendVideoFrames(root, title, images, written, oldPrefix)
       meta.cover = images[0]?.path ?? ''
     }
     const pending = [...pendingAttachments.value]
     for (const file of pending) {
       const rel = await writeAttachment(root, today().slice(0, 7), file.name, file)
       written.push(rel)
-      attachments.push(`../${rel}`)
+      attachments.push(oldPrefix + rel)
     }
-    const fromRoot = !e.path.includes('/')
-    const destination = await noteDestination(root, domain, fromRoot && !copy)
-    if (fromRoot || !destination) {
-      // 从根目录另存或迁移时，软件管理的附件路径随笔记的目录层级调整。
-      const prefix = destination ? '../' : ''
+    const destination =
+      folder && domain === domainOf(e.path) ? folder : await noteDestination(root, domain, !folder && !copy)
+    const prefix = attachmentPrefix(destination)
+    if (!folder || prefix !== oldPrefix) {
+      // 另存或移动后，软件管理的附件路径随笔记的目录层级调整。
       const link = (relative: string) => {
         if (inlineImages.has(relative)) return relative
         const asset = resolveAttachment(e.path, relative)
@@ -1639,7 +1646,9 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
       if (meta.transcript) meta.transcript = link(meta.transcript)
       images.forEach((image) => {
         if (!image.wiki) {
-          image.path = link(image.path)
+          const before = image.path
+          image.path = link(before)
+          if (image.path !== before) rebasedImages.set(image.path, before)
           if (image.markup) image.markup = rebaseImageHtml(image.markup, link)
         }
         if (image.original) image.original = link(image.original)
@@ -1659,7 +1668,7 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
     }
     submitted.body = rebaseBodyAttachments(submitted.body, (src) => {
       const stored = inlineImages.get(src)?.stored ?? newInlineImages.get(src)
-      return stored ? `${destination ? '../' : ''}${stored}` : src
+      return stored ? `${prefix}${stored}` : src
     })
     let md = buildMarkdown(submitted, meta, images, attachments)
     // 文件名跟着标题走；标题没改过就不动文件名（笔记可能重名时加过日期，或在 Obsidian 里改过名）
@@ -1711,6 +1720,12 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
       const added = images.slice(images.length - videoFrames.value.length)
       for (const [i, frame] of videoFrames.value.entries())
         savedFrameUrls.set(added[i].path, URL.createObjectURL(frame.file))
+      for (const [path, before] of rebasedImages) {
+        const url = savedFrameUrls.get(before)
+        if (!url) continue
+        savedFrameUrls.set(path, url)
+        savedFrameUrls.delete(before)
+      }
       const paths = new Set(images.map((image) => image.path))
       for (const [path, url] of savedFrameUrls) {
         if (!paths.has(path)) {
@@ -1762,7 +1777,7 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
           ? `已另存并打开「${rel.split('/').at(-1)}」。`
           : numbered
             ? duplicateNotice(numbered.title)
-            : rel.split('/')[0] !== e.path.split('/')[0]
+            : domainOf(rel) !== domainOf(e.path)
               ? `已保存，并移至“${domain}”。`
               : stem !== e.stem
                 ? `已保存，文件名改为“${stem}”。`
@@ -1781,13 +1796,13 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
   }
 }
 
-async function appendVideoFrames(root: string, title: string, images: NoteImage[], written: string[]) {
+async function appendVideoFrames(root: string, title: string, images: NoteImage[], written: string[], prefix = '../') {
   for (const frame of videoFrames.value) {
     const picture = pics.find((pic) => pic.file === frame.file)
     const rel = await writeImage(title, root, { file: frame.file, crop: picture?.crop ?? null }, images.length)
     written.push(rel)
     images.push({
-      path: `../${rel}`,
+      path: prefix + rel,
       caption: frame.caption,
       width: picture?.width ?? defaultPicWidth(picture?.crop ?? { w: frame.width, h: frame.height }),
     })
@@ -1857,7 +1872,8 @@ async function save(videoChoice?: boolean, copy = false, overwrite?: { expected:
             crop: p.crop ? { ...p.crop } : null,
             width: p.width ?? defaultPicWidth(p.crop ?? naturals.value[i]),
             caption: d.image_captions[i] ?? '',
-            retainOriginal: !!p.region || imageCompare.value,
+            // AI 估的范围偶尔会裁掉正文，留一份原图，以后能恢复。
+            retainOriginal: !!p.region || !!p.autoCrop || imageCompare.value,
           },
         ],
   )

@@ -817,6 +817,25 @@ it('提取内容的图片显示原图对照：完整原图、选区、按序文�
   expect(view.root.querySelector('.tiptap')?.textContent).toContain('第一条消息')
 })
 
+/** 在属性栏里选一个领域；测试环境没有 scrollIntoView，临时补上 */
+async function chooseDomain(root: HTMLElement, name: string) {
+  const previous = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
+  Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+  try {
+    root.querySelector<HTMLButtonElement>('[aria-label="领域"]')!.click()
+    await nextTick()
+    const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
+      (o) => o.textContent?.trim() === name,
+    )
+    if (!option) throw new Error(`缺少领域选项：${name}`)
+    option.click()
+    await nextTick()
+  } finally {
+    if (previous) Object.defineProperty(Element.prototype, 'scrollIntoView', previous)
+    else Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+  }
+}
+
 it('提取内容多图正文可自由编辑，保存只写确认过的正文和两张原图', async () => {
   const pictures = {
     files: [
@@ -1127,24 +1146,23 @@ it('其他文件夹缺失时，首次在收藏库根目录保存，图片链接�
   expect(md).not.toContain('../附件/')
   expect(view.saved).toHaveBeenCalledWith(expect.objectContaining({ path: '旧标题.md' }))
 })
-it('已有笔记改存根目录时保留 Typora 图片的显示样式，正文中的附件仍可用', async () => {
-  const markup = '<img alt="截图" src="../附件/封面.png" style="zoom:25%;" />'
-  const body =
-    '正文 ![截图](../附件/a.png)。\n\n<img src="../附件/b.png" alt="界面" width="220" />\n\n`![示例](../附件/c.png)`'
-  vi.mocked(noteDestination).mockResolvedValueOnce('')
-  vi.mocked(saveNote).mockResolvedValueOnce('新标题.md')
+it('最外层的笔记移进领域时保留 Typora 图片的显示样式，正文中的附件仍可用', async () => {
+  const markup = '<img alt="截图" src="附件/封面.png" style="zoom:25%;" />'
+  const body = '正文 ![截图](附件/a.png)。\n\n<img src="附件/b.png" alt="界面" width="220" />\n\n`![示例](附件/c.png)`'
+  vi.mocked(saveNote).mockResolvedValueOnce('为人处世/新标题.md')
+  editExtra = { path: '旧标题.md' }
   const view = await mount(body, true, {
     files: [],
-    saved: [{ path: '../附件/封面.png', caption: '截图', markup, zoom: 25 }],
-  })
+    saved: [{ path: '附件/封面.png', caption: '截图', markup, zoom: 25 }],
+  }).finally(() => (editExtra = {}))
   await view.setTitle('新标题')
   view.save.click()
   await view.flush()
   const md = vi
     .mocked(saveNote)
     .mock.calls[0][4].replace(/(?:%[\da-f]{2})+/gi, (encoded) => decodeURIComponent(encoded))
-  expect(md).toContain(markup.replace('../附件/', '附件/'))
-  expect(md).toContain(body.replace('../附件/a.png', '附件/a.png').replace('../附件/b.png', '附件/b.png'))
+  expect(md).toContain(markup.replace('附件/', '../附件/'))
+  expect(md).toContain(body.replace('附件/a.png', '../附件/a.png').replace('附件/b.png', '../附件/b.png'))
 })
 it.each(['<table><tr><td>内容</td></tr></table>'])('暂不支持格式进入可编辑源码，保存保留完整格式：%s', async (body) => {
   const view = await mount(body)
@@ -1912,21 +1930,7 @@ it('换库后相同编号不能代替原领域，重新选择后保留编辑并�
   await nextTick()
   expect(view.save.disabled).toBe(true)
   expect(view.root.textContent).toContain('请重新选择领域')
-  const previous = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView')
-  Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
-  try {
-    view.root.querySelector<HTMLButtonElement>('[aria-label="领域"]')!.click()
-    await nextTick()
-    const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find(
-      (o) => o.textContent?.trim() === '工作共享',
-    )
-    if (!option) throw new Error('缺少新库领域')
-    option.click()
-    await nextTick()
-  } finally {
-    if (previous) Object.defineProperty(Element.prototype, 'scrollIntoView', previous)
-    else Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
-  }
+  await chooseDomain(view.root, '工作共享')
   vi.mocked(writeNote).mockResolvedValueOnce('工作共享/保留标题.md')
   view.save.click()
   await vi.waitFor(() =>
@@ -2094,4 +2098,60 @@ it('切到原文对照时，标题下多出一行，滚动跟着补上，正文�
   tabs.find((tab) => tab.textContent?.includes('属性信息'))!.click()
   await view.flush()
   expect(paper.scrollTop).toBe(60)
+})
+
+it.each([
+  ['没换领域时留在原来的子文件夹', '为人处世', '为人处世/项目A', '../../附件/2026-10/'],
+  ['换了领域时移到新领域的第一层', '其他', '其他', '../附件/2026-10/'],
+])('子文件夹里的笔记%s，图片路径跟着位置写', async (_, domain, folder, prefix) => {
+  const path = '为人处世/项目A/旧标题.md'
+  editExtra = { path }
+  const view = await mount('正文 ![图](../../附件/2026-10/正文图.png)', true, {
+    files: [{ file: new File(['x'], '顶图.png', { type: 'image/png' }), noteImageIndex: 0, crop: null }],
+    saved: [{ path: '../../附件/2026-10/顶图.png', caption: '' }],
+  }).finally(() => (editExtra = {}))
+  expect(view.root.querySelector('.save-folders')?.textContent).toBe('/ 为人处世 / 项目A')
+  if (domain !== '为人处世') await chooseDomain(view.root, domain)
+  await view.setTitle('新标题')
+  vi.mocked(saveNote).mockResolvedValue(`${folder}/新标题.md`)
+  view.save.click()
+  await view.flush()
+  const [, from, to, , md] = vi.mocked(saveNote).mock.calls[0]
+  expect([from, to]).toEqual([path, folder])
+  const text = decodeURIComponent(md)
+  expect(text).toContain(`${prefix}顶图.png`)
+  expect(text).toContain(`(${prefix}正文图.png)`)
+  if (folder === '其他') expect(text).not.toContain('../../')
+})
+
+it('自动裁剪过的截图同时保存完整原图，笔记里记下位置，以后能恢复', async () => {
+  const crop = { x: 0, y: 40, w: 300, h: 500 }
+  const view = await mount(
+    '正文',
+    false,
+    {
+      files: [
+        { file: new File(['long'], '截图.png', { type: 'image/png' }), autoCrop: crop, crop },
+        { file: new File(['plain'], '照片.png', { type: 'image/png' }), autoCrop: null, crop: null },
+      ],
+      saved: [],
+    },
+    undefined,
+    undefined,
+    '',
+    '要点提炼',
+    '图片',
+  )
+  let n = 0
+  vi.mocked(writeAttachment).mockImplementation(async () => `附件/2026-10/${++n}.png`)
+  vi.mocked(writeNote).mockResolvedValue('其他/截图.md')
+  view.save.click()
+  await view.flush()
+  expect(vi.mocked(cropForSave).mock.calls.map((call) => call[1])).toEqual([crop, null, null])
+  const md = vi.mocked(writeNote).mock.calls[0][3]
+  const { images } = parseNoteBody(md.slice(md.indexOf('\n---\n') + 5))
+  expect(images.map((image) => [image.path, image.original, image.crop])).toEqual([
+    ['../附件/2026-10/1.png', '../附件/2026-10/2.png', crop],
+    ['../附件/2026-10/3.png', undefined, undefined],
+  ])
 })
