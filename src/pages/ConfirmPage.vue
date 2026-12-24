@@ -1776,7 +1776,8 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
     baseline.value = JSON.stringify([submitted.title, ...submittedFields.slice(1, -1), false]) + submittedEditorBody
     originalBody = submitted.body
     if (!sourceMode.value && editor.value && editorBody() === submittedEditorBody) {
-      blockBaseline = buildBlockBaseline(editor.value, submitted.body)
+      // 用编辑器里的写法对照：附件链接换了层级也对得上，没动过的段落才能原样写回
+      blockBaseline = buildBlockBaseline(editor.value, submittedEditorBody)
       lastBody = undefined
       originalEditorBody = editorBody()
       baseline.value = JSON.stringify([submitted.title, ...submittedFields.slice(1, -1), false]) + originalEditorBody

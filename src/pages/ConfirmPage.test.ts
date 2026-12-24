@@ -2133,8 +2133,22 @@ it.each([
   ['改正文', true, false],
   ['另存到别的领域后改正文', true, true],
 ])('子文件夹里的笔记换领域后接着保存（%s），附件链接仍按新位置写', async (_, editBody, copy) => {
-  editExtra = { path: '为人处世/项目A/旧标题.md' }
   const old = '../../附件/2026-10/'
+  editExtra = {
+    path: '为人处世/项目A/旧标题.md',
+    meta: {
+      domain: '为人处世',
+      type: '视频',
+      mode: '视觉收藏',
+      source: '',
+      platform: '',
+      author: '',
+      created: '2026-10-23',
+      cover: `${old}画面.png`,
+      video: `${old}会议.mp4`,
+      transcript: `${old}转写.txt`,
+    },
+  }
   const view = await mount(
     `第一段\n\n正文 ![图](${old}正文图.png)\n\n[资料](${old}资料.pdf)`,
     true,
@@ -2147,10 +2161,6 @@ it.each([
     '',
     '视觉收藏',
     '视频',
-    undefined,
-    undefined,
-    undefined,
-    `${old}会议.mp4`,
   ).finally(() => (editExtra = {}))
   await chooseDomain(view.root, '其他')
   vi.mocked(saveNote).mockImplementation(async (_root, _from, folder, stem) => `${folder}/${stem}.md`)
@@ -2187,9 +2197,30 @@ it.each([
   await view.flush()
   expect(saveNote).toHaveBeenCalledOnce()
   const text = decodeURIComponent(vi.mocked(saveNote).mock.calls[0][4])
-  for (const name of ['正文图.png', '资料.pdf', '画面.png', '会议.mp4'])
+  for (const name of ['正文图.png', '资料.pdf', '画面.png', '会议.mp4', '转写.txt'])
     expect(text).toMatch(new RegExp(`(?<!/)\\.\\./附件/2026-10/${name}`))
   expect(text).not.toContain('../../')
+})
+
+it('换领域保存后接着改一段，没动过的段落一字不变，只有附件链接换了写法', async () => {
+  const old = '../../附件/2026-10/'
+  const rest = (prefix: string) =>
+    `* 甲\n* 乙\n\n3. 三\n3. 又三\n\n~~~\n代码\n~~~\n\n|甲|乙|\n|-|-|\n|1|2|\n\n![图](${prefix}图.png)`
+  editExtra = { path: '为人处世/项目A/旧标题.md' }
+  const view = await mount(`首段\n\n${rest(old)}`).finally(() => (editExtra = {}))
+  await chooseDomain(view.root, '其他')
+  vi.mocked(saveNote).mockImplementation(async (_root, _from, folder, stem) => `${folder}/${stem}.md`)
+  view.save.click()
+  await view.flush()
+  view.editor!.view.dispatch(view.editor!.state.tr.insertText('新', 1))
+  await view.flush()
+  view.save.click()
+  await view.flush()
+  expect(saveNote).toHaveBeenCalledTimes(2)
+  for (const [index, first] of ['首段', '新首段'].entries()) {
+    const saved = vi.mocked(saveNote).mock.calls[index][4]
+    expect(saved.replace(/^---[\s\S]*?\n---\n\n/, '').trimEnd()).toBe(`${first}\n\n${rest('../附件/2026-10/')}`)
+  }
 })
 
 it('自动裁剪过的截图同时保存完整原图，笔记里记下位置，以后能恢复', async () => {
