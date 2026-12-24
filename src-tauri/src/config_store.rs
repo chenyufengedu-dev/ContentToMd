@@ -123,9 +123,9 @@ pub struct Loaded {
     pub status: Status,
 }
 
-const FILE: &str = "config.json";
+pub const FILE: &str = "config.json";
 /// 每次写好设置后同样存一份，设置文件损坏时用它
-const BACKUP: &str = "config.backup.json";
+pub const BACKUP: &str = "config.backup.json";
 
 pub fn load(dir: &Path) -> Result<Loaded, String> {
     let _guard = CONFIG_LOCK
@@ -173,6 +173,18 @@ fn read_valid(path: &Path) -> std::io::Result<Option<Value>> {
     Ok(std::str::from_utf8(&bytes)
         .ok()
         .and_then(|json| parse(json).ok()))
+}
+
+/// 没有备份和内容坏了都算没有可用的备份；一时读不到时报错，不能当成没有，否则重新设置会盖掉它。
+fn read_backup(dir: &Path) -> Result<Option<Value>, String> {
+    match read_valid(&dir.join(BACKUP)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        result => result.map_err(read_error),
+    }
+}
+
+fn read_error(e: std::io::Error) -> String {
+    format!("无法读取配置文件：{e}")
 }
 
 trait Secrets {
@@ -296,7 +308,7 @@ fn load_at(dir: &Path, secrets: &impl Secrets) -> Result<Loaded, String> {
     let mut config = match read_valid(&dir.join(FILE)) {
         Ok(Some(config)) => config,
         Ok(None) => {
-            let Ok(Some(config)) = read_valid(&dir.join(BACKUP)) else {
+            let Some(config) = read_backup(dir)? else {
                 return Ok(Loaded {
                     json: None,
                     status: Status::Damaged,
@@ -308,14 +320,14 @@ fn load_at(dir: &Path, secrets: &impl Secrets) -> Result<Loaded, String> {
             config
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            let Ok(Some(config)) = read_valid(&dir.join(BACKUP)) else {
+            let Some(config) = read_backup(dir)? else {
                 return Ok(Loaded { json: None, status });
             };
             write_config(dir, &pretty(&config)?)?;
             status = Status::Restored;
             config
         }
-        Err(e) => return Err(format!("无法读取配置文件：{e}")),
+        Err(e) => return Err(read_error(e)),
     };
     let legacy = take_keys(&mut config)?;
     let previous = secrets.read()?;
@@ -548,6 +560,43 @@ mod tests {
         fs::write(dir.0.join("config.backup.json"), "坏").unwrap();
         let loaded = load_at(&dir.0, &secrets).unwrap();
         assert!(loaded.json.is_none() && loaded.status == Status::Ok);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unreadable_backup_stops_startup_without_changing_anything() {
+        use std::os::windows::fs::OpenOptionsExt;
+        for damaged in [false, true] {
+            let dir = TempConfig::new();
+            let secrets = FakeSecrets::default();
+            save_at(&dir.0, LEGACY, &secrets).unwrap();
+            let config = dir.0.join("config.json");
+            let backup = dir.0.join("config.backup.json");
+            let saved = fs::read(&backup).unwrap();
+            fs::remove_file(&config).unwrap();
+            if damaged {
+                fs::write(&config, "坏").unwrap();
+            }
+            let lock = fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(&backup)
+                .unwrap();
+            assert!(load_at(&dir.0, &secrets).is_err());
+            assert_eq!(config.exists(), damaged);
+            drop(lock);
+            assert_eq!(fs::read(&backup).unwrap(), saved);
+
+            // 放开后照常恢复，密钥也在。
+            let loaded = load_at(&dir.0, &secrets).unwrap();
+            let expected = if damaged {
+                Status::Recovered
+            } else {
+                Status::Restored
+            };
+            assert_eq!(loaded.status, expected);
+            assert!(loaded.json.unwrap().contains("test-only-text"));
+        }
     }
 
     #[test]

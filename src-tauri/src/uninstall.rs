@@ -1,3 +1,4 @@
+use super::config_store::{BACKUP, FILE};
 use std::{fs, io::ErrorKind, path::Path};
 
 /// 不启动 WebView 或单实例插件，避免卸载清理被转交给正在运行的窗口。
@@ -22,11 +23,18 @@ fn clean(
     caches: &[&Path],
     clear_secrets: impl FnOnce() -> Result<(), String>,
 ) -> Result<(), String> {
-    let json = match fs::read_to_string(data.join("config.json")) {
-        Ok(json) => Some(json),
-        Err(e) if e.kind() == ErrorKind::NotFound => None,
-        Err(_) => return Err("无法读取配置，未清理软件数据。".into()),
-    };
+    // 设置文件不见时看备份里记的收藏库位置，否则重叠保护不起作用。
+    let mut json = None;
+    for file in [FILE, BACKUP] {
+        match fs::read_to_string(data.join(file)) {
+            Ok(text) => {
+                json = Some(text);
+                break;
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(_) => return Err("无法读取配置，未清理软件数据。".into()),
+        }
+    }
     let config: serde_json::Value = json
         .as_deref()
         .map(serde_json::from_str)
@@ -128,6 +136,33 @@ mod tests {
         fs::write(&config, "broken-json").unwrap();
         assert!(clean(&data, &[], || panic!("不应删除凭据")).is_err());
         assert!(config.exists());
+    }
+
+    #[test]
+    fn uninstall_checks_backup_when_config_is_missing() {
+        let temp = super::super::tests::TempVault::new("uninstall-backup");
+        let data = temp.0.join("data");
+        let vault = data.join("vault");
+        fs::create_dir_all(&vault).unwrap();
+        fs::write(vault.join("笔记.md"), "用户笔记").unwrap();
+        let backup = data.join("config.backup.json");
+        for json in [
+            serde_json::json!({"vaultPath":vault}).to_string(),
+            "broken-json".into(),
+        ] {
+            fs::write(&backup, json).unwrap();
+            assert!(clean(&data, &[], || panic!("不应删除凭据")).is_err());
+            assert!(vault.join("笔记.md").exists() && backup.exists());
+        }
+        let outside = temp.0.join("outside");
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(
+            &backup,
+            serde_json::json!({"vaultPath":outside}).to_string(),
+        )
+        .unwrap();
+        clean(&data, &[], || Ok(())).unwrap();
+        assert!(!data.exists() && outside.exists());
     }
 }
 #[test]
