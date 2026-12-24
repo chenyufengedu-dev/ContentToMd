@@ -219,3 +219,14 @@ it('按笔记路径算出领域、所在文件夹和附件的相对写法', () =
   for (const note of ['工作/项目A/会议.md', '工作/周报.md', '散.md'])
     expect(resolveAttachment(note, `${attachmentPrefix(folderOf(note))}附件/2026-12/a.png`)).toBe('附件/2026-12/a.png')
 })
+
+it('笔记在别处换了层级后，仍能找到软件存在最外层的附件', () => {
+  for (const [note, rel] of [
+    ['工作/项目A/会议.md', '../附件/2026-10/封面.png'],
+    ['工作/会议.md', '../../附件/2026-10/封面.png'],
+    ['会议.md', '../../附件/2026-10/封面.png'],
+  ])
+    expect(resolveAttachment(note, rel)).toBe('附件/2026-10/封面.png')
+  // 不是软件按月份存的，照原来的写法找，不改认用户自己的「附件」文件夹
+  expect(resolveAttachment('工作/项目A/会议.md', '../附件/草图.png')).toBe('工作/附件/草图.png')
+})

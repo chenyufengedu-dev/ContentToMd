@@ -179,14 +179,15 @@ fn read_valid(path: &Path) -> std::io::Result<Option<Value>> {
 
 /// 没有备份和内容坏了都算没有可用的备份；一时读不到时报错，不能当成没有，否则重新设置会盖掉它。
 fn read_backup(dir: &Path) -> Result<Option<Value>, String> {
-    match read_valid(&dir.join(BACKUP)) {
+    let path = dir.join(BACKUP);
+    match read_valid(&path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        result => result.map_err(|e| read_error(dir, e)),
+        result => result.map_err(|e| read_error(&path, e)),
     }
 }
 
-fn read_error(dir: &Path, e: std::io::Error) -> String {
-    super::app_file_msg("读取", "设置文件", &dir.join(FILE), e)
+fn read_error(path: &Path, e: std::io::Error) -> String {
+    super::app_file_msg("读取", "设置文件", path, e)
 }
 
 trait Secrets {
@@ -326,7 +327,7 @@ fn load_at(dir: &Path, secrets: &impl Secrets) -> Result<Loaded, String> {
             status = Status::Restored;
             config
         }
-        Err(e) => return Err(read_error(dir, e)),
+        Err(e) => return Err(read_error(&dir.join(FILE), e)),
     };
     // 先读到密钥再写回设置：读不到时什么都不动，下次打开仍会恢复并告诉用户。
     let previous = secrets.read()?;
@@ -483,6 +484,21 @@ mod tests {
         }
     }
     const LEGACY: &str = r#"{"schema":1,"vaultPath":"test-vault","services":{"text":{"model":"test-text","apiKey":"test-only-text"},"vision":{"apiKey":"test-only-vision"},"asr":{"apiKey":""}}}"#;
+
+    #[test]
+    fn an_unreadable_backup_is_named_in_the_error() {
+        let dir = TempConfig::new();
+        // 备份的位置上是个文件夹，读取一定失败，又不算“没有备份”。
+        fs::create_dir(dir.0.join(BACKUP)).unwrap();
+        for damaged in [false, true] {
+            if damaged {
+                fs::write(dir.0.join(FILE), "坏").unwrap();
+            }
+            let error = load_at(&dir.0, &FakeSecrets::default()).err().unwrap();
+            let reason = error.lines().nth(1).unwrap();
+            assert!(reason.contains(BACKUP), "{error}");
+        }
+    }
 
     #[test]
     fn legacy_config_migrates_then_reloads_without_plaintext() {

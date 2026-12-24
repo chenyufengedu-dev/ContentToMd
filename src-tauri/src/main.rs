@@ -2891,7 +2891,14 @@ impl RecycleBatch {
     }
 
     fn move_item(&mut self, path: &Path) -> Result<(), String> {
-        trash::delete(path).map_err(|e| format!("{}\n无法放进回收站：{e}", blocked_msg(path)))
+        trash::delete(path).map_err(|e| {
+            let code = match &e {
+                trash::Error::Os { code, .. } => Some(*code),
+                _ => None,
+            };
+            let why = recycle_text(code, find_file_in_use(path), path.is_dir());
+            format!("{why}\n无法放进回收站：{e}")
+        })
     }
 
     fn finish(self, root: &Path, relative: &str, images: &[String]) -> Option<Vec<String>> {
@@ -3197,10 +3204,32 @@ fn domain_rename_error(from: &Path, to: &Path, e: std::io::Error) -> String {
 /// 改名、删除被系统拒绝时，说清是哪个文件挡住了；查不出来时，两种可能都说。
 #[cfg(windows)]
 fn blocked_msg(path: &Path) -> String {
-    match find_file_in_use(path) {
+    blocked_text(find_file_in_use(path), path.is_dir())
+}
+
+#[cfg(any(windows, test))]
+fn blocked_text(in_use: Option<String>, is_dir: bool) -> String {
+    match in_use {
         Some(name) => format!("「{name}」正被其他程序占用，请关闭后重试。"),
-        None if path.is_dir() => "文件夹可能正被其他程序占用，或没有修改权限。".into(),
+        None if is_dir => "文件夹可能正被其他程序占用，或没有修改权限。".into(),
         None => "文件可能正被其他程序占用，或没有修改权限。".into(),
+    }
+}
+
+/// 移入回收站失败时，只有系统说是占用或没有权限，才让用户去查这两样；网络盘等位置没有回收站，关掉程序也没用。
+#[cfg(any(windows, test))]
+fn recycle_text(code: Option<i32>, in_use: Option<String>, is_dir: bool) -> String {
+    let blocked = matches!(
+        code.map(|code| code as u32),
+        // 系统错误：没有权限、正被占用、部分内容被锁定
+        Some(0x8007_0005 | 0x8007_0020 | 0x8007_0021)
+        // 回收站错误（sherrors.h）：要管理员权限、没有权限、正被占用、只读
+        | Some(0x8027_0002 | 0x8027_0021 | 0x8027_0022 | 0x8027_0027 | 0x8027_0028 | 0x8027_003F)
+    );
+    if blocked || in_use.is_some() {
+        blocked_text(in_use, is_dir)
+    } else {
+        "无法放进回收站，收藏库所在的位置可能不支持回收站。".into()
     }
 }
 
@@ -3887,6 +3916,27 @@ fn domain_rename_names_the_file_that_blocks_it() {
     );
     assert_eq!(error, "文件夹可能正被其他程序占用，或没有修改权限。");
     rename_domain_at(root, "原领域", "新领域", || Ok(())).unwrap();
+}
+
+#[test]
+fn recycle_failures_blame_other_programs_only_when_that_is_the_reason() {
+    let blocked = "文件可能正被其他程序占用，或没有修改权限。";
+    let unsupported = "无法放进回收站，收藏库所在的位置可能不支持回收站。";
+    let text = |code: u32| recycle_text(Some(code as i32), None, false);
+    // 没有权限、正被占用（系统错误和回收站自己的错误各一种写法）
+    for code in [0x8007_0005, 0x8007_0020, 0x8027_0021, 0x8027_0027] {
+        assert_eq!(text(code), blocked, "{code:x}");
+    }
+    // 没有回收站、文件太大、路径太深、找不到回收站
+    for code in [0x8027_0036, 0x8027_0037, 0x8027_0038, 0x8027_003A] {
+        assert_eq!(text(code), unsupported, "{code:x}");
+    }
+    assert_eq!(recycle_text(None, None, true), unsupported);
+    // 只要查到确实有文件被占用，就说是哪个。
+    assert_eq!(
+        recycle_text(None, Some("占用.md".into()), true),
+        "「占用.md」正被其他程序占用，请关闭后重试。"
+    );
 }
 
 #[cfg(windows)]

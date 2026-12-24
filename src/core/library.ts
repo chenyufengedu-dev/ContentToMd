@@ -185,6 +185,9 @@ export function resolveAttachment(notePath: string, rel: string): string {
   if (rel.startsWith('附件/')) return rel
   if (rel.startsWith('./附件/')) return rel.slice(2)
   if (!notePath.includes('/') && rel.startsWith('../附件/')) return rel.slice(3)
+  // 软件的附件都按月份存在最外层；笔记在别处换了层级，链接里的 ../ 会多或少几个
+  const stored = /^(?:\.\.\/)+(附件\/\d{4}-\d{2}\/.+)$/.exec(rel)?.[1]
+  if (stored && !stored.split('/').includes('..')) return stored
   const parts = notePath.split('/').slice(0, -1)
   for (const seg of rel.split(/[\\/]/)) {
     if (seg === '..') {

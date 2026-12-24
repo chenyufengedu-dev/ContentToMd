@@ -484,9 +484,9 @@ async function showVideo() {
   setComparing(false)
   videoPanel.value = true
   const edit = props.edit
-  if (edit?.meta.video && !videoUrl.value && !videoLoadError.value) {
+  if (edit && savedVideo.value && !videoUrl.value && !videoLoadError.value) {
     try {
-      const path = resolveAttachment(edit.path, edit.meta.video)
+      const path = resolveAttachment(edit.path, savedVideo.value)
       videoRead ??= readVideoAttachment(notesRoot(props.config), path, videoLoading.signal)
       const blob = await videoRead
       if (!disposed && !videoUrl.value) videoUrl.value = URL.createObjectURL(blob)
@@ -573,6 +573,8 @@ const pics = reactive([...(props.job.images ?? [])])
 let savedImages = props.edit?.images.map((img) => ({ ...img })) ?? []
 let savedCrops = pics.map((p) => (p.crop ? { ...p.crop } : null))
 let savedCover = props.edit?.meta.cover ?? ''
+let savedTranscript = props.edit?.meta.transcript
+const savedVideo = ref(props.edit?.meta.video)
 let savedFileContent = props.edit?.originalText ?? ''
 let savedFrontmatterText = props.edit?.meta.originalText
 let savedFrontmatterDraft = props.edit?.meta.originalDraft
@@ -848,7 +850,8 @@ async function loadInlineImage(src: string, wiki = false) {
     throw new Error('图片未加载')
   }
   const root = notesRoot(props.config)
-  const path = wiki ? src : resolveAttachment(props.edit.path, imageFilePath(src))
+  const opened = resolveAttachment(openedPath, imageFilePath(src))
+  const path = wiki ? src : opened.startsWith('附件/') ? opened : resolveAttachment(props.edit.path, imageFilePath(src))
   try {
     const blob =
       !wiki && path.startsWith('附件/')
@@ -1092,9 +1095,20 @@ function editorBody() {
     lastBody = { doc: current.state.doc, markdown: serializePreservingBlocks(current, blockBaseline) }
   return lastBody.markdown
 }
+/** 附件在收藏库最外层，链接要按笔记所在的层级写；别处的文件和还没存的新图不动 */
+function attachmentLink(notePath: string, path: string, prefix: string) {
+  if (inlineImages.has(path)) return path
+  const asset = resolveAttachment(notePath, path)
+  return asset.startsWith('附件/') ? `${prefix}${asset}` : path
+}
+/** 编辑器里的附件链接一直按打开时的位置写，保存后换了层级，导出时要改成现在的写法 */
+const openedPath = props.edit?.path ?? ''
 function bodyToSave() {
   const current = editorBody()
-  return current === originalEditorBody ? originalBody : current
+  if (current === originalEditorBody) return originalBody
+  const prefix = attachmentPrefix(folderOf(props.edit?.path ?? ''))
+  if (prefix === attachmentPrefix(folderOf(openedPath))) return current
+  return rebaseBodyAttachments(current, (path) => attachmentLink(openedPath, path, prefix))
 }
 function onSourceInput() {
   bodyTick.value++
@@ -1576,6 +1590,8 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
     ...e.meta,
     domain,
     cover: savedCover,
+    video: savedVideo.value,
+    transcript: savedTranscript,
     source: sourceLink.value,
     originalText: savedFrontmatterText,
     originalDraft: savedFrontmatterDraft,
@@ -1636,11 +1652,7 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
     const prefix = attachmentPrefix(destination)
     if (!folder || prefix !== oldPrefix) {
       // 另存或移动后，软件管理的附件路径随笔记的目录层级调整。
-      const link = (relative: string) => {
-        if (inlineImages.has(relative)) return relative
-        const asset = resolveAttachment(e.path, relative)
-        return asset.startsWith('附件/') ? `${prefix}${asset}` : relative
-      }
+      const link = (relative: string) => attachmentLink(e.path, relative, prefix)
       meta.cover = link(meta.cover)
       if (meta.video) meta.video = link(meta.video)
       if (meta.transcript) meta.transcript = link(meta.transcript)
@@ -1754,6 +1766,8 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
     savedImages = images
     savedCrops = submittedCrops
     savedCover = meta.cover
+    savedVideo.value = meta.video
+    savedTranscript = meta.transcript
     if (form.title.trim() === title) form.title = submitted.title
     savedTitle.value = submitted.title
     renamed.value = false
@@ -2248,7 +2262,7 @@ onBeforeUnmount(() => {
           属性信息
         </button>
         <button
-          v-if="job.type === '视频' && (videoFile || edit?.meta.video || savedImages.length)"
+          v-if="job.type === '视频' && (videoFile || savedVideo || savedImages.length)"
           role="tab"
           class="tab"
           :aria-selected="videoPanel"
@@ -2463,7 +2477,7 @@ onBeforeUnmount(() => {
               {{
                 videoLoadError
                   ? '无法读取原视频。'
-                  : edit?.meta.video
+                  : savedVideo
                     ? '正在读取原视频。'
                     : '未保留原视频，只可查看已截取的画面。'
               }}
@@ -2675,17 +2689,17 @@ onBeforeUnmount(() => {
                   <input ref="attachmentPicker" type="file" multiple hidden @change="pickAttachments" />
                 </div>
                 <ul
-                  v-if="edit.meta.video || savedAttachments.length || pendingAttachments.length"
+                  v-if="savedVideo || savedAttachments.length || pendingAttachments.length"
                   class="facts note-attachments"
                 >
-                  <li v-if="edit.meta.video">
+                  <li v-if="savedVideo">
                     <Video :size="16" aria-hidden="true" />
                     <button
                       class="attachment-name attachment-open"
-                      :title="edit.meta.video.split('/').pop()"
-                      @click="openNoteAttachment(edit.meta.video)"
+                      :title="savedVideo.split('/').pop()"
+                      @click="openNoteAttachment(savedVideo)"
                     >
-                      {{ edit.meta.video.split('/').pop() }}
+                      {{ savedVideo.split('/').pop() }}
                     </button>
                     <span class="attachment-status">原视频</span>
                   </li>

@@ -135,7 +135,7 @@ async function mount(
       image_texts: imageTexts,
     },
   }
-  const edit: EditInfo = {
+  const edit: EditInfo = reactive({
     originalText: '打开时完整文件',
     path: '为人处世/旧标题.md',
     stem: editStem,
@@ -153,7 +153,7 @@ async function mount(
     images: pictures?.saved ?? [],
     missing: 0,
     ...editExtra,
-  }
+  })
   const dirty = vi.fn()
   const saved = vi.fn()
   const back = vi.fn()
@@ -179,6 +179,9 @@ async function mount(
     onFileConflict: fileConflict,
     onAcceptVersion: acceptVersion,
     onRemove: remove,
+    // 和笔记页一样：保存后笔记的位置跟着变
+    onUpdated: (path: string, originalText: string) =>
+      Object.assign(edit, { path, originalText, stem: path.split('/').pop()!.replace(/\.md$/i, '') }),
     onConfigChanged: (next: typeof config) => Object.assign(config, next),
   }
   let controller: InstanceType<typeof ConfirmPage> | null = null
@@ -231,6 +234,7 @@ async function mount(
     job,
     config,
     overwriteFile: (text: string, id: string) => controller?.overwriteFile(text, id),
+    saveCopy: () => controller?.saveCopy(),
     discardRecovery: () => {
       if (!controller) throw new Error('确认页已卸载')
       return controller.discardRecovery()
@@ -2122,6 +2126,70 @@ it.each([
   expect(text).toContain(`${prefix}顶图.png`)
   expect(text).toContain(`(${prefix}正文图.png)`)
   if (folder === '其他') expect(text).not.toContain('../../')
+})
+
+it.each([
+  ['只改标题', false, false],
+  ['改正文', true, false],
+  ['另存到别的领域后改正文', true, true],
+])('子文件夹里的笔记换领域后接着保存（%s），附件链接仍按新位置写', async (_, editBody, copy) => {
+  editExtra = { path: '为人处世/项目A/旧标题.md' }
+  const old = '../../附件/2026-10/'
+  const view = await mount(
+    `第一段\n\n正文 ![图](${old}正文图.png)\n\n[资料](${old}资料.pdf)`,
+    true,
+    {
+      files: [{ file: new File(['x'], '画面.png', { type: 'image/png' }), noteImageIndex: 0, crop: null }],
+      saved: [{ path: `${old}画面.png`, caption: '画面' }],
+    },
+    undefined,
+    undefined,
+    '',
+    '视觉收藏',
+    '视频',
+    undefined,
+    undefined,
+    undefined,
+    `${old}会议.mp4`,
+  ).finally(() => (editExtra = {}))
+  await chooseDomain(view.root, '其他')
+  vi.mocked(saveNote).mockImplementation(async (_root, _from, folder, stem) => `${folder}/${stem}.md`)
+  vi.mocked(writeNote).mockImplementation(async (_root, folder, stem) => `${folder}/${stem}.md`)
+  if (copy) await view.saveCopy()
+  else view.save.click()
+  await view.flush()
+  expect(copy ? writeNote : saveNote).toHaveBeenCalledOnce()
+  vi.mocked(saveNote).mockClear()
+  // 不关页面就能找到原视频，换了写法的画面缩略图也还在
+  const tab = (name: string) =>
+    [...view.root.querySelectorAll<HTMLButtonElement>('.tab')].find((item) => item.textContent?.trim() === name)!
+  tab('视频画面').click()
+  await view.flush()
+  expect(vi.mocked(readVideoAttachment).mock.calls[0]?.[1]).toBe('附件/2026-10/会议.mp4')
+  expect(view.root.querySelector('.video-frame img')).not.toBeNull()
+  tab('属性信息').click()
+  await nextTick()
+  view.root.querySelector<HTMLButtonElement>('.attachment-open')!.click()
+  await view.flush()
+  expect(vi.mocked(openNote).mock.calls.at(-1)?.[1]).toBe('附件/2026-10/会议.mp4')
+
+  if (editBody) {
+    // 连同带图片、链接的两段一起改，都要重新生成
+    const doc = view.editor!.state.doc
+    let tr = view.editor!.state.tr
+    const starts: number[] = []
+    doc.forEach((_node, offset) => starts.push(offset + 1))
+    for (const at of starts.reverse()) tr = tr.insertText('新', at)
+    view.editor!.view.dispatch(tr)
+    await view.flush()
+  } else await view.setTitle('新标题')
+  view.save.click()
+  await view.flush()
+  expect(saveNote).toHaveBeenCalledOnce()
+  const text = decodeURIComponent(vi.mocked(saveNote).mock.calls[0][4])
+  for (const name of ['正文图.png', '资料.pdf', '画面.png', '会议.mp4'])
+    expect(text).toMatch(new RegExp(`(?<!/)\\.\\./附件/2026-10/${name}`))
+  expect(text).not.toContain('../../')
 })
 
 it('自动裁剪过的截图同时保存完整原图，笔记里记下位置，以后能恢复', async () => {
