@@ -1,3 +1,6 @@
+# 文字文件在 Windows 上也保持 LF，否则内容没变也显示已修改，还会让提示词测试失败
+* text=auto eol=lf
+
 # 明确标记二进制资源，防止 Git 换行转换破坏字体或图片
 *.woff2 binary
 *.woff binary
