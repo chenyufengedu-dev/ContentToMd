@@ -156,8 +156,8 @@ export const loadOnboarding = () => invoke<OnboardingState>('load_onboarding')
 export const saveOnboarding = (state: OnboardingState) => invoke<void>('save_onboarding', { state })
 export const defaultCollectionFolder = (create = false) => invoke<string>('default_collection_folder', { create })
 
-/** recovered：设置文件坏了，已换成上次可用的一份；damaged：没有可用的备份 */
-export type LoadedConfig = { json: string | null; status: 'ok' | 'recovered' | 'damaged' }
+/** recovered：设置文件坏了，已换成上次可用的一份；restored：设置文件不见了，已用上次可用的一份补回；damaged：没有可用的备份 */
+export type LoadedConfig = { json: string | null; status: 'ok' | 'recovered' | 'restored' | 'damaged' }
 export const loadConfigJson = () => invoke<LoadedConfig>('load_config')
 export const resetConfig = () => invoke<void>('reset_config')
 export const openDataFolder = (logs = false) => invoke<void>('open_data_folder', { logs })

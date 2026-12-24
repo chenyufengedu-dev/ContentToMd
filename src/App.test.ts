@@ -470,6 +470,11 @@ it('设置损坏时换用上次可用的设置，并提示放回了改名中断�
   expect(document.querySelector('[data-test="home"]')).not.toBeNull()
   app?.unmount()
 
+  vi.mocked(loadConfigJson).mockResolvedValueOnce(loaded(JSON.stringify(config), 'restored'))
+  await mount()
+  expect(current.value?.text).toBe('找不到设置文件，已恢复上次可用的设置。')
+  app?.unmount()
+
   vi.mocked(restoreRenamedNotes).mockResolvedValueOnce(2)
   vi.mocked(loadConfigJson).mockResolvedValueOnce(loaded(JSON.stringify(config)))
   await mount()

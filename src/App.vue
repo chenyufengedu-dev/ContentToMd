@@ -541,6 +541,7 @@ async function start() {
       return
     }
     if (status === 'recovered') toast('设置文件已损坏，已恢复上次可用的设置。')
+    if (status === 'restored') toast('找不到设置文件，已恢复上次可用的设置。')
     let loadedConfig = parseConfig(json)
     onboardingState.value = await loadOnboarding()
     showOnboarding.value = json === null && !onboardingState.value.finished

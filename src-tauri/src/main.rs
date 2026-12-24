@@ -3104,6 +3104,53 @@ fn note_with_domain(text: &str, domain: &str) -> Result<String, String> {
     Ok(updated)
 }
 
+/// Windows 上文件夹里有文件开着就不能改名，系统却和没有权限报同一个错误，所以要自己找是哪个文件。
+#[cfg(windows)]
+fn domain_rename_error(from: &Path, to: &Path, e: std::io::Error) -> String {
+    if e.kind() != std::io::ErrorKind::PermissionDenied && !in_use(&e) {
+        return io_msg(to, e);
+    }
+    match find_file_in_use(from) {
+        Some(name) => format!("「{name}」正被其他程序占用，请关闭后重试。"),
+        None => "文件夹可能正被其他程序占用，或没有修改权限。".into(),
+    }
+}
+
+#[cfg(not(windows))]
+fn domain_rename_error(_from: &Path, to: &Path, e: std::io::Error) -> String {
+    io_msg(to, e)
+}
+
+#[cfg(windows)]
+fn in_use(e: &std::io::Error) -> bool {
+    e.raw_os_error() == Some(32)
+}
+
+/// 逐个要求独占打开，被拒绝的就是正被占用的文件。只打开，不读写内容。
+#[cfg(windows)]
+fn find_file_in_use(dir: &Path) -> Option<String> {
+    use std::os::windows::fs::OpenOptionsExt;
+    for entry in fs::read_dir(dir).ok()?.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            if let Some(name) = find_file_in_use(&entry.path()) {
+                return Some(name);
+            }
+        } else if kind.is_file()
+            && fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(entry.path())
+                .is_err_and(|e| in_use(&e))
+        {
+            return Some(entry.file_name().to_string_lossy().into_owned());
+        }
+    }
+    None
+}
+
 fn rename_domain_at(
     root: &std::path::Path,
     old: &str,
@@ -3140,7 +3187,7 @@ fn rename_domain_at(
     if !metadata.is_dir() || metadata.file_type().is_symlink() {
         return Err("原领域不是普通文件夹。".into());
     }
-    publish_new_file(&from, &to).map_err(|e| io_msg(&to, e))?;
+    publish_new_file(&from, &to).map_err(|e| domain_rename_error(&from, &to, e))?;
     if let Err(error) = persist() {
         publish_new_file(&to, &from).map_err(|e| {
             let notice = format!("无法将文件夹移回「{}」", from.display());
@@ -3584,6 +3631,41 @@ fn domain_rename_keeps_config_and_other_notes_when_one_file_is_locked() {
         .contains("新领域"));
     assert!(!root.join("原领域").exists());
     drop(lock);
+}
+
+#[cfg(windows)]
+#[test]
+fn domain_rename_names_the_file_that_blocks_it() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let vault = tempfile::tempdir().unwrap();
+    let root = vault.path();
+    fs::create_dir_all(root.join("原领域/子文件夹")).unwrap();
+    fs::write(root.join("原领域/可写.md"), "内容").unwrap();
+    let path = root.join("原领域/子文件夹/占用.md");
+    fs::write(&path, "原先").unwrap();
+    // 0：不许别人读写；7：别人都能用，文件夹照样改不了名
+    for share in [0, 7] {
+        let lock = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(share)
+            .open(&path)
+            .unwrap();
+        let error =
+            rename_domain_at(root, "原领域", "新领域", || panic!("不应提交配置")).unwrap_err();
+        assert_eq!(error, "「占用.md」正被其他程序占用，请关闭后重试。");
+        drop(lock);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "原先");
+        assert!(!root.join("新领域").exists());
+    }
+
+    // 查不出是哪个文件时，两种可能都说。
+    let error = domain_rename_error(
+        &root.join("原领域"),
+        &root.join("新领域"),
+        std::io::Error::from_raw_os_error(5),
+    );
+    assert_eq!(error, "文件夹可能正被其他程序占用，或没有修改权限。");
+    rename_domain_at(root, "原领域", "新领域", || Ok(())).unwrap();
 }
 
 #[test]

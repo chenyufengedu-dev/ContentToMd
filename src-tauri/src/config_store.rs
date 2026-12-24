@@ -111,6 +111,8 @@ pub enum Status {
     Ok,
     /// 设置文件坏了，已换成上次可用的一份
     Recovered,
+    /// 设置文件不见了，已用上次可用的一份补回
+    Restored,
     /// 设置文件坏了，也没有可用的备份
     Damaged,
 }
@@ -306,7 +308,12 @@ fn load_at(dir: &Path, secrets: &impl Secrets) -> Result<Loaded, String> {
             config
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Loaded { json: None, status })
+            let Ok(Some(config)) = read_valid(&dir.join(BACKUP)) else {
+                return Ok(Loaded { json: None, status });
+            };
+            write_config(dir, &pretty(&config)?)?;
+            status = Status::Restored;
+            config
         }
         Err(e) => return Err(format!("无法读取配置文件：{e}")),
     };
@@ -522,6 +529,25 @@ mod tests {
         let loaded = load_at(&dir.0, &secrets).unwrap();
         assert!(loaded.json.is_none() && loaded.status == Status::Ok);
         assert!(dir.0.join("config.damaged-5.json").is_file());
+    }
+
+    #[test]
+    fn missing_config_is_restored_from_backup_with_keys() {
+        let dir = TempConfig::new();
+        let secrets = FakeSecrets::default();
+        save_at(&dir.0, LEGACY, &secrets).unwrap();
+        fs::remove_file(dir.0.join("config.json")).unwrap();
+        let loaded = load_at(&dir.0, &secrets).unwrap();
+        assert_eq!(loaded.status, Status::Restored);
+        let json = loaded.json.unwrap();
+        assert!(json.contains("test-vault") && json.contains("test-only-text"));
+        assert_eq!(load_at(&dir.0, &secrets).unwrap().status, Status::Ok);
+
+        // 备份也不能用时，照旧当作还没有设置过。
+        fs::remove_file(dir.0.join("config.json")).unwrap();
+        fs::write(dir.0.join("config.backup.json"), "坏").unwrap();
+        let loaded = load_at(&dir.0, &secrets).unwrap();
+        assert!(loaded.json.is_none() && loaded.status == Status::Ok);
     }
 
     #[test]
