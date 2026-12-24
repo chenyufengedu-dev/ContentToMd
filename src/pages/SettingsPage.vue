@@ -886,6 +886,8 @@ const newDomain = ref('')
 const domainError = ref<string | null>(null)
 const editingId = ref<number | null>(null)
 const editingName = ref('')
+/** 在领域列表的 v-for 里，所以是数组；同时只有一个 */
+const renameInput = ref<HTMLInputElement[]>()
 
 async function addDomain() {
   if (domainBusy.value || saving.value) return
@@ -940,6 +942,7 @@ function startRename(id: number, name: string) {
   editingId.value = id
   editingName.value = name
   domainError.value = null
+  void nextTick(() => renameInput.value?.[0]?.focus())
 }
 
 async function finishRename() {
@@ -1517,7 +1520,7 @@ onMounted(() => {
       <ul class="domains" :inert="domainBusy || saving">
         <li v-for="d in draft.domains" :key="d.id">
           <template v-if="editingId === d.id">
-            <input v-model="editingName" @keyup.enter="finishRename" @keyup.esc="editingId = null" />
+            <input ref="renameInput" v-model="editingName" @keyup.enter="finishRename" @keyup.esc="editingId = null" />
             <button v-press class="link" @click="finishRename">确定</button>
             <button v-press class="link" @click="editingId = null">取消</button>
           </template>

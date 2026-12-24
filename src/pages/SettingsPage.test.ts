@@ -759,6 +759,8 @@ it('领域改名失败保留旧配置，成功后才更新名称', async () => {
   }
   await click(root, '为人处世')
   const field = root.querySelector<HTMLInputElement>('.domains input')!
+  // 点了领域名就能直接打字
+  expect(document.activeElement).toBe(field)
   field.value = '读书笔记'
   field.dispatchEvent(new Event('input', { bubbles: true }))
   vi.mocked(renameDomain).mockRejectedValueOnce(new Error('目标已存在'))
