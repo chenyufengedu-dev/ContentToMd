@@ -476,6 +476,23 @@ it('设置损坏时换用上次可用的设置，并提示放回了改名中断�
   expect(current.value?.text).toBe('已恢复上次领域改名时中断的笔记。')
 })
 
+it('启动时发出的提示会真的显示出来', async () => {
+  // jsdom 没有 popover，浮层没打开时用户看不到提示，只看文字查不出来。
+  const showPopover = vi.fn()
+  Object.assign(HTMLElement.prototype, { showPopover, hidePopover: vi.fn() })
+  try {
+    const config = { ...defaultConfig(), vaultPath: '/tmp/临时库' }
+    vi.mocked(loadConfigJson).mockResolvedValueOnce(loaded(JSON.stringify(config), 'recovered'))
+    await mount()
+    expect(document.querySelector('.toast')?.textContent).toContain('设置文件已损坏，已恢复上次可用的设置。')
+    expect(showPopover).toHaveBeenCalled()
+    expect(document.querySelectorAll('.toast-host')).toHaveLength(1)
+  } finally {
+    Reflect.deleteProperty(HTMLElement.prototype, 'showPopover')
+    Reflect.deleteProperty(HTMLElement.prototype, 'hidePopover')
+  }
+})
+
 it('设置损坏又没有备份时，可以打开文件夹或重新设置，标题栏一直在', async () => {
   vi.mocked(loadConfigJson).mockResolvedValueOnce(loaded(null, 'damaged'))
   await mount()

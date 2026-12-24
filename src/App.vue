@@ -641,7 +641,6 @@ async function markCelebrated() {
     >
       <p>收藏库里的笔记不受影响。重新设置后，需要再次选择收藏库并填写密钥。</p>
     </NoticeDialog>
-    <ToastHost />
   </template>
   <template v-else-if="config">
     <TitleBar :page="page" :only-settings="false" :hide-navigation="showOnboarding" @navigate="navigate" />
@@ -724,7 +723,6 @@ async function markCelebrated() {
       @played="markCelebrated"
       @finished="celebrationPending = false"
     />
-    <ToastHost :below-search="page === 'library' && !notePath" />
     <TooltipHost />
     <UnsavedDialog
       v-if="askSettings"
@@ -795,6 +793,8 @@ async function markCelebrated() {
       <p>{{ DISCARD_WARNING }}</p>
     </NoticeDialog>
   </template>
+  <!-- 一直挂着：读取设置时就可能发出提示，那时页面还没出来 -->
+  <ToastHost :below-search="page === 'library' && !notePath" />
 </template>
 
 <style scoped>
