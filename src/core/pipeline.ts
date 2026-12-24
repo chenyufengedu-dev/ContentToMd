@@ -154,13 +154,19 @@ export interface Job {
   /** 整理时 AI 已经生成的文字（去掉了格式），处理中的预览框一个字一个字显示 */
   preview?: string
   /** 长文分块精修时已经精修好的块（按块号），失败重试时只补没做完的；整理完成后清掉 */
-  chunkResults?: Record<number, { draft: NoteDraft; domainFallback: boolean } | 'skip'>
-  /** 这些块是怎么切的：每块约多少字，以及各块的实际字数。切法变了，已做好的块就不能再用 */
-  chunkPlan?: { target: number; sizes: number[] }
+  chunkResults?: Record<number, ChunkResult>
+  /**
+   * 这些块是怎么切的：每块约多少字，以及各块的实际字数。切法变了，已做好的块就不能再用。
+   * halves：装不下又拆开的块，按「第 2/3 段」这样的名字记下已经做好的前几份
+   */
+  chunkPlan?: { target: number; sizes: number[]; halves?: Record<string, ChunkResult[]> }
   organizePrompt?: string
   /** 导入笔记（F38）：笔记自带的标题、标签、关键词，AI 只补缺的 */
   imported?: ImportedFacts
 }
+
+/** 长文里一段的整理结果；skip 是这一段没有符合要求的内容 */
+type ChunkResult = { draft: NoteDraft; domainFallback: boolean } | 'skip'
 
 export const COST_MISSED = '已发出的请求可能产生费用，未计入估算。'
 
@@ -815,8 +821,6 @@ const CHUNK_HEADINGS =
 /** 输出被截断时，材料至少这么长才拆小重做；更短还被截断，说明问题不在长度 */
 const SPLIT_MIN = 800
 
-type ChunkResult = { draft: NoteDraft; domainFallback: boolean } | 'skip'
-
 const union = (parts: NoteDraft[], key: 'tags' | 'keywords', max: number) =>
   [...new Set(parts.flatMap((p) => p[key]))].slice(0, max)
 
@@ -841,8 +845,12 @@ async function organizeInChunks(
   const reference = supplement.slice(0, REFINE_SINGLE_MAX)
   // 失败后重试：已经做好的块留着，只补没做完的（内容或切法变了时从头来）
   const sizes = chunks.map((chunk) => chunk.length)
-  if (!job.chunkResults || job.chunkPlan?.sizes.join() !== sizes.join()) job.chunkResults = {}
-  job.chunkPlan = { target, sizes }
+  if (!job.chunkResults || job.chunkPlan?.sizes.join() !== sizes.join()) {
+    job.chunkResults = {}
+    job.chunkPlan = undefined
+  }
+  const halves = job.chunkPlan?.halves ?? {}
+  job.chunkPlan = { target, sizes, halves }
   const results = job.chunkResults
   const request = extra.request?.trim()
   const chunkSystem = request
@@ -851,7 +859,32 @@ async function organizeInChunks(
     : system
   const ownPrompt = !usesDefaultPrompt(ctx.prompts, '原文精修') || !usesDefaultPrompt(ctx.prompts, '_通用')
 
+  /** 一段的输出装不下时对半拆开做；做好的先记下，后面的失败了，重试时不用再付一次钱 */
+  async function organizeHalves(texts: string[], label: string): Promise<ChunkResult> {
+    const kept = (halves[label] ??= [])
+    for (let i = kept.length; i < texts.length; i++) {
+      kept.push(await organizePart(texts[i], `${label}（${i + 1}/${texts.length}）`))
+      ctx.onUpdate()
+    }
+    const parts = kept.filter((part) => part !== 'skip')
+    if (!parts.length) return 'skip'
+    const drafts = parts.map((p) => p.draft)
+    return {
+      draft: {
+        ...drafts[0],
+        tags: union(drafts, 'tags', 8),
+        keywords: union(drafts, 'keywords', 12),
+        summary: drafts.map((d) => d.summary).join(''),
+        body: drafts.map((d) => d.body).join('\n\n'),
+      },
+      domainFallback: parts[0].domainFallback,
+    }
+  }
+
   async function organizePart(text: string, label: string, preview?: typeof onText): Promise<ChunkResult> {
+    const split = () => splitTextChunks(text, Math.ceil(text.length / 2))
+    // 上次已经知道整段装不下，接着做拆开的
+    if (halves[label]) return organizeHalves(split(), label)
     let instruction = chunkSystem
     const user = buildUserMessage(
       `${sourceDesc(job)}，长文的${label}，只${refining ? '精修' : '整理'}这一段。保留材料中的称呼和术语，不猜前文，不补开场或结尾。摘要和标题按本段写${refining && !ownPrompt ? CHUNK_HEADINGS : ''}`,
@@ -872,26 +905,10 @@ async function organizeInChunks(
         return { draft, domainFallback }
       } catch (e) {
         if (isAppError(e, 'truncated') && text.length >= SPLIT_MIN) {
-          const halves = splitTextChunks(text, Math.ceil(text.length / 2))
+          const texts = split()
           // 拆不小就不再重试，免得一直花钱。
-          if (halves.some((half) => half.length >= text.length)) throw e
-          const parts: Exclude<ChunkResult, 'skip'>[] = []
-          for (const [i, half] of halves.entries()) {
-            const part = await organizePart(half, `${label}（${i + 1}/${halves.length}）`)
-            if (part !== 'skip') parts.push(part)
-          }
-          if (!parts.length) return 'skip'
-          const drafts = parts.map((p) => p.draft)
-          return {
-            draft: {
-              ...drafts[0],
-              tags: union(drafts, 'tags', 8),
-              keywords: union(drafts, 'keywords', 12),
-              summary: drafts.map((d) => d.summary).join(''),
-              body: drafts.map((d) => d.body).join('\n\n'),
-            },
-            domainFallback: parts[0].domainFallback,
-          }
+          if (texts.some((half) => half.length >= text.length)) throw e
+          return organizeHalves(texts, label)
         }
         if (!isAppError(e, 'format') || attempt >= 1) throw e
       }

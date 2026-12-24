@@ -854,6 +854,26 @@ it('连续导入按批次保序，坏图不占 12 张额度', async () => {
   expect(root.textContent).toContain('坏图.png')
   expect(root.textContent).toContain('追加-12.png')
 })
+it('长文的一段拆成两半后，做好一半就存进草稿，不等整条做完', async () => {
+  const { root, pick } = await mount()
+  pick('原文.txt')
+  await flush()
+  vi.mocked(runJob).mockImplementationOnce(async (job, ctx) => {
+    ctx.onUpdate()
+    const before = vi.mocked(saveDraft).mock.calls.length
+    job.chunkPlan = { target: 3000, sizes: [2, 2], halves: { '第 1/2 段': ['skip'] } }
+    ctx.onUpdate()
+    expect(saveDraft).toHaveBeenCalledTimes(before + 1)
+    ctx.onUpdate()
+    expect(saveDraft).toHaveBeenCalledTimes(before + 1)
+    const { AppError } = await import('../core/errors')
+    throw new AppError('cancelled', '已取消')
+  })
+  root.querySelector<HTMLButtonElement>('.start')!.click()
+  await vi.waitFor(() => expect(runJob).toHaveBeenCalledTimes(1))
+  await vi.waitFor(() => expect(root.querySelector<HTMLButtonElement>('.start')?.disabled).toBe(false))
+  await expect(vi.mocked(runJob).mock.results[0].value).rejects.toMatchObject({ code: 'cancelled' })
+})
 it.each(['request', 'source', 'unchanged'] as const)('重新开始时按 %s 判断是否重用整理结果', async (change) => {
   const { root, pick } = await mount()
   pick('原文.txt')

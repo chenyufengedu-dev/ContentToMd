@@ -286,4 +286,32 @@ describe('长文精修失败后重试', () => {
     expect(resumed.draft?.tags).toEqual(['标签1', '标签2', '标签3'])
     expect(resumed.draft?.body.indexOf('正文3')).toBeGreaterThan(resumed.draft!.body.indexOf('正文2'))
   })
+
+  it('拆成两半的段，后一半失败时前一半留着；重试只补后一半，也不再整段发一次', async () => {
+    const asked: string[] = []
+    let failing = true
+    const fetch: Fetch = async (_url, init) => {
+      const msg = JSON.parse(String(init?.body)).messages[1].content as string
+      if (msg.includes('各段的标题和摘要')) return reply({ ...AI_RESULT, body: '' })
+      const label = /长文的([^，]+)，/.exec(msg)![1]
+      const material = /<<<材料开始>>>\n([\s\S]*)\n<<<材料结束>>>/.exec(msg)![1]
+      asked.push(label)
+      // 第 2 段装不下，它的后一半也装不下，要拆两次
+      if (label === '第 2/3 段' || label === '第 2/3 段（2/2）')
+        return new Response(
+          JSON.stringify({ choices: [{ message: { content: '{"body":"' }, finish_reason: 'length' }] }),
+        )
+      if (failing && label === '第 2/3 段（2/2）（2/2）') return new Response('', { status: 422 })
+      return reply({ ...AI_RESULT, body: material })
+    }
+    const job = newTextJob('长文.pdf', LONG, '原文精修', '文档')
+    await expect(runJob(job, ctx(fetch))).rejects.toMatchObject({ code: 'rejected' })
+    expect(asked).toContain('第 2/3 段（2/2）（1/2）')
+    asked.length = 0
+    failing = false
+    const { job: resumed } = fromDraft(JSON.parse(JSON.stringify(toDraft(job).data)), {})
+    await runJob(resumed, ctx(fetch))
+    expect(asked).toEqual(['第 2/3 段（2/2）（2/2）'])
+    expect(resumed.draft?.body.replace(/\s/g, '')).toBe(LONG.replace(/\s/g, ''))
+  })
 })

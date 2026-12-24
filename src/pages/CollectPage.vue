@@ -1123,6 +1123,7 @@ async function run(useDefault = false) {
       current.steps.filter((s) => s.status === 'done').length,
       current.transcribedChunks?.length ?? 0,
       Object.keys(current.chunkResults ?? {}).length,
+      Object.values(current.chunkPlan?.halves ?? {}).flat().length,
     ].join('/')
   }
   let lastProgress = completedParts()
