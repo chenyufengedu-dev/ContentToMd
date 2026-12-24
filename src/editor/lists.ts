@@ -8,18 +8,19 @@ import type {
 } from '@tiptap/core'
 import { BulletList, ListItem, OrderedList, TaskList } from '@tiptap/extension-list'
 import { Lexer, Marked, Tokenizer } from 'marked'
-import { alignListIndent, dropGuard } from './listIndent'
+import { alignListIndent, dropGuard, dropGuards, guardCodeTabs } from './listIndent'
 
 /** 「- 」后面没有内容也是一个空的列表项（Obsidian 这样写），marked 只认不带空格的「-」，会当成普通文字 */
 export function createMarked() {
   const marked = new Marked({
     tokenizer: {
       list(src) {
-        const head = /^( {0,3}[-+*])[ \t](?=\n|$)/.exec(src)
-        if (!head) return false
-        const token = Tokenizer.prototype.list.call(this, head[1] + src.slice(head[0].length))
+        if (!/^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]|\n|$)/.test(src)) return false
+        const text = guardCodeTabs(src)
+        const head = /^( {0,3}[-+*])[ \t](?=\n|$)/.exec(text)
+        const token = Tokenizer.prototype.list.call(this, head ? head[1] + text.slice(head[0].length) : text)
         if (!token) return false
-        return { ...token, raw: head[0] + token.raw.slice(head[1].length) }
+        return head ? { ...token, raw: head[0] + token.raw.slice(head[1].length) } : token
       },
     },
   })
@@ -92,7 +93,8 @@ function tokenizeAligned(
 ) {
   if (!item.test(src)) return undefined
   const { lines, from } = alignListIndent(src, item, step)
-  const token = tokenizer.tokenize(lines.join('\n'), tokens, lexer) as MarkdownToken | undefined
+  const inner = { ...lexer, blockTokens: (text: string) => lexer.blockTokens(dropGuards(text)) }
+  const token = tokenizer.tokenize(lines.join('\n'), tokens, inner) as MarkdownToken | undefined
   if (!token) return undefined
   const count = token.raw!.replace(/\n$/, '').split('\n').length
   const raw = src

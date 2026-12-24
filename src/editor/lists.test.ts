@@ -535,6 +535,42 @@ describe('混着套的列表里，后面的内容不丢', () => {
     expect(shape(editor)).toContain('listItem(paragraph("甲"))), paragraph("正文")')
   })
 
+  it.each([
+    ['圆点', '- 甲\n  ```\n  \t码\n  前\t后\n  ```\n- 戊'],
+    ['圆点（Tab 缩进）', '- 甲\n\t```\n\t\t码\n\t前\t后\n\t```\n- 戊'],
+    ['圆点符号后面', '- ```\n  \t码\n  前\t后\n  ```\n- 戊'],
+    ['两层圆点', '- 上级\n  - 甲\n    ```\n    \t码\n    前\t后\n    ```\n- 戊'],
+    ['两层圆点（Tab 缩进）', '- 上级\n\t- 甲\n\t\t```\n\t\t\t码\n\t\t前\t后\n\t\t```\n- 戊'],
+    ['圆点子项后面的上一层', '- 上级\n  - 子\n\n  ```\n  \t码\n  前\t后\n  ```\n- 戊'],
+    ['编号里的圆点', '1. 上级\n   - 甲\n     ```\n     \t码\n     前\t后\n     ```\n2. 戊'],
+    ['圆点里的编号', '- 上级\n  1. 甲\n     ```\n     \t码\n     前\t后\n     ```\n- 戊'],
+    ['圆点里的待办', '- 上级\n  - [ ] 甲\n    ```\n    \t码\n    前\t后\n    ```\n- 戊'],
+    ['待办里的圆点', '- [ ] 上级\n  - 甲\n    ```\n    \t码\n    前\t后\n    ```\n- [ ] 戊'],
+    ['待办', '- [ ] 甲\n  ```\n  \t码\n  前\t后\n  ```\n- [ ] 戊'],
+  ])('%s里代码自己的 Tab，改别的项后也不变', (_name, md) => {
+    const { editor, save } = open(md)
+    expect(save()).toBe(md)
+    expect(shape(editor)).toContain('codeBlock("\\t码\\n前\\t后")')
+    cursorBefore(editor, '戊')
+    editor.commands.insertContent('改')
+    expect(shape(open(save()).editor)).toBe(shape(editor))
+  })
+
+  it('列表里没有结尾的代码块带 Tab 时，下一行顶格的正文不进代码块', () => {
+    const { editor } = open('- 甲\n  ```\n  \t码\n正文')
+    expect(shape(editor)).toContain('paragraph("正文")')
+  })
+
+  it.each([
+    ['结尾的 ```', '- 甲\n  ```\n  \t码\n ```\n'],
+    ['第二行代码', '- 甲\n  ```\n  \t码\n 码\n  ```\n'],
+    ['两层列表里结尾的 ```', '- 上级\n  - 甲\n    ```\n    \t码\n   ```\n- 乙\n'],
+  ])('列表里带 Tab 的代码，%s少缩进一格，没编辑时原样不变', (_name, md) => {
+    const { baseline, save } = open(md)
+    expect(baseline).not.toBeNull()
+    expect(save()).toBe(md)
+  })
+
   const PARENTS = {
     单独: ['', 0],
     圆点里: ['- 上级\n', 2],
@@ -550,12 +586,7 @@ describe('混着套的列表里，后面的内容不丢', () => {
     子待办: ['- [ ] 子'],
   }
   const cases = Object.entries(PARENTS).flatMap(([where, [head, base]]) =>
-    [0, 1, 2, 3].flatMap((more) =>
-      Object.keys(BELOW)
-        // 编号里套待办、待办里再套编号，官方会把内层编号提到外层，另记
-        .filter((kind) => where !== '编号里' || kind !== '编号子项')
-        .map((kind) => [where, base + more, kind, head] as const),
-    ),
+    [0, 1, 2, 3].flatMap((more) => Object.keys(BELOW).map((kind) => [where, base + more, kind, head] as const)),
   )
   it.each(cases)('%s的待办前面空 %i 格，下面的%s仍属于这一项，改别的项后也不变', (_where, indent, kind, head) => {
     const pad = ' '.repeat(indent)
@@ -600,12 +631,13 @@ describe('混着套的列表里，后面的内容不丢', () => {
   ] as const
   const deep = UNITS.flatMap(([size, unit]) =>
     ['- [ ]', '1.'].flatMap((outer) =>
-      ['-', '1.'].flatMap((middle) => ['- [ ]', '1.'].map((inner) => [size, outer, middle, inner, unit] as const)),
+      ['-', '- [ ]', '1.'].flatMap((middle) =>
+        ['- [ ]', '1.'].map((inner) => [size, outer, middle, inner, unit] as const),
+      ),
     ),
   )
-    // 编号里的内容要空 3 格以上才算下一层；外层和最里层都是编号时，官方会把最里层提到外层，另记
+    // 编号里的内容要空 3 格以上才算下一层
     .filter(([size, outer, middle]) => size !== '2 格' || (outer !== '1.' && middle !== '1.'))
-    .filter(([, outer, , inner]) => outer !== '1.' || inner !== '1.')
   it.each(deep)(
     '每层缩进 %s：「%s」下面的「%s」夹着更深的「%s」，后面的同级项不错层',
     (_size, outer, middle, inner, unit) => {
@@ -625,4 +657,58 @@ describe('混着套的列表里，后面的内容不丢', () => {
       expect(shape(open(save()).editor)).toContain(expected('改末'))
     },
   )
+
+  it('待办、编号、圆点套四五层时，最里面的编号项不丢也不错层', () => {
+    const md = '- [ ] 甲\n\t1. 乙\n\t\t- 丙\n\t\t\t- [ ] 丁\n\t\t- 庚\n\t\t\t1. 子\n\t\t\t2. 丑\n\t2. 己\n- [ ] 戊'
+    expect(text(md)).toBe('甲乙丙丁庚子丑己戊')
+    expect(shape(open(md).editor)).toContain(
+      'listItem(paragraph("庚"), orderedList(listItem(paragraph("子")), listItem(paragraph("丑")))))), listItem(paragraph("己"))',
+    )
+    editKeeps(md)
+  })
+
+  it.each([
+    ['隔一段说明', '1. 甲\n   - 乙\n\n     说明\n\n     1. 子\n     2. 丑\n   - 丙\n2. 戊'],
+    ['里面还有代码', '1. 甲\n   - 乙\n     1. 子\n        ```\n        1. 码\n        ```\n     2. 丑\n   - 丙\n2. 戊'],
+    ['编号后面直接跟代码', '1. 甲\n   - 乙\n     1. ```\n        1. 码\n        ```\n     2. 丑\n   - 丙\n2. 戊'],
+  ])('编号下面的圆点里再套编号，%s，也都在圆点里', (_name, md) => {
+    const { editor } = open(md)
+    expect(shape(editor)).toMatch(
+      /^doc\(orderedList\(listItem\(paragraph\("甲"\), bulletList\(listItem\(paragraph\("乙"\).*orderedList\(.*paragraph\("丑"\)\)\)\), listItem\(paragraph\("丙"\)\)\)\), listItem\(paragraph\("戊"\)\)\)/,
+    )
+    if (md.includes('码')) expect(shape(editor)).toContain('codeBlock("1. 码")')
+    editKeeps(md)
+  })
+
+  it.each([
+    ['圆点', ' 1. 戊\n - 乙\n - 丙\n\n正文', '1. 改戊\n\n- 乙\n- 丙\n\n正文'],
+    ['圆点再接编号', '  1. 戊\n  - 乙\n  1. 丙', '1. 改戊\n\n- 乙\n1. 丙'],
+  ])('整个列表前面多了空格，后面平级的%s不会因为改了前一个就挂到它里面', (_name, md, expected) => {
+    const { editor, save } = open(md)
+    expect(save()).toBe(md)
+    cursorBefore(editor, '戊')
+    editor.commands.insertContent('改')
+    expect(save()).toBe(expected)
+    expect(shape(open(save()).editor)).toBe(shape(editor))
+  })
+
+  const MIXED = [
+    ['-', '1.', '-'],
+    ['1.', '-', '1.'],
+    ['- [ ]', '1.', '- [ ]'],
+    ['1.', '- [ ]', '1.'],
+  ]
+  const mixed = ['1.', '-', '- [ ]'].flatMap((outer) =>
+    MIXED.map((marks) => [outer, marks.join('」「'), marks] as const),
+  )
+  it.each(mixed)('「%s」下面平级混排「%s」，改后重开也都还是平级', (outer, _name, [a, b, c]) => {
+    const md = `${outer} 甲\n    ${a} 乙\n    ${b} 丙\n    ${c} 丁\n${outer} 戊`
+    const list = (mark: string, name: string) => {
+      if (mark === '- [ ]') return `taskList(taskItem(paragraph("${name}")))`
+      return `${mark === '-' ? 'bulletList' : 'orderedList'}(listItem(paragraph("${name}")))`
+    }
+    const { editor } = open(md)
+    expect(shape(editor)).toContain(`paragraph("甲"), ${list(a, '乙')}, ${list(b, '丙')}, ${list(c, '丁')})`)
+    editKeeps(md)
+  })
 })

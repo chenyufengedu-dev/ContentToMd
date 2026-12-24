@@ -540,14 +540,22 @@ export function serializePreservingBlocks(editor: Editor, baseline: BlockBaselin
   }
 
   const out: { text: string; type: string; blanks: number; unit?: number; slot?: number }[] = []
+  // 上一个列表是不是重新生成的：重新生成的都顶格写
+  let flushList = false
   for (let pos = 0; pos < curr.length;) {
     const m = matchedAt.get(pos)
     if (m) {
+      const { raw, type } = units[m.unit]
+      // 原文前面有空格的列表，跟在顶格的列表后面会挂到它里面，也得顶格写
+      flushList &&= isList(type) && m.span === 1 && /^[ \t]/.test(raw)
+      const text = flushList ? curr[pos] : raw
       pos += m.span
       const { blanks } = blocks[pos - 1]
-      out.push({ text: units[m.unit].raw, type: units[m.unit].type, blanks, unit: m.unit, slot: m.unit })
+      out.push({ text, type, blanks, unit: m.unit, slot: m.unit })
     } else {
-      out.push({ text: curr[pos], type: blocks[pos].node.type.name, blanks: blocks[pos].blanks })
+      const type = blocks[pos].node.type.name
+      flushList = isList(type)
+      out.push({ text: curr[pos], type, blanks: blocks[pos].blanks })
       pos++
     }
   }

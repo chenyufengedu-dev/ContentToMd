@@ -10,12 +10,27 @@ function expandLead(line: string): string {
 /** 去掉代码块里一行开头属于缩进的部分，多出来的空白是代码自己的，原样留下 */
 function stripLead(line: string, lead: string, width: number): string {
   if (lead && line.startsWith(lead)) return line.slice(lead.length)
+  let at = 0
+  let col = 0
+  for (; col < width && /[ \t]/.test(line[at] ?? ''); at++)
+    col = line[at] === '\t' ? (Math.floor(col / 4) + 1) * 4 : col + 1
+  if (col <= width) return line.slice(at)
+  // 一个 Tab 横跨在分界上，只能换成空格再切
   const expanded = expandLead(line)
   return expanded.slice(Math.min(width, expanded.length - expanded.trimStart().length))
 }
 
 /** 代码里长得像编号项的行前面加的记号，免得官方把代码块拆成列表；整篇解析完由 dropGuard 去掉。这个字符 Unicode 规定不用于正常文字 */
 const GUARD = '\uFDD0'
+/**
+ * 更深一层的编号行前面加的记号。官方不管它在谁下面，一律挂到外层编号上，后面平级的圆点还会并进它里面；
+ * 加了记号就只当成这一项的内容，解析到里层时再按列表处理。前面的「>」让官方知道正文到这里断开
+ */
+const NESTED = `>${GUARD}`
+/** 解析里层内容前去掉这两种记号 */
+export const dropGuards = (src: string) => src.replaceAll(NESTED, '').replaceAll(GUARD, '')
+/** 圆点列表的代码里暂时代替 Tab 的字符：官方会把列表里的 Tab 都换成空格，整篇解析完再换回来 */
+const TAB = '\uFDD1'
 
 /** 一行开头连续的列表符号，如「- 」「1. 」「- [ ] 」 */
 const MARKERS = /^(?:(?:[-+*]|\w+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)+/
@@ -27,9 +42,49 @@ export function dropGuard(value: unknown): void {
   for (const key of Object.keys(node)) {
     const v = node[key]
     if (typeof v === 'string') {
-      if (v.includes(GUARD)) node[key] = v.replaceAll(GUARD, '')
+      if (v.includes(GUARD) || v.includes(TAB)) node[key] = dropGuards(v).replaceAll(TAB, '\t')
     } else dropGuard(v)
   }
+}
+
+/** 圆点列表里代码自己的 Tab 换成记号，缩进用的不换；字数不变，官方按字数往后读 */
+export function guardCodeTabs(src: string): string {
+  if (!src.includes('\t')) return src
+  const lines = src.split('\n')
+  let fence: { end: RegExp; lead: string; width: number; from: number } | undefined
+  const widthOf = (line: string) => /^ */.exec(expandLead(line))![0].length
+  // 最外层的当前这一项，内容从第几格开始
+  let inside = Infinity
+  for (const [i, line] of lines.entries()) {
+    if (fence) {
+      if (!fence.end.test(line)) continue
+      // 没有结尾，或有一行缩进不够时不换：官方要靠行首的 Tab 判断列表到哪里结束
+      const whole = lines.slice(fence.from, i + 1).every((code) => !code.trim() || widthOf(code) >= inside)
+      for (let k = fence.from; whole && k < i; k++) {
+        const body = stripLead(lines[k], fence.lead, fence.width)
+        if (lines[k].endsWith(body))
+          lines[k] = lines[k].slice(0, lines[k].length - body.length) + body.replaceAll('\t', TAB)
+      }
+      fence = undefined
+      continue
+    }
+    // 空行后面顶格的普通内容，说明列表到这里就结束了
+    if (/^\S/.test(line) && !MARKERS.test(line) && i > 0 && !lines[i - 1].trim()) break
+    const lead = /^[ \t]*/.exec(line)![0]
+    const text = line.slice(lead.length)
+    const inner = MARKERS.exec(text)?.[0].length ?? 0
+    const width = widthOf(line)
+    if (inner && width < inside) inside = width + /^\S+/.exec(text)![0].length + 1
+    const mark = /^(`{3,}|~{3,})/.exec(text.slice(inner))?.[1]
+    if (mark)
+      fence = {
+        end: new RegExp(`^\\s*${mark}+\\s*$`),
+        lead: inner ? '' : lead,
+        width: width + inner,
+        from: i + 1,
+      }
+  }
+  return lines.join('\n')
 }
 
 /** 符号后面直接跟代码块时，下面各行去掉多少缩进：看结尾的 ``` 在哪；比符号后面还浅的，按 near 算 */
@@ -58,8 +113,8 @@ export function alignListIndent(src: string, item: RegExp, step: number): { line
   let blank = false
   // 当前这一行外面的各层列表项：原来的缩进、下面的内容会切掉多少、自己移了多少、内容再左移多少
   const owners: { raw: number; cut: number; moved: number; shift?: number }[] = []
-  // 编号项各层的缩进：原文里的，和整理后的
-  const levels: { raw: number; to: number }[] = []
+  // 这一层编号的缩进，比它深的编号留给里层解析；前深后浅的，跟着变浅
+  let level = Infinity
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]
     if (!line.trim()) {
@@ -70,13 +125,21 @@ export function alignListIndent(src: string, item: RegExp, step: number): { line
     const lead = /^[ \t]*/.exec(line)![0]
     const expanded = expandLead(line)
     const width = expanded.length - expanded.trimStart().length
-    const marker = fence ? null : item.exec(expanded)
+    const found = fence ? null : item.exec(expanded)
+    const marker = width > level ? null : found
     // 顶格的普通内容：在空行后面，或代码块没有结尾，都说明列表到这里就结束了，后文照原样
     if (!lead && !marker && (blank || fence)) {
       for (let k = i; k < lines.length; k++) push(lines[k], k)
       break
     }
     blank = false
+    const listed = !fence && MARKERS.test(expanded.slice(width))
+    // 和这层编号平级的圆点，不属于上一个编号项。顶格写官方才知道列表到这里结束，后文照原样
+    if (step === 1 && listed && !found && width <= level) {
+      push(expanded.slice(width), i)
+      for (let k = i + 1; k < lines.length; k++) push(lines[k], k)
+      break
+    }
     if (fence) {
       const body = stripLead(line, fence.lead, fence.width)
       const guard = step === 1 && item.test(body) ? GUARD : ''
@@ -94,18 +157,16 @@ export function alignListIndent(src: string, item: RegExp, step: number): { line
       // 列表项下面的内容，官方只把第一行的缩进去干净，后面几行会多出空格、错开一层，太深的还会被当成代码。
       // 整体左移，让第一行正好对齐到会切掉的宽度
       const w = Math.max(1, width + owner.moved)
-      owner.shift ??= Math.max(0, w - owner.cut)
+      const shift = Math.max(0, w - owner.cut)
+      owner.shift ??= shift
+      // 后面的列表项比第一行浅：它下面更深的内容改按它来移，才不会和它并成一层
+      if (listed) owner.shift = Math.min(owner.shift, shift)
       aligned = Math.max(Math.min(w, owner.cut), w - owner.shift)
     }
     if (marker) {
       if (step === 1) {
-        // 比上一层浅、又不和任何一层对齐的，算最近那一层的同级项
-        let last: { raw: number; to: number } | undefined
-        while (levels.length && levels.at(-1)!.raw > width) last = levels.pop()
-        if (last && levels.at(-1)?.raw !== width) levels.push({ raw: width, to: last.to })
-        else if (levels.at(-1)?.raw !== width)
-          levels.push({ raw: width, to: Math.max(aligned, (levels.at(-1)?.to ?? -1) + 1) })
-        aligned = levels.at(-1)!.to
+        level = width
+        aligned = 0
       }
       // 先凑成倍数再记下移了多少，下面的内容才会跟着移
       aligned = Math.ceil(aligned / step) * step
@@ -128,7 +189,7 @@ export function alignListIndent(src: string, item: RegExp, step: number): { line
       }
       continue
     }
-    push(' '.repeat(aligned) + expanded.slice(width), i)
+    push(' '.repeat(aligned) + (found && !marker ? NESTED : '') + expanded.slice(width), i)
     if (marker) continue
     const inner = MARKERS.exec(text)?.[0].length ?? 0
     const open = /^(`{3,}|~{3,})/.exec(text.slice(inner))?.[1]
