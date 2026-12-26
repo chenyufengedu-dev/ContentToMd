@@ -327,6 +327,8 @@ export const appVersion = () => getVersion()
 export const listObsidianVaults = () => invoke<{ name: string; path: string }[]>('list_obsidian_vaults')
 // 收藏库页（F21）
 export const listNotes = async (root: string) => parseNoteList(await invoke<unknown>('list_notes', { root }))
+export const originalVersions = (root: string, paths: string[]) =>
+  invoke<(string | null)[]>('original_versions', { root, paths })
 export const readCover = async (root: string, relPath: string) =>
   new Blob([await invoke<ArrayBuffer>('read_cover', { root, relPath })], { type: imageMimeType(relPath) })
 export const readNotePicture = async (root: string, notePath: string, relPath: string, wiki = false) =>

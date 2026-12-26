@@ -5,6 +5,8 @@ import {
   coverPath,
   domainCounts,
   filterNotes,
+  searchHit,
+  originalPath,
   folderOf,
   parseNoteList,
   noteExcerpt,
@@ -290,4 +292,69 @@ it('笔记在别处换了层级后，仍能找到软件存在最外层的附件'
     expect(resolveAttachment(note, rel)).toBe('附件/2026-10/封面.png')
   // 不是软件按月份存的，照原来的写法找，不改认用户自己的「附件」文件夹
   expect(resolveAttachment('工作/项目A/会议.md', '../附件/草图.png')).toBe('工作/附件/草图.png')
+})
+
+describe('收藏库匹配位置', () => {
+  const item = parseNoteList({
+    notes: [
+      {
+        path: '创作/合集/样片.md',
+        title: '拍摄课',
+        domain: '创作',
+        kind: '视频',
+        mode: '要点提炼',
+        tags: ['字幕'],
+        keywords: ['剪辑'],
+        author: '林夏',
+        platform: '周末课堂',
+        source: 'https://example.org/course',
+        transcript: '../附件/2026-10/转写.txt',
+        body: '这里讲到透明**背景**。\n\n第二处==透明==背景需要调亮画板。',
+      },
+    ],
+    failed: [],
+  }).notes[0]
+  it('作者、来源、标签和保存在附件的转写可以组合搜索，展示实际命中句', () => {
+    const originals = new Map([[item.path, '先检查素材。角标不要挡住人脸。']])
+    expect(
+      filterNotes([item], { domain: null, tags: [], query: '林夏 周末课堂 字幕 EXAMPLE 角标' }, originals),
+    ).toEqual([item])
+    expect(searchHit(item, '角标', originals.get(item.path))).toMatchObject({
+      area: '转写稿',
+      text: '角标不要挡住人脸。',
+    })
+    expect(searchHit(item, '起点。终点', '这里是起点。终点在右侧。')).toMatchObject({
+      area: '转写稿',
+      text: '这里是起点。终点在右侧。',
+    })
+    expect(searchHit(item, '剪辑')).toMatchObject({ area: '关键词' })
+    expect(searchHit(item, '林夏')).toMatchObject({ area: '作者' })
+    expect(searchHit(item, '透明背景 画板')).toMatchObject({ area: '正文', text: '第二处透明背景需要调亮画板。' })
+    expect(searchHit(item, '透明背景', '透明背景')).toMatchObject({ area: '正文' })
+  })
+  it('仅使用库内的原文附件，不把文件路径当搜索内容', () => {
+    expect(originalPath(item)).toBe('附件/2026-10/转写.txt')
+    for (const transcript of [
+      '../其他/非附件.txt',
+      '../../../../库外.txt',
+      '../附件/2026-10/视频.mp4',
+      'https://example.org/a.txt',
+    ])
+      expect(originalPath({ ...item, transcript })).toBe('')
+    expect(filterNotes([item], { domain: null, tags: [], query: '转写.txt' })).toEqual([])
+  })
+  it('按已保存的图片序号定位，无法对应时保留文字位置', () => {
+    const pics: LibraryNote = {
+      ...item,
+      kind: '图片',
+      mode: '提取内容',
+      body: '![](../附件/a.png)\n\n![](../附件/b.png)\n\n',
+    }
+    expect(searchHit({ ...pics, body: pics.body + '### 第 2 张\n\n日落时间' }, '日落')).toMatchObject({
+      area: '图片文字',
+      image: 2,
+    })
+    expect(searchHit({ ...pics, body: pics.body + '日落时间' }, '日落')?.image).toBeUndefined()
+    expect(searchHit({ ...pics, body: pics.body + '### 第 3 张\n\n日落时间' }, '日落')?.image).toBeUndefined()
+  })
 })

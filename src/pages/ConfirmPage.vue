@@ -37,7 +37,14 @@ import {
 } from '../core/config'
 import { writeImage as storeImage, writeImages } from '../shell/noteImages'
 import { mediaSource as jobMediaSource, type Job, type PartialNote } from '../core/pipeline'
-import { attachmentPrefix, folderOf, resolveAttachment, topFolder } from '../core/library'
+import {
+  attachmentPrefix,
+  folderOf,
+  resolveAttachment,
+  topFolder,
+  originalArea,
+  type SearchTarget,
+} from '../core/library'
 import { isLocalPath } from '../core/importNote'
 import {
   buildMarkdown,
@@ -82,6 +89,8 @@ import { editorExtensions } from '../editor/extensions'
 import { buildBlockBaseline, serializePreservingBlocks, type BlockBaseline } from '../editor/preserveMarkdown'
 import { linkedBlockKey } from '../editor/linkedBlock'
 import InfoTip from '../components/InfoTip.vue'
+import NoteFind from '../components/NoteFind.vue'
+import type { NoteMatch } from '../components/noteMatches'
 import NoteProps from '../components/NoteProps.vue'
 import SourcePanel from '../components/SourcePanel.vue'
 import OriginalImagePanel from '../components/OriginalImagePanel.vue'
@@ -122,13 +131,21 @@ const props = withDefaults(
     videoFile?: File
     existingTags: string[]
     edit?: EditInfo
+    searchTarget?: SearchTarget
     active?: boolean
     recovery?: NoteRecovery
     recoveryMedia?: RecoveryMedia
     fileBlocked?: boolean
     recoveryPaused?: boolean
   }>(),
-  { active: true, edit: undefined, recovery: undefined, recoveryMedia: undefined, videoFile: undefined },
+  {
+    active: true,
+    edit: undefined,
+    searchTarget: undefined,
+    recovery: undefined,
+    recoveryMedia: undefined,
+    videoFile: undefined,
+  },
 )
 /** 保存成功页要用的：笔记相对收藏库的路径、没写进去的图片（比如“第 2 张”），以及左边预览框的文字 */
 export interface SavedNote {
@@ -1362,13 +1379,15 @@ const linkedEl = () => paperEl.value?.querySelector<HTMLElement>('.is-linked') ?
 
 /** 图片提取：正文段落属于哪张图——往上找最近的“### 第 N 张”，没有对应序号时保持手动选择 */
 function imageIndexAtBlock(block: HTMLElement): number {
-  if (pics.length <= 1) return 0
+  if ((props.edit?.images.length ?? pics.length) <= 1) return 0
   const root = paperEl.value?.querySelector('.tiptap')
   let el: Element | null = block
   while (el && el !== root) {
     if (el instanceof HTMLElement && el.tagName === 'H3') {
-      const m = /^第\s*(\d+)\s*张/.exec(el.textContent ?? '')
-      if (m) return Number(m[1]) - 1
+      const heading = props.edit ? (el.querySelector('.heading-text') ?? el) : el
+      const m = /^第\s*(\d+)\s*张/.exec(heading.textContent ?? '')
+      if (m)
+        return props.edit ? pics.findIndex((p, i) => (p.noteImageIndex ?? i) === Number(m[1]) - 1) : Number(m[1]) - 1
     }
     el = el.previousElementSibling ?? el.parentElement
   }
@@ -1979,11 +1998,30 @@ async function save(videoChoice?: boolean, copy = false, overwrite?: { expected:
   }
 }
 
+const finder = ref<InstanceType<typeof NoteFind>>()
+function showMatch(item: NoteMatch) {
+  if (item.area === '转写稿' || item.area === '原文') {
+    if (!comparing.value || videoPanel.value) switchFromVideo(true)
+  } else if (item.area === '图片文字' && imageCompare.value) {
+    const index = item.image
+      ? pics.findIndex((p, i) => (p.noteImageIndex ?? i) + 1 === item.image)
+      : imageIndexAtBlock(item.element)
+    if (comparisonImages.value.some((img) => img.originalIndex === index)) {
+      if (!comparing.value || videoPanel.value) switchFromVideo(true)
+      activeImage.value = index
+    } else if (comparing.value) setComparing(false)
+  } else if (item.element.closest('.props-area') && (comparing.value || videoPanel.value)) switchFromVideo(false)
+}
 const confirmingDiscard = ref(false)
 
 // Esc 优先收起局部状态，笔记编辑模式再复用返回入口。
 function onKey(e: KeyboardEvent) {
   if (!props.active || videoExpanded.value || e.defaultPrevented || e.isComposing) return
+  if (finder.value && hasPrimaryModifier(e) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
+    e.preventDefault()
+    void finder.value.open()
+    return
+  }
   if (hasPrimaryModifier(e) && !e.shiftKey && !e.altKey && !(e.metaKey && e.ctrlKey) && e.key.toLowerCase() === 's') {
     if (askKeepVideo.value || zoomFrame.value) return
     e.preventDefault()
@@ -1991,6 +2029,7 @@ function onKey(e: KeyboardEvent) {
   } else if (e.key === 'Escape') {
     if (e.repeat || failDialog.value) return
     e.preventDefault()
+    if (finder.value?.close()) return
     if (comparing.value) setComparing(false)
     else if (confirmingDiscard.value) confirmingDiscard.value = false
     else if (props.edit) emit('back')
@@ -2026,9 +2065,21 @@ onBeforeUnmount(() => {
   >
     <article ref="paperEl" class="paper" @scroll="updateLink">
       <div class="paper-inner">
-        <button v-if="edit" v-press class="back" @click="emit('back')">
-          <ChevronLeft :size="18" aria-hidden="true" />收藏库
-        </button>
+        <NoteFind
+          v-if="edit"
+          ref="finder"
+          :root="confirmEl"
+          :target="searchTarget"
+          :ready="!!editor"
+          :title="form.title"
+          :extracted="extracting && job.type === '图片'"
+          :revision="bodyTick"
+          @reveal="showMatch"
+        >
+          <button v-press class="back" @click="emit('back')">
+            <ChevronLeft :size="18" aria-hidden="true" />收藏库
+          </button>
+        </NoteFind>
         <label class="editable title-line" style="view-transition-name: note-title">
           <textarea
             v-model="form.title"
@@ -2076,6 +2127,7 @@ onBeforeUnmount(() => {
             v-show="pictureVisible(i)"
             :key="picUrls[i]"
             class="pic"
+            :data-picture="(p.noteImageIndex ?? i) + 1"
             :class="{ 'pic-menu-open': pictureMenu === i, 'pic-sized': naturals[i].w }"
             :style="cropView(i).fig"
             @contextmenu.prevent.stop="openPictureMenu(i, $event)"
@@ -2239,7 +2291,7 @@ onBeforeUnmount(() => {
           :aria-selected="comparing"
           @click="switchFromVideo(true)"
         >
-          原文对照
+          {{ edit && originalArea(job.type) === '转写稿' ? '转写稿' : '原文对照' }}
         </button>
         <button
           v-press
@@ -2609,11 +2661,11 @@ onBeforeUnmount(() => {
                 </div>
                 <div v-if="edit && edit.meta.platform" class="fact">
                   <dt><Globe :size="16" />平台</dt>
-                  <dd>{{ edit.meta.platform }}</dd>
+                  <dd data-note-field="平台">{{ edit.meta.platform }}</dd>
                 </div>
                 <div v-if="edit && edit.meta.author" class="fact">
                   <dt><User :size="16" />作者</dt>
-                  <dd class="file">{{ edit.meta.author }}</dd>
+                  <dd class="file" data-note-field="作者">{{ edit.meta.author }}</dd>
                 </div>
                 <div v-if="duration" class="fact">
                   <dt><Clock :size="16" />时长</dt>
@@ -2647,10 +2699,15 @@ onBeforeUnmount(() => {
                       </button>
                     </template>
                     <template v-else>
-                      <a v-if="/^https?:\/\//i.test(sourceLink)" :href="sourceLink" @click.prevent="openSourceLink">
+                      <a
+                        v-if="/^https?:\/\//i.test(sourceLink)"
+                        data-note-field="来源"
+                        :href="sourceLink"
+                        @click.prevent="openSourceLink"
+                      >
                         {{ sourceLink }}
                       </a>
-                      <span v-else-if="sourceLink">{{ sourceLink }}</span>
+                      <span v-else-if="sourceLink" data-note-field="来源">{{ sourceLink }}</span>
                       <button v-if="sourceLink" v-press type="button" class="link" @click="copySourceLink">复制</button>
                       <button v-press type="button" class="link" @click="editSourceLink">
                         {{ sourceLink ? '编辑' : '添加来源链接' }}
@@ -2660,7 +2717,7 @@ onBeforeUnmount(() => {
                 </div>
                 <div class="fact">
                   <dt><CalendarDays :size="16" />收藏日期</dt>
-                  <dd>{{ created }}</dd>
+                  <dd data-note-field="收藏日期">{{ created }}</dd>
                 </div>
               </dl>
               <template v-if="edit">
@@ -2746,6 +2803,8 @@ onBeforeUnmount(() => {
             ref="panel"
             :inert="!comparing || videoPanel"
             class="side-main"
+            :area="originalArea(job.type)"
+            :original="edit ? transcript : undefined"
             :sentences="coverage.sentences"
             :unused="coverage.unused"
             :active="activeMatch"

@@ -14,6 +14,9 @@ export interface TabShape {
   foot: number
 }
 
+export const NOTE_TAB_HEIGHT = 40
+export const NOTE_TAB = tabPath({ width: 64, height: NOTE_TAB_HEIGHT, radius: 12, slant: 16, foot: 10 })
+
 export function tabPath(s: TabShape): { d: string; width: number; height: number } {
   const { width: W, height: H, radius: R, slant: SLANT, foot: FOOT } = s
   const len = Math.hypot(SLANT, H)

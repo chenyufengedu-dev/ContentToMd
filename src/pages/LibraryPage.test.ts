@@ -3,10 +3,14 @@ import { createApp, h, nextTick, shallowRef } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { defaultConfig } from '../core/config'
 import { parseNoteList, type LibraryPreview, type NoteList } from '../core/library'
-import { listNotes } from '../shell/tauri'
+import { listNotes, readCover, originalVersions } from '../shell/tauri'
 import LibraryPage from './LibraryPage.vue'
 
-vi.mock('../shell/tauri', () => ({ listNotes: vi.fn() }))
+vi.mock('../shell/tauri', () => ({
+  listNotes: vi.fn(),
+  readCover: vi.fn(),
+  originalVersions: vi.fn(async (_root: string, paths: string[]) => paths.map(() => '1')),
+}))
 vi.mock('../components/NoteCard.vue', () => ({
   default: { props: ['note', 'query'], template: '<div>{{note.title}}</div>' },
 }))
@@ -69,7 +73,7 @@ it('收藏库首次读取不报零，同库先显示第一页，搜索等全文�
     finish(result)
     await nextTick()
     await nextTick()
-    expect(host.querySelector('.grid')?.textContent).toBe('笔记60')
+    expect(host.querySelector('.grid .entry')?.textContent).toBe('笔记60')
     config.value = { ...config.value, vaultPath: '/other' }
     await nextTick()
     expect(host.querySelector('.count, .grid, .empty')).toBeNull()
@@ -118,7 +122,8 @@ describe('筛选和搜索', () => {
     ],
     failed: ['设计/坏.md'],
   })
-  const titles = () => [...(host.querySelector('.grid')?.children ?? [])].map((el) => el.textContent)
+  const titles = () =>
+    [...(host.querySelector('.grid')?.children ?? [])].map((el) => (el.querySelector('.entry') ?? el).textContent)
   const press = async (selector: string, text: string) => {
     const button = [...host.querySelectorAll<HTMLButtonElement>(selector)].find((b) =>
       (b.getAttribute('aria-label') ?? b.textContent)?.includes(text),
@@ -164,6 +169,68 @@ describe('筛选和搜索', () => {
     expect(titles()).toHaveLength(3)
   })
 
+  it('卡片和列表点击摘录携带位置，标题从头打开，首次搜索才加载原文', async () => {
+    vi.mocked(listNotes).mockResolvedValue(
+      parseNoteList({
+        notes: [{ ...note('午后', '设计', [], '2026-01-03'), transcript: '../附件/原文.txt' }],
+        failed: [],
+      }),
+    )
+    vi.mocked(readCover).mockResolvedValue(Object.assign(new Blob(), { text: async () => '江岸的路灯亮了。' }))
+    const onOpen = vi.fn()
+    await mount({ onOpen })
+    expect(readCover).not.toHaveBeenCalled()
+    await search('路灯')
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(readCover).toHaveBeenCalledWith('/demo', '附件/原文.txt')
+    for (const mode of ['grid', 'list']) {
+      if (mode === 'list') await press('.view', '列表显示')
+      expect(host.querySelector('.' + mode + ' .jump mark')?.textContent).toBe('路灯')
+      await press('.jump', '原文')
+      expect(onOpen.mock.calls.at(-1)?.[2]).toMatchObject({ area: '原文', query: '路灯' })
+      await press('.entry', '午后')
+      expect(onOpen.mock.calls.at(-1)?.[2]).toBeUndefined()
+    }
+    await search('江岸')
+    expect(readCover).toHaveBeenCalledTimes(1)
+    localStorage.clear()
+  })
+
+  it('同库刷新复用未变的原文，换附件时不展示旧摘录，同名附件重写后重新读', async () => {
+    const page = shallowRef<InstanceType<typeof LibraryPage>>()
+    const file = (name: string) =>
+      parseNoteList({ notes: [{ ...note('午后', '设计', [], '2026-01-03'), transcript: '../附件/' + name + '.txt' }] })
+    const content = (s: string) => Object.assign(new Blob(), { text: async () => s })
+    const tick = () => new Promise((r) => setTimeout(r, 0))
+    vi.mocked(listNotes).mockImplementation(async () => file('一'))
+    vi.mocked(readCover).mockClear().mockResolvedValue(content('江岸的路灯'))
+    await mount({ ref: page })
+    await search('江岸')
+    await tick()
+    await page.value?.load(true)
+    await tick()
+    expect(readCover).toHaveBeenCalledTimes(1)
+    let finish!: (value: Blob) => void
+    vi.mocked(listNotes).mockImplementation(async () => file('二'))
+    vi.mocked(readCover).mockImplementationOnce(
+      () =>
+        new Promise((r) => {
+          finish = r
+        }),
+    )
+    await page.value?.load(true)
+    await tick()
+    expect(host.querySelector('.jump')).toBeNull()
+    finish(content('江岸的月亮'))
+    await tick()
+    expect(host.querySelector('.jump')?.textContent).toContain('月亮')
+    vi.mocked(originalVersions).mockResolvedValueOnce(['2'])
+    await page.value?.load(true)
+    await tick()
+    expect(host.querySelector('.jump')?.textContent).toContain('路灯')
+    expect(readCover).toHaveBeenCalledTimes(3)
+  })
+
   it('搜索时标题匹配的在前；没有结果时可以清除搜索', async () => {
     vi.mocked(listNotes).mockResolvedValue(list)
     await mount()
@@ -195,4 +262,50 @@ describe('筛选和搜索', () => {
     expect(host.textContent).toContain('收藏库暂未刷新')
     expect(titles()).toHaveLength(3)
   })
+})
+
+it('换库后迟到的原文不会进入同名笔记或搜索结果', async () => {
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  )
+  const config = shallowRef({ ...defaultConfig(), vaultPath: '/one' })
+  const host = document.createElement('div')
+  let send!: (value: Blob) => void
+  vi.mocked(readCover).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        send = resolve
+      }),
+  )
+  const item = { path: '相同.md', title: '同一标题', body: '笔记内容', domain: '其他' }
+  vi.mocked(listNotes)
+    .mockResolvedValueOnce(parseNoteList({ notes: [{ ...item, transcript: '附件/记录.txt' }] }))
+    .mockResolvedValueOnce(parseNoteList({ notes: [item] }))
+  const app = createApp(() => h(LibraryPage, { config: config.value }))
+  const settle = () => new Promise((r) => setTimeout(r, 0))
+  app.mount(host)
+  try {
+    await settle()
+    const input = host.querySelector('input')!
+    input.value = '原库信息'
+    input.dispatchEvent(new Event('input'))
+    await settle()
+    config.value = { ...config.value, vaultPath: '/two' }
+    await settle()
+    send(Object.assign(new Blob(), { text: async () => '原库信息' }))
+    await settle()
+    input.value = '原库信息'
+    input.dispatchEvent(new Event('input'))
+    await settle()
+    expect(host.querySelector('.empty')?.textContent).toContain('没有找到匹配')
+    expect(host.querySelector('.jump')).toBeNull()
+  } finally {
+    app.unmount()
+    vi.unstubAllGlobals()
+  }
 })

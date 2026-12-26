@@ -5,6 +5,8 @@ import { computed, nextTick, ref, watch } from 'vue'
 import type { Sentence } from '../core/sourceMatch'
 
 const props = defineProps<{
+  area?: '原文' | '转写稿'
+  original?: string
   sentences: Sentence[]
   unused: boolean[]
   /** 正文点中的段落对应的句子范围；null 表示没点，'none' 表示点了但原文里没找到 */
@@ -13,6 +15,9 @@ const props = defineProps<{
 const emit = defineEmits<{ scroll: [] }>()
 
 const textEl = ref<HTMLElement>()
+function newParagraph(i: number) {
+  return i > 0 && props.original?.slice(props.sentences[i - 1].end, props.sentences[i].start).includes('\n')
+}
 const unusedCount = computed(() => props.unused.filter(Boolean).length)
 const isActive = (i: number) =>
   props.active && props.active !== 'none' && i >= props.active.from && i <= props.active.to
@@ -44,17 +49,17 @@ defineExpose({ activeRect, viewportRect })
 </script>
 
 <template>
-  <aside class="panel" aria-label="原文对照">
+  <aside class="panel" :aria-label="original && area === '转写稿' ? '转写稿' : '原文对照'">
     <p class="hint">点击正文段落可查看对应原文；浅色的 {{ unusedCount }} 句未被笔记采用。</p>
     <p v-if="active === 'none'" class="not-found">未找到对应原文，可能经过较多改写或补充。</p>
-    <div ref="textEl" class="text" @scroll="emit('scroll')">
+    <div ref="textEl" class="text" :data-note-field="area" @scroll="emit('scroll')">
       <span
         v-for="(s, i) in sentences"
         :key="i"
         class="sentence"
         :data-i="i"
-        :class="{ unused: unused[i], active: isActive(i) }"
-        >{{ s.text }}</span
+        :class="{ unused: unused[i], active: isActive(i), paragraph: newParagraph(i) }"
+        >{{ i && original ? original.slice(sentences[i - 1].end, s.start) : '' }}{{ s.text }}</span
       >
     </div>
   </aside>
@@ -91,6 +96,11 @@ defineExpose({ activeRect, viewportRect })
   transition:
     background var(--ease),
     color var(--ease);
+}
+.sentence.paragraph::before {
+  content: '';
+  display: block;
+  height: var(--sp-4);
 }
 .sentence.unused {
   color: var(--faint);

@@ -1562,6 +1562,13 @@ struct NoteEntry {
     collected_at: String,
     tags: Vec<String>,
     keywords: Vec<String>,
+    author: String,
+    platform: String,
+    source: String,
+    kind: String,
+    mode: String,
+    // 只返回附件路径，普通浏览不读原文。
+    transcript: String,
     cover: String,
     body: String,
 }
@@ -1629,6 +1636,12 @@ fn list_notes(root: String) -> Result<NoteList, String> {
             collected_at: note.collected_at,
             tags: note.tags,
             keywords: note.keywords,
+            author: note.author,
+            platform: note.platform,
+            source: note.source,
+            kind: note.kind,
+            mode: note.mode,
+            transcript: note.transcript,
             cover: if note.cover.is_empty() {
                 inferred_wiki_cover(&note.content)
             } else {
@@ -1652,6 +1665,26 @@ fn attachment_path(root: &str, rel_path: &str) -> Result<PathBuf, String> {
         return Err("只能读附件文件夹里的图片".into());
     }
     inside_root(std::path::Path::new(root), rel_path)
+}
+
+// 搜索中刷新列表只核对原文附件的修改时间、长度，普通浏览不访问原文。
+#[tauri::command(async)]
+fn original_versions(root: String, paths: Vec<String>) -> Vec<Option<String>> {
+    paths
+        .iter()
+        .map(|rel| {
+            if !Path::new(rel).extension()?.eq_ignore_ascii_case("txt") {
+                return None;
+            }
+            let meta = attachment_path(&root, rel).ok()?.metadata().ok()?;
+            let modified = meta
+                .modified()
+                .ok()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?;
+            Some(format!("{}-{}", modified.as_nanos(), meta.len()))
+        })
+        .collect()
 }
 
 fn cover_bytes(root: &str, rel_path: &str) -> Result<Vec<u8>, String> {
@@ -4870,6 +4903,7 @@ fn main() {
             ensure_subfolder,
             list_subfolders,
             list_notes,
+            original_versions,
             read_cover,
             read_note,
             parse_note_snapshot,
@@ -6352,13 +6386,37 @@ cover: \"../附件/2026-10/a.png\"
     }
 
     #[test]
+    fn 收藏库原文版本只检查文字附件并识别变化() {
+        let v = TempVault::new("original-versions");
+        fs::create_dir_all(v.0.join("附件")).unwrap();
+        let path = v.0.join("附件/原文.txt");
+        fs::write(&path, "首次").unwrap();
+        let versions = || {
+            original_versions(
+                v.path(),
+                vec![
+                    "附件/原文.txt".into(),
+                    "附件/丢失.txt".into(),
+                    "附件/../附件/原文.txt".into(),
+                    "附件/图片.png".into(),
+                ],
+            )
+        };
+        let first = versions();
+        assert!(first[0].is_some());
+        assert_eq!(first[1..], [None, None, None]);
+        fs::write(&path, "增加一句话").unwrap();
+        assert_ne!(first[0], versions()[0]);
+    }
+
+    #[test]
     fn 收藏库列表读取根目录和领域文件夹的笔记() {
         let v = TempVault::new("list-notes");
         write(
             &v,
             "设计UI",
             "配色",
-            "---\ntitle: \"Dribbble 配色\"\ndomain: \"设计UI\"\ntags: [\"配色\", \"UI\"]\nkeywords: [\"仪表盘\"]\ncreated: 2026-10-18\ncover: \"附件/2026-10/a.png\"\n---\n\n正文第一段",
+            "---\ntitle: \"Dribbble 配色\"\ndomain: \"设计UI\"\ntags: [\"配色\", \"UI\"]\nkeywords: [\"仪表盘\"]\nauthor: 林夏\nplatform: 设计周报\nsource: https://example.org/design\ntranscript: ../附件/2026-10/原文.txt\ntype: 视频\nmode: 要点提炼\ncreated: 2026-10-18\ncover: \"附件/2026-10/a.png\"\n---\n\n正文第一段",
         )
         .unwrap();
         write(&v, "为人处世", "没有属性", "只有正文").unwrap();
@@ -6385,6 +6443,11 @@ cover: \"../附件/2026-10/a.png\"
         assert_eq!(n.title, "Dribbble 配色");
         assert_eq!(n.tags, ["配色", "UI"]);
         assert_eq!(n.keywords, ["仪表盘"]);
+        assert_eq!(n.author, "林夏");
+        assert_eq!(n.platform, "设计周报");
+        assert_eq!(n.source, "https://example.org/design");
+        assert_eq!(n.transcript, "../附件/2026-10/原文.txt");
+        assert_eq!((n.kind.as_str(), n.mode.as_str()), ("视频", "要点提炼"));
         assert_eq!(n.created, "2026-10-18");
         assert_eq!(n.cover, "附件/2026-10/a.png");
         assert_eq!(n.body.trim(), "正文第一段");

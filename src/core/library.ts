@@ -1,12 +1,19 @@
 // 收藏库页（F21）：外壳读出的笔记列表 → 按领域、标签筛选，搜索，排序，计数；卡片上显示的文字
 import { z } from 'zod'
 import { Lexer, type Token } from 'marked'
-import { noteTitle } from './note'
+import { noteTitle, parseNoteBody, NOTE_MODES, SOURCE_TYPES } from './note'
+import { splitSentences } from './sourceMatch'
 
 const NoteSchema = z.object({
   path: z.string(), // 相对存放文件夹：领域/文件名.md
   title: z.string(),
   appNote: z.boolean().optional(),
+  author: z.string().optional().catch(undefined),
+  platform: z.string().optional().catch(undefined),
+  source: z.string().optional().catch(undefined),
+  transcript: z.string().optional().catch(undefined),
+  kind: z.enum(SOURCE_TYPES).optional().catch(undefined),
+  mode: z.enum(NOTE_MODES).optional().catch(undefined),
   domain: z.string(),
   created: z.string().catch(''),
   collectedAt: z.string().optional(),
@@ -39,10 +46,109 @@ export interface LibraryFilter {
   query: string
 }
 
-const queryWords = (query: string) => query.toLowerCase().split(/\s+/).filter(Boolean)
+export const queryWords = (query: string) =>
+  [...new Set(query.toLowerCase().split(/\s+/).filter(Boolean))].sort((a, b) => b.length - a.length)
+export function searchPattern(query: string) {
+  const words = queryWords(query)
+  if (!words.length) return null
+  return new RegExp(words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'gi')
+}
+
+export type SearchArea =
+  | '正文'
+  | '摘要'
+  | '图片文字'
+  | '原文'
+  | '转写稿'
+  | '关键词'
+  | '标签'
+  | '作者'
+  | '平台'
+  | '来源'
+  | '标题'
+  | '领域'
+  | '收藏日期'
+export interface SearchHit {
+  area: SearchArea
+  text: string
+  /** 沿用保存时的顺序，从 1 开始，缺图时也不重新编号。 */
+  image?: number
+}
+export interface SearchTarget extends SearchHit {
+  query: string
+}
+
+/** 只读明确指向附件目录的文字，不遍历附件。 */
+export function originalPath(n: LibraryNote): string {
+  if (!n.transcript || !/\.txt$/i.test(n.transcript)) return ''
+  const path = resolveAttachment(n.path, n.transcript)
+  return path.startsWith('附件/') && !path.split('/').includes('..') ? path : ''
+}
+
+function* attributes(n: LibraryNote): Generator<SearchHit> {
+  for (const text of n.keywords) yield { area: '关键词', text }
+  for (const text of n.tags) yield { area: '标签', text }
+  if (n.author) yield { area: '作者', text: n.author }
+  if (n.platform) yield { area: '平台', text: n.platform }
+  if (n.source) yield { area: '来源', text: n.source }
+  yield { area: '领域', text: n.domain }
+  yield { area: '收藏日期', text: n.created }
+}
+
+export function originalArea(kind?: string) {
+  return kind === '视频' || kind === '音频' ? '转写稿' : '原文'
+}
+
+function* searchableParts(n: LibraryNote, original: string, query: string): Generator<SearchHit> {
+  const parsed = parseNoteBody(n.body, n.kind, n.mode)
+  if (parsed.summary && n.mode !== '提取内容') yield { area: '摘要', text: parsed.summary }
+  const extraction = n.mode === '提取内容' && n.kind === '图片'
+  let image = extraction && parsed.images.length === 1 ? 1 : undefined
+  for (const text of readableLines(parsed.body)) {
+    if (extraction && parsed.images.length > 1) {
+      const heading = /^第 (\d+) 张$/.exec(text)
+      if (heading) {
+        const index = Number(heading[1])
+        image = index > 0 && index <= parsed.images.length ? index : undefined
+      }
+    }
+    yield { area: extraction ? '图片文字' : '正文', text, image }
+  }
+  for (const [i, pic] of parsed.images.entries()) {
+    if (pic.caption) yield { area: '图片文字', text: pic.caption, image: i + 1 }
+  }
+  if (original) {
+    const area = originalArea(n.kind)
+    for (const { text } of splitSentences(original)) yield { area, text }
+    // 含句末标点的连续词可能横跨两句，此时按原文所在行寻找摘录。
+    if (/[。！？!?]/.test(query)) for (const text of original.split('\n')) yield { area, text }
+  }
+  yield* attributes(n)
+}
+
+/** 只给当前显示的卡片找落点，保留最先匹配全部词的段落。 */
+export function searchHit(n: LibraryNote, query: string, original = ''): SearchHit | undefined {
+  const words = queryWords(query)
+  let best: SearchHit | undefined
+  let score = 0
+  for (const item of searchableParts(n, original, query)) {
+    const lower = item.text.toLowerCase()
+    const count = words.filter((w) => lower.includes(w)).length
+    if (count > score) {
+      best = item
+      score = count
+      if (count === words.length) break
+    }
+  }
+  return best
+}
 
 /** 筛选和搜索后的笔记：标题里有全部搜索词的在前，其余按收藏日期从新到旧（同一天按路径，顺序稳定，卡片序号不乱跳） */
-export function filterNotes(notes: LibraryNote[], f: LibraryFilter): LibraryNote[] {
+export function filterNotes(
+  notes: LibraryNote[],
+  f: LibraryFilter,
+  originals?: ReadonlyMap<string, string>,
+): LibraryNote[] {
   const words = queryWords(f.query)
   const inTitle = new Set<LibraryNote>()
   return notes
@@ -51,8 +157,9 @@ export function filterNotes(notes: LibraryNote[], f: LibraryFilter): LibraryNote
     .filter((n) => {
       if (!words.length) return true
       // 正文里包括“图片中的文字”（方案 US10）
-      const text = [n.title, ...n.keywords, n.body].join('\n').toLowerCase()
-      if (!words.every((w) => text.includes(w) || matchesFormatted(n, text, w))) return false
+      const text = [n.title, ...Array.from(attributes(n), (a) => a.text), n.body].join('\n').toLowerCase()
+      const original = originals?.get(n.path)?.toLowerCase()
+      if (!words.every((w) => text.includes(w) || original?.includes(w) || matchesFormatted(n, text, w))) return false
       const title = n.title.toLowerCase()
       if (words.every((w) => title.includes(w))) inTitle.add(n)
       return true
@@ -198,7 +305,7 @@ const EXCERPT_LENGTH = 160
 
 /** 卡片和列表上的摘录：平时是开头几句；搜索时是匹配最多的那一句。只有标题或关键词匹配时仍显示开头 */
 export function noteExcerpt(body: string, query: string): ExcerptPart[] {
-  const words = [...new Set(queryWords(query))].sort((a, b) => b.length - a.length)
+  const words = queryWords(query)
   let best = ''
   let most = 0
   if (words.length)
@@ -209,11 +316,16 @@ export function noteExcerpt(body: string, query: string): ExcerptPart[] {
       if (most === words.length) break
     }
   if (!most) return [{ text: previewLines(body, 4).join(' '), hit: false }]
-  const pattern = new RegExp(words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'gi')
+  return highlightExcerpt(best, query, LEAD, EXCERPT_LENGTH)
+}
+
+export function highlightExcerpt(best: string, query: string, lead?: number, length = EXCERPT_LENGTH): ExcerptPart[] {
+  const pattern = searchPattern(query)
+  if (!pattern) return [{ text: best, hit: false }]
   const at = Math.max(0, best.search(pattern))
   const sentence = Math.max(...[...'。！？；'].map((mark) => best.lastIndexOf(mark, at - 1))) + 1
-  const start = at === 0 ? 0 : Math.max(sentence, at - LEAD)
-  const text = (start > sentence ? '…' : '') + best.slice(start, start + EXCERPT_LENGTH).trim()
+  const start = lead === undefined || at === 0 ? 0 : Math.max(sentence, at - lead)
+  const text = lead === undefined ? best : (start > sentence ? '…' : '') + best.slice(start, start + length).trim()
   const parts: ExcerptPart[] = []
   let end = 0
   for (const match of text.matchAll(pattern)) {

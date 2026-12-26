@@ -5,8 +5,18 @@ import { vPress } from '../components/pressFeedback'
 import { provide, computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { CircleAlert, Folder, Hash, Inbox, LayoutGrid, List, Search, X } from '../components/icons'
 import { type Config, notesRoot } from '../core/config'
-import { domainCounts, filterNotes, tagCounts, type LibraryNote, type LibraryPreview } from '../core/library'
-import { listNotes } from '../shell/tauri'
+import {
+  domainCounts,
+  filterNotes,
+  tagCounts,
+  originalPath,
+  type SearchTarget,
+  type LibraryNote,
+  type LibraryPreview,
+} from '../core/library'
+import SearchResult from '../components/SearchResult.vue'
+import { hasPrimaryModifier } from '../shell/platform'
+import { listNotes, readCover, originalVersions } from '../shell/tauri'
 import { libraryHidden } from '../components/useCover'
 import NoteCard from '../components/NoteCard.vue'
 import NoteRow from '../components/NoteRow.vue'
@@ -20,7 +30,7 @@ const emit = defineEmits<{
   preview: [value: LibraryPreview | undefined]
   goHome: []
   goSettings: []
-  open: [path: string, tags: string[]]
+  open: [path: string, tags: string[], target?: SearchTarget]
 }>()
 
 const root = computed(() => notesRoot(props.config))
@@ -112,6 +122,86 @@ watch(root, () => {
 const domain = ref<string | null>(null)
 const tags = ref<string[]>([])
 const query = ref('')
+const searching = computed(() => !!query.value.trim())
+const searchInput = ref<HTMLInputElement>()
+function focusSearch(e: KeyboardEvent) {
+  if (
+    props.hiddenForNote ||
+    e.defaultPrevented ||
+    e.isComposing ||
+    !hasPrimaryModifier(e) ||
+    e.key.toLowerCase() !== 'f' ||
+    !searchInput.value?.getClientRects().length
+  )
+    return
+  e.preventDefault()
+  searchInput.value.focus()
+  searchInput.value.select()
+}
+onMounted(() => window.addEventListener('keydown', focusSearch))
+onBeforeUnmount(() => window.removeEventListener('keydown', focusSearch))
+
+// 原文只在搜索期间留在内存。按附件路径共享读取，不把原文带入首屏预览。
+interface Original {
+  text: string
+  version: string | null
+}
+const files = shallowRef(new Map<string, Original>())
+const originals = computed(() => {
+  const result = new Map<string, string>()
+  if (files.value.size)
+    for (const n of notes.value) {
+      const file = files.value.get(originalPath(n))
+      if (file) result.set(n.path, file.text)
+    }
+  return result
+})
+const reading = ref(false)
+watch([notes, searching, root], async ([entries, enabled, location], previous, cleanup) => {
+  const paths = enabled ? [...new Set(entries.map(originalPath).filter(Boolean))] : []
+  if (!paths.length || previous[2] !== location) files.value = new Map()
+  reading.value = !!paths.length
+  if (!reading.value) return
+  const request = new AbortController()
+  cleanup(() => request.abort())
+  const versions = await originalVersions(location, paths).catch(() => [])
+  if (request.signal.aborted) return
+  const next = new Map<string, Original>()
+  const missing: string[] = []
+  const byPath = new Map(paths.map((path, i) => [path, versions[i] ?? null]))
+  for (const [path, version] of byPath) {
+    const file = files.value.get(path)
+    if (version && file?.version === version) next.set(path, file)
+    else missing.push(path)
+  }
+  // 已换掉的附件不能再显示旧摘录，未改动的文件无需再次传输和解码。
+  if (!missing.length) {
+    if (next.size !== files.value.size) files.value = next
+    reading.value = false
+    return
+  }
+  if (next.size !== files.value.size) files.value = new Map(next)
+  const pending = missing.values()
+  async function read() {
+    for (const path of pending) {
+      if (request.signal.aborted) return
+      try {
+        const blob = await readCover(location, path)
+        if (request.signal.aborted) return
+        next.set(path, { text: await blob.text(), version: byPath.get(path) ?? null })
+      } catch {
+        if (!request.signal.aborted) console.warn('有一份原文附件无法用于搜索。')
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(3, missing.length) }, read))
+  if (request.signal.aborted) return
+  const restore = rememberPosition()
+  files.value = next
+  reading.value = false
+  await nextTick()
+  if (!request.signal.aborted) restore?.()
+})
 const domains = computed(
   () =>
     preview.value?.domains ??
@@ -127,7 +217,9 @@ const tagList = computed(() =>
 )
 // 预览只有首批卡片。用户已经开始筛选时，等完整结果，避免误报没有匹配。
 const filtered = computed(() => domain.value !== null || tags.value.length > 0 || !!query.value)
-const waiting = computed(() => loading.value && (!preview.value || filtered.value))
+const waiting = computed(
+  () => (loading.value && (!preview.value || filtered.value)) || (reading.value && !shown.value.length),
+)
 const showLoading = ref(false)
 watch(
   waiting,
@@ -143,7 +235,7 @@ const allNotes = computed(() => filterNotes(notes.value, { domain: null, tags: [
 const shown = computed(() => {
   if (preview.value) return preview.value.notes
   return filtered.value
-    ? filterNotes(notes.value, { domain: domain.value, tags: tags.value, query: query.value })
+    ? filterNotes(notes.value, { domain: domain.value, tags: tags.value, query: query.value }, originals.value)
     : allNotes.value
 })
 
@@ -226,12 +318,18 @@ function setView(v: View) {
 }
 
 /** 点一条笔记：进软件里的笔记页（F22） */
-function open(n: LibraryNote, index: number) {
-  restoreOnReturn = rememberPosition(index)
+function open(n: LibraryNote, index: number, target?: SearchTarget) {
+  const restore = rememberPosition(index)
+  const active = document.activeElement
+  restoreOnReturn = () => {
+    restore?.()
+    if (active instanceof HTMLButtonElement && results.value?.contains(active)) active.focus({ preventScroll: true })
+  }
   emit(
     'open',
     n.path,
     allTags.value.map((t) => t.name),
+    target,
   )
 }
 defineExpose({ load })
@@ -293,10 +391,12 @@ defineExpose({ load })
             </span>
           </span>
           <input
+            ref="searchInput"
             v-model="query"
-            :placeholder="domain !== null || tags.length ? '' : '搜索标题、关键词、正文'"
+            :placeholder="domain !== null || tags.length ? '' : '搜索笔记、原文、转写稿等'"
             aria-label="搜索收藏"
             spellcheck="false"
+            @keydown.esc="!$event.isComposing && (query = '')"
             @keydown.delete="onBackspace"
           />
           <button
@@ -318,6 +418,7 @@ defineExpose({ load })
             class="view"
             role="radio"
             :aria-checked="view === 'list'"
+            aria-label="列表显示"
             title="列表显示"
             @click="setView('list')"
           >
@@ -328,7 +429,8 @@ defineExpose({ load })
             class="view"
             role="radio"
             :aria-checked="view === 'grid'"
-            title="方块显示"
+            aria-label="卡片显示"
+            title="卡片显示"
             @click="setView('grid')"
           >
             <LayoutGrid :size="16" aria-hidden="true" />
@@ -359,27 +461,27 @@ defineExpose({ load })
         <button v-if="domain !== null || tags.length" v-press class="link-quiet" @click="clearFilters">清除筛选</button>
       </div>
       <template v-else>
-        <div v-if="view === 'list'" ref="results" class="list">
-          <NoteRow
-            v-for="(n, i) in shown.slice(0, limit)"
-            :key="n.path"
-            :note="n"
-            :index="i"
-            :root="root"
-            :query="query"
-            @open="open(n, i)"
-          />
-        </div>
-        <div v-else ref="results" class="grid">
-          <NoteCard
-            v-for="(n, i) in shown.slice(0, limit)"
-            :key="n.path"
-            :note="n"
-            :index="i"
-            :root="root"
-            :query="query"
-            @open="open(n, i)"
-          />
+        <div ref="results" :class="view">
+          <template v-for="(n, i) in shown.slice(0, limit)" :key="n.path">
+            <SearchResult
+              v-if="searching"
+              :list="view === 'list'"
+              :note="n"
+              :index="i"
+              :root="root"
+              :query="query"
+              :original="originals.get(n.path)"
+              @open="open(n, i, $event)"
+            />
+            <component
+              :is="view === 'list' ? NoteRow : NoteCard"
+              v-else
+              :note="n"
+              :index="i"
+              :root="root"
+              @open="open(n, i)"
+            />
+          </template>
         </div>
         <div v-if="limit < shown.length" ref="sentinel" class="sentinel" />
       </template>
@@ -490,6 +592,7 @@ hr {
   margin-bottom: var(--sp-5);
 }
 .search {
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   gap: var(--sp-2);

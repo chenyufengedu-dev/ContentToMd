@@ -27,6 +27,8 @@ import {
   saveConfig,
 } from '../shell/tauri'
 import type { NoteRecovery, RecoveryMedia } from '../core/noteRecovery'
+import type { SearchTarget } from '../core/library'
+import { noteMatches, targetIndex } from '../components/noteMatches'
 import { current, dismiss } from '../components/useToast'
 import ToastHost from '../components/ToastHost.vue'
 import { editedImageAttrs } from '../editor/inlineImage'
@@ -112,6 +114,7 @@ async function mount(
   videoPath?: string,
   recoveryMedia?: RecoveryMedia,
   frameTimes?: number[],
+  searchTarget?: SearchTarget,
 ) {
   const config = reactive(defaultConfig())
   config.domains.unshift({ id: 1, name: '为人处世' })
@@ -166,6 +169,7 @@ async function mount(
   document.body.append(root)
   const componentProps = {
     config,
+    searchTarget,
     job,
     videoFile,
     existingTags: [],
@@ -2253,4 +2257,138 @@ it('自动裁剪过的截图同时保存完整原图，笔记里记下位置，�
     ['../附件/2026-10/1.png', '../附件/2026-10/2.png', crop],
     ['../附件/2026-10/3.png', undefined, undefined],
   ])
+})
+
+it('旧笔记查找跨格式词，切换到原文并返回，不改正文、不触发保存', async () => {
+  const v = await mount(
+    '保留**秋天**的光，秋天的风。',
+    true,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '要点提炼',
+    '文字',
+    '这也是秋天的光。',
+  )
+  const before = editor?.getJSON()
+  const send = (key: string) =>
+    window.dispatchEvent(new KeyboardEvent('keydown', { key, ctrlKey: key === 'f', metaKey: false, cancelable: true }))
+  send('f')
+  await v.flush()
+  const input = v.root.querySelector<HTMLInputElement>('[aria-label="笔记内查找"] input')
+  expect(input).toBeTruthy()
+  if (!input) throw Error('未显示查找栏')
+  input.value = '秋天的'
+  input.dispatchEvent(new Event('input'))
+  await v.flush()
+  expect(v.root.querySelector('.find-count')?.textContent).toBe('1 / 3')
+  v.root.querySelector<HTMLButtonElement>('[aria-label="上一处"]')?.click()
+  await v.flush()
+  expect(v.root.querySelector('.find-count')?.textContent).toBe('3 / 3')
+  expect(v.root.querySelector('[role=tab][aria-selected=true]')?.textContent?.trim()).toBe('原文对照')
+  expect(v.root.querySelector<HTMLElement>('.panel')?.style.display).toBe('')
+  send('Escape')
+  await v.flush()
+  expect(v.root.querySelector('.find-count')).toBeNull()
+  expect(v.back).not.toHaveBeenCalled()
+  expect(editor?.getJSON()).toEqual(before)
+  expect(v.dirty).not.toHaveBeenCalledWith(true)
+  expect(saveNote).not.toHaveBeenCalled()
+})
+
+it('前面缺图后按原始图号对照，同一处文字不误开下一张', async () => {
+  const pictures = {
+    files: [1, 2].map((noteImageIndex) => ({
+      noteImageIndex,
+      file: new File(['photo'], noteImageIndex + 1 + '.png', { type: 'image/png' }),
+    })),
+    saved: [1, 2, 3].map((n) => ({ path: '../附件/' + n + '.png', caption: '' })),
+  }
+  const view = await mount(
+    '### 第 1 张\n\n地址缺失\n\n### 第 2 张\n\n天文台地址\n\n### 第 3 张\n\n气象局地址',
+    true,
+    pictures,
+    undefined,
+    undefined,
+    '',
+    '提取内容',
+    '图片',
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { area: '图片文字', image: 2, text: '天文台地址', query: '地址' },
+  )
+  await view.flush()
+  const selected = () => view.root.querySelector('[role=tab][aria-selected=true]')?.textContent?.trim()
+  expect(selected()).toBe('原图对照')
+  expect(view.root.querySelector('.frame img')?.getAttribute('alt')).toBe('2.png')
+  expect(view.root.querySelector('.reading-bar')?.contains(document.activeElement)).toBe(true)
+  document.activeElement?.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'Enter', shiftKey: true, bubbles: true, cancelable: true }),
+  )
+  await view.flush()
+  expect(selected()).toBe('属性信息')
+  expect(view.dirty).not.toHaveBeenCalledWith(true)
+})
+
+it('多行代码只跳到命中整组搜索词的那一行', async () => {
+  const view = await mount('~~~js\nconsole.log("a")\nconsole.log("b")\n~~~')
+  const query = 'console "b"'
+  const found = noteMatches(view.root, query, false)
+  const i = targetIndex(found, { area: '正文', text: 'console.log("b")', query })
+  expect(found[i].offset).toBe(17)
+})
+
+it('命中表格的一行时，跳过前面同名的小标题，原文连续跨句可查', async () => {
+  const view = await mount(
+    '## 名称\n\n| 名称 | 费用 |\n| --- | --- |\n| 交通 | 元 |',
+    true,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '要点提炼',
+    '文字',
+    '这里是起点。终点在右侧。',
+  )
+  const query = '名称 费用'
+  const found = noteMatches(view.root, query, false)
+  expect(targetIndex(found, { area: '正文', text: '| 名称 | 费用 |', query })).toBe(1)
+  expect(noteMatches(view.root, '起点。终点', false).map((m) => m.area)).toEqual(['原文'])
+})
+
+it('源码模式选中具体字符，迟到的图片不拉回用户主动滚动的位置', async () => {
+  const text = '<details>\n开头\n' + '段落\n'.repeat(100) + '末尾\n</details>'
+  const v = await mount(
+    text,
+    true,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '要点提炼',
+    '文字',
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { area: '正文', text: '末尾', query: '末尾' },
+  )
+  await v.flush()
+  const field = v.root.querySelector<HTMLTextAreaElement>('.body-raw')!
+  expect(field.value.slice(field.selectionStart, field.selectionEnd)).toBe('末尾')
+  const paper = v.root.querySelector<HTMLElement>('.paper')!
+  vi.spyOn(paper, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 500))
+  paper.scrollTop = 410
+  paper.dispatchEvent(new Event('scroll'))
+  field.dispatchEvent(new Event('load'))
+  await v.flush()
+  expect(paper.scrollTop).toBe(410)
+  expect(v.dirty).not.toHaveBeenCalledWith(true)
 })

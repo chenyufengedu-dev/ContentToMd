@@ -37,7 +37,7 @@ import SettingsPage from './pages/SettingsPage.vue'
 import CollectPage from './pages/CollectPage.vue'
 import TitleBar, { type Page } from './components/TitleBar.vue'
 import { isMac, trashName } from './shell/platform'
-import type { LibraryPreview } from './core/library'
+import type { LibraryPreview, SearchTarget } from './core/library'
 import LibraryPage from './pages/LibraryPage.vue'
 import NotePage from './pages/NotePage.vue'
 import NoticeDialog from './components/NoticeDialog.vue'
@@ -95,7 +95,7 @@ const vaultMissing = ref(false)
 
 // ---- 收藏库里打开的笔记（F22）：笔记页盖在收藏库页上面，收藏库页留着，回来时筛选和滚动位置都在 ----
 // 从列表打开时复用已读取的全库标签。直接打开草稿或刚保存的笔记时，等返回再加载列表。
-const activeNote = shallowRef<{ path: string; tags?: string[] }>()
+const activeNote = shallowRef<{ path: string; tags?: string[]; target?: SearchTarget }>()
 const notePath = computed(() => activeNote.value?.path)
 const noteDirty = ref(false)
 const libraryPreview = shallowRef<LibraryPreview>()
@@ -437,9 +437,9 @@ function onNoteDeleted(info: {
   })
 }
 /** 保存成功页的「打开文档」：进收藏库里这条笔记的笔记页 */
-function openSavedNote(path: string, tags?: string[]) {
+function openSavedNote(path: string, tags?: string[], target?: SearchTarget) {
   page.value = 'library'
-  activeNote.value = { path, tags }
+  activeNote.value = { path, tags, target }
 }
 /** 标题栏点别的页：笔记有改动没保存时先问；点“收藏库”回到列表 */
 const pendingPage = ref<Page | null>(null)
@@ -695,6 +695,7 @@ async function markCelebrated() {
           :config="config"
           :path="notePath"
           :initial-tags="activeNote?.tags"
+          :search-target="activeNote?.target"
           :close-notice="closeNotice"
           :before-close="beforeClose"
           @back="closeNote"

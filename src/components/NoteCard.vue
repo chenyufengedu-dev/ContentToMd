@@ -12,7 +12,7 @@ import { vPress } from './pressFeedback'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowUpRight } from './icons'
 import { cardDate, noteExcerpt, previewLines, type LibraryNote } from '../core/library'
-import { tabPath } from './tabShape'
+import { NOTE_TAB as tab, NOTE_TAB_HEIGHT as TAB_H } from './tabShape'
 import { clamp01, usePull } from './usePull'
 import { useCover } from './useCover'
 import ExcerptText from './ExcerptText.vue'
@@ -29,8 +29,6 @@ const excerpt = computed(() => noteExcerpt(props.note.body, props.query ?? ''))
 const lines = computed(() => previewLines(props.note.body, 8))
 
 // 标签：高 40，平顶宽 64（放得下三位数序号），圆角和卡片一致
-const TAB_H = 40
-const tab = tabPath({ width: 64, height: TAB_H, radius: 12, slant: 16, foot: 10 })
 /** 上层下移卡片高度的 27%：顶边从 30% 落到 57% 左右 */
 const MOVE = 0.27
 

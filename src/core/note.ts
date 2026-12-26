@@ -693,7 +693,7 @@ export function buildMarkdown(d: NoteDraft, m: NoteMeta, images: NoteImage[] = [
   return /\r\n/.test(original) && !/(?:^|[^\r])\n/.test(original) ? md.replace(/\r?\n/g, '\r\n') : md
 }
 
-const SOURCE_TYPES: SourceType[] = ['文字', '图片', '音频', '视频', '文档']
+export const SOURCE_TYPES: SourceType[] = ['文字', '图片', '音频', '视频', '文档']
 
 const NoteFileSchema = z.object({
   originalText: z.string(),

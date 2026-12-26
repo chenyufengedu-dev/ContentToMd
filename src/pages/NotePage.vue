@@ -24,7 +24,7 @@ import {
 } from '../core/config'
 import { describeError, ShellError } from '../core/errors'
 import CopyErrorButton from '../components/CopyErrorButton.vue'
-import { resolveAttachment, topFolder } from '../core/library'
+import { resolveAttachment, topFolder, type SearchTarget } from '../core/library'
 import { frontmatterKeys, parseNoteBody } from '../core/note'
 import { imageFilePath } from '../core/imageMarkup'
 import { editorExtensions } from '../editor/extensions'
@@ -56,6 +56,7 @@ const props = defineProps<{
   config: Config
   path: string
   initialTags?: string[]
+  searchTarget?: SearchTarget
   /** 新增页也有没处理完的内容时，关闭弹窗里一起说明 */
   closeNotice?: () => string | undefined
   /** 关闭前先存好新增页的草稿；没存成时不关 */
@@ -1208,6 +1209,7 @@ async function moveAttachmentsBack(folder: string) {
     :recovery-paused="recoveryPaused"
     :config="cfg"
     :job="job"
+    :search-target="searchTarget"
     :edit="edit"
     :file-blocked="!!external || propertyIssues.length > 0"
     :existing-tags="existingTags"

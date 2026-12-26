@@ -143,7 +143,7 @@ const TIPS = {
       </div>
       <p v-if="preservedLabels?.includes('tags')" class="warn">按原文件保留，可在外部编辑器修改。</p>
       <TransitionGroup v-else tag="div" name="chip" class="chips" @before-leave="holdPlace">
-        <span v-for="t in tags" :key="t" class="chip">
+        <span v-for="t in tags" :key="t" class="chip" data-note-field="标签">
           {{ t }}
           <button v-press="'icon'" class="chip-x hit-area" :aria-label="`删除标签 ${t}`" @click="removeTag(t)">
             <X :size="13" />
@@ -185,7 +185,7 @@ const TIPS = {
       </div>
       <p v-if="preservedLabels?.includes('keywords')" class="warn">按原文件保留，可在外部编辑器修改。</p>
       <TransitionGroup v-else tag="div" name="chip" class="chips" @before-leave="holdPlace">
-        <span v-for="k in keywords" :key="k" class="chip">
+        <span v-for="k in keywords" :key="k" class="chip" data-note-field="关键词">
           {{ k }}
           <button v-press="'icon'" class="chip-x hit-area" :aria-label="`删除关键词 ${k}`" @click="removeKeyword(k)">
             <X :size="13" />
