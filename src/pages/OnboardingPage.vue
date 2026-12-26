@@ -50,7 +50,9 @@ const emit = defineEmits<{ done: [config: Config, welcomePath?: string]; progres
 // 上次中途关掉时的位置和已选的文件夹
 const last = props.progress
 const saving = ref(false)
-const CONNECT_AI_TITLE = '连接 AI（选填）'
+const CONNECT_AI_TITLE = '连接 AI'
+const OPTIONAL_LABEL = '（选填）'
+const STEP_TITLES = ['欢迎', '保存位置', CONNECT_AI_TITLE + OPTIONAL_LABEL]
 const APPLICATION_STEPS = '注册登录 → 充值几元 → 创建密钥并复制'
 const saveError = ref('')
 const defaultFolder = ref('')
@@ -445,7 +447,7 @@ async function chooseVault(path: string) {
         <div class="guide-sheet">
           <ol v-if="!result" class="progress" aria-label="引导进度">
             <li
-              v-for="(title, i) in ['欢迎', '保存位置', CONNECT_AI_TITLE]"
+              v-for="(title, i) in STEP_TITLES"
               :key="title"
               :class="{ current: step === i }"
               :aria-current="step === i ? 'step' : undefined"
@@ -480,43 +482,40 @@ async function chooseVault(path: string) {
           <div
             ref="contentScroll"
             class="content-scroll"
-            :class="{
-              'welcome-scroll': step === 0,
-              'services-scroll': step === 2,
-              'has-failure': step === 2 && failure,
-            }"
+            :class="{ 'has-failure': step === 2 && failure }"
             :inert="saving || undefined"
             :data-direction="direction"
           >
             <Transition name="step" mode="out-in" @after-enter="focusHeading">
               <div v-if="step === 0" key="welcome" class="welcome">
-                <h1 ref="heading" tabindex="-1" class="eyebrow">开始使用 / 01</h1>
+                <h1 ref="heading" tabindex="-1" class="sr-only">{{ STEP_TITLES[0] }}</h1>
                 <OnboardingBrand />
                 <p class="intro">直接收藏文字、图片和文档，也能用 AI 把音视频整理成笔记。</p>
               </div>
               <div v-else-if="step === 1" key="location" class="location">
-                <p class="eyebrow">开始使用 / 02</p>
-                <h1 ref="heading" tabindex="-1">笔记存在哪里</h1>
+                <header class="step-heading">
+                  <h1 ref="heading" tabindex="-1">笔记存在哪里</h1>
+                  <div v-if="vaults.length" class="mode-switch" role="group" aria-label="保存方式">
+                    <span class="mode-thumb" :style="{ '--i': locationKind === 'folder' ? 0 : 1 }" aria-hidden="true" />
+                    <button
+                      v-press
+                      type="button"
+                      :aria-pressed="locationKind === 'folder'"
+                      @click="locationKind = 'folder'"
+                    >
+                      普通文件夹
+                    </button>
+                    <button
+                      v-press
+                      type="button"
+                      :aria-pressed="locationKind === 'obsidian'"
+                      @click="locationKind = 'obsidian'"
+                    >
+                      Obsidian 仓库
+                    </button>
+                  </div>
+                </header>
                 <p class="subtitle">笔记和图片会保存在这里。</p>
-                <div v-if="vaults.length" class="mode-switch" role="group" aria-label="保存方式">
-                  <span class="mode-thumb" :style="{ '--i': locationKind === 'folder' ? 0 : 1 }" aria-hidden="true" />
-                  <button
-                    v-press
-                    type="button"
-                    :aria-pressed="locationKind === 'folder'"
-                    @click="locationKind = 'folder'"
-                  >
-                    普通文件夹
-                  </button>
-                  <button
-                    v-press
-                    type="button"
-                    :aria-pressed="locationKind === 'obsidian'"
-                    @click="locationKind = 'obsidian'"
-                  >
-                    Obsidian 仓库
-                  </button>
-                </div>
                 <div v-if="locationKind === 'folder'" class="folder-section">
                   <label>收藏库文件夹</label>
                   <div class="path-row">
@@ -578,34 +577,37 @@ async function chooseVault(path: string) {
                 </div>
               </div>
               <div v-else key="services" class="services">
-                <p class="eyebrow">开始使用 / 03</p>
-                <h1 ref="heading" tabindex="-1">{{ CONNECT_AI_TITLE }}</h1>
+                <header class="step-heading">
+                  <h1 ref="heading" tabindex="-1">
+                    {{ CONNECT_AI_TITLE }}<span class="optional-label">{{ OPTIONAL_LABEL }}</span>
+                  </h1>
+                  <div class="mode-switch" role="tablist" aria-label="AI 配置方式" @keydown="onModeKey">
+                    <span class="mode-thumb" :style="{ '--i': aiMode === 'recommended' ? 0 : 1 }" aria-hidden="true" />
+                    <button
+                      id="mode-recommended"
+                      v-press
+                      role="tab"
+                      :aria-selected="aiMode === 'recommended'"
+                      :tabindex="aiMode === 'recommended' ? 0 : -1"
+                      aria-controls="ai-mode-panel"
+                      @click="aiMode = 'recommended'"
+                    >
+                      推荐配置
+                    </button>
+                    <button
+                      id="mode-custom"
+                      v-press
+                      role="tab"
+                      :aria-selected="aiMode === 'custom'"
+                      :tabindex="aiMode === 'custom' ? 0 : -1"
+                      aria-controls="ai-mode-panel"
+                      @click="aiMode = 'custom'"
+                    >
+                      自定义
+                    </button>
+                  </div>
+                </header>
                 <p class="subtitle">暂时跳过也可以收藏文字、图片和文档。使用 AI 整理时，费用由服务商收取。</p>
-                <div class="mode-switch" role="tablist" aria-label="AI 配置方式" @keydown="onModeKey">
-                  <span class="mode-thumb" :style="{ '--i': aiMode === 'recommended' ? 0 : 1 }" aria-hidden="true" />
-                  <button
-                    id="mode-recommended"
-                    v-press
-                    role="tab"
-                    :aria-selected="aiMode === 'recommended'"
-                    :tabindex="aiMode === 'recommended' ? 0 : -1"
-                    aria-controls="ai-mode-panel"
-                    @click="aiMode = 'recommended'"
-                  >
-                    推荐配置
-                  </button>
-                  <button
-                    id="mode-custom"
-                    v-press
-                    role="tab"
-                    :aria-selected="aiMode === 'custom'"
-                    :tabindex="aiMode === 'custom' ? 0 : -1"
-                    aria-controls="ai-mode-panel"
-                    @click="aiMode = 'custom'"
-                  >
-                    自定义
-                  </button>
-                </div>
                 <Transition name="mode" mode="out-in">
                   <div
                     v-if="aiMode === 'recommended'"
@@ -616,13 +618,15 @@ async function chooseVault(path: string) {
                     aria-labelledby="mode-recommended"
                   >
                     <div class="provider-heading">
-                      <h2>DeepSeek</h2>
+                      <div>
+                        <h2>DeepSeek</h2>
+                        <p class="provider-description">用于整理文字和图片。</p>
+                      </div>
                       <div class="key-application">
                         <ServiceKeyLink :base-url="recommendedServices.text.baseUrl" />
-                        <p class="helper application-steps">{{ APPLICATION_STEPS }}</p>
+                        <p class="helper">{{ APPLICATION_STEPS }}</p>
                       </div>
                     </div>
-                    <p class="helper provider-description">用于整理文字和图片。</p>
                     <input
                       v-model="recommendedKey"
                       type="password"
@@ -634,38 +638,42 @@ async function chooseVault(path: string) {
                       :aria-invalid="recommendedState.status === 'fail'"
                       placeholder="粘贴 API 密钥"
                     />
-                    <p
-                      v-show="recommendedState.status !== 'fail'"
-                      class="test-state status-slot"
-                      :class="recommendedState.status"
-                      role="status"
-                    >
+                    <p class="test-state" :class="recommendedState.status" role="status">
                       <span v-if="recommendedState.status === 'testing'" class="spinner" /><Check
                         v-else-if="recommendedState.status === 'ok'"
                         :size="14"
                       />{{ recommendedState.message }}
                     </p>
                     <div class="audio-section">
-                      <button v-press class="audio-toggle" :aria-expanded="audioOpen" @click="audioOpen = !audioOpen">
-                        音视频转写<span class="optional">整理音视频时需要</span
-                        ><Check v-if="recommendedServices.asr.status === 'ok'" :size="14" /><span
-                          v-else-if="recommendedServices.asr.status === 'fail'"
-                          class="audio-failed"
-                          >未连接</span
-                        ><span v-else-if="recommendedServices.asr.status === 'testing'" class="spinner" /><ChevronRight
-                          :size="14"
-                          :class="{ turned: audioOpen }"
-                        />
-                      </button>
-                      <p class="helper audio-description">推荐使用硅基流动的 SenseVoiceSmall 模型。</p>
-                      <div v-if="audioOpen" class="audio-fields">
-                        <div class="provider-heading">
-                          <strong>硅基流动</strong>
-                          <div class="key-application">
-                            <ServiceKeyLink :base-url="recommendedServices.asr.baseUrl" />
-                            <p class="helper application-steps">{{ APPLICATION_STEPS }}</p>
-                          </div>
+                      <div class="provider-heading">
+                        <div>
+                          <button
+                            v-press
+                            class="audio-toggle"
+                            :aria-expanded="audioOpen"
+                            @click="audioOpen = !audioOpen"
+                          >
+                            音视频转写<span class="optional">整理音视频时需要</span
+                            ><Check v-if="recommendedServices.asr.status === 'ok'" :size="14" /><span
+                              v-else-if="recommendedServices.asr.status === 'fail'"
+                              class="audio-failed"
+                              >未连接</span
+                            ><span
+                              v-else-if="recommendedServices.asr.status === 'testing'"
+                              class="spinner"
+                            /><ChevronRight :size="14" :class="{ turned: audioOpen }" />
+                          </button>
+                          <p class="audio-description">推荐使用硅基流动的 SenseVoiceSmall 模型。</p>
                         </div>
+                        <div v-if="audioOpen" class="key-application">
+                          <div class="key-source">
+                            <strong>硅基流动</strong>
+                            <ServiceKeyLink :base-url="recommendedServices.asr.baseUrl" />
+                          </div>
+                          <p class="helper">{{ APPLICATION_STEPS }}</p>
+                        </div>
+                      </div>
+                      <template v-if="audioOpen">
                         <input
                           v-model="recommendedServices.asr.apiKey"
                           type="password"
@@ -677,13 +685,13 @@ async function chooseVault(path: string) {
                           aria-label="音视频转写 API 密钥"
                           :aria-invalid="recommendedServices.asr.status === 'fail'"
                         />
-                        <p class="test-state status-slot" :class="recommendedServices.asr.status" role="status">
+                        <p class="test-state" :class="recommendedServices.asr.status" role="status">
                           <span v-if="recommendedServices.asr.status === 'testing'" class="spinner" /><Check
                             v-else-if="recommendedServices.asr.status === 'ok'"
                             :size="14"
                           />{{ statusText(recommendedServices.asr) }}
                         </p>
-                      </div>
+                      </template>
                     </div>
                   </div>
                   <div
@@ -761,7 +769,7 @@ async function chooseVault(path: string) {
                       /></label>
                       <p
                         v-show="currentCustom.status !== 'fail'"
-                        class="test-state status-slot"
+                        class="test-state"
                         :class="currentCustom.status"
                         role="status"
                       >
@@ -827,7 +835,6 @@ async function chooseVault(path: string) {
 .onboarding {
   --guide-width: 640px;
   --guide-height: 440px;
-  --guide-gutter: calc(var(--sp-7) * 3);
   min-height: 0;
   background: var(--bg);
 }
@@ -949,9 +956,10 @@ async function chooseVault(path: string) {
 }
 .content-scroll {
   position: absolute;
-  /* 留出8px绘制焦点光圈，同时保持原来的正文对齐线。 */
-  inset: calc(var(--sp-7) + var(--sp-4) - var(--sp-2)) calc(var(--guide-gutter) - var(--sp-2))
-    calc(var(--sp-7) + var(--sp-6) + var(--sp-1));
+  /* 三步共用左右边距，内侧为焦点光圈和滚动条留出空间。 */
+  inset-inline: calc(var(--sp-7) * 2 - var(--sp-2));
+  top: calc(var(--sp-7) + var(--sp-1));
+  bottom: calc(var(--sp-7) + var(--sp-6) + var(--bottom-extra, var(--sp-1)));
   padding: var(--sp-2);
   box-sizing: border-box;
   overflow-y: auto;
@@ -960,17 +968,9 @@ async function chooseVault(path: string) {
   scrollbar-color: var(--line-strong) transparent;
   scrollbar-gutter: stable both-edges;
 }
-.content-scroll.welcome-scroll {
-  inset-inline: calc(var(--sp-7) * 2 - var(--sp-2));
-}
-.content-scroll.services-scroll {
-  /* 为左侧返回按钮保留空间，内容中心仅向右补偿12px。 */
-  left: calc(var(--sp-7) * 2);
-  right: calc(var(--sp-6) * 2);
-}
-/* 底部多让出一行，给连接失败的原因 */
+/* 失败原因固定在按钮上方，内容区多让出一行。 */
 .content-scroll.has-failure {
-  bottom: calc(var(--sp-7) + var(--sp-6) + var(--sp-6));
+  --bottom-extra: var(--sp-6);
 }
 .failure {
   position: absolute;
@@ -1000,32 +1000,40 @@ async function chooseVault(path: string) {
 .content-scroll::-webkit-scrollbar-track {
   background: transparent;
 }
-h1,
-p {
+p,
+h2 {
   margin: 0;
 }
 h1 {
-  font-size: var(--fs-2xl);
-  font-weight: var(--fw-title);
-  line-height: 1.4;
-  color: var(--fg-strong);
   outline: none;
 }
-.eyebrow {
-  color: var(--muted);
-  font-size: var(--fs-md);
+.step-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+}
+.step-heading h1 {
+  margin: 0;
+  font-size: var(--fs-2xl);
+  font-weight: var(--fw-title);
+  line-height: 1.35;
+  color: var(--fg-strong);
+}
+.optional-label {
+  font-size: var(--fs-action);
   font-weight: normal;
-  line-height: 1.6;
-  margin-bottom: var(--sp-1);
+  color: var(--muted);
+  vertical-align: calc(var(--sp-1) / 4);
 }
 .subtitle {
   color: var(--muted);
-  font-size: var(--fs-lg);
   margin-top: var(--sp-2);
-  line-height: 1.6;
+  line-height: 1.5;
 }
 .welcome {
   min-height: 100%;
+  padding-top: var(--sp-4);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1033,9 +1041,6 @@ h1 {
   gap: var(--sp-5);
   text-align: center;
   box-sizing: border-box;
-}
-.welcome .eyebrow {
-  margin-bottom: 0;
 }
 @media (prefers-reduced-motion: no-preference) {
   .intro {
@@ -1048,24 +1053,22 @@ h1 {
   }
 }
 .intro {
-  position: relative;
-  left: var(--sp-6);
-  white-space: nowrap;
-  font-size: var(--fs-lg);
-  line-height: 1.8;
+  font-size: var(--fs-action);
+  color: var(--muted);
+  line-height: 1.6;
 }
 .location {
-  padding-top: var(--sp-2);
+  padding-top: calc(var(--sp-7) + var(--sp-5));
 }
-.folder-section {
-  margin-top: var(--sp-6);
+.folder-section,
+.obsidian-section {
+  margin-top: var(--sp-7);
 }
-.folder-section > label,
-.field-label {
-  font-size: var(--fs-md);
+.folder-section > label {
   display: block;
+  font-size: var(--fs-action);
+  font-weight: var(--fw-label);
   margin-bottom: var(--sp-2);
-  color: var(--fg);
 }
 .path-row {
   display: flex;
@@ -1075,7 +1078,7 @@ h1 {
 .path {
   display: flex;
   align-items: center;
-  gap: var(--sp-4);
+  gap: var(--sp-2);
   height: var(--h-md);
   padding: 0 var(--sp-4);
   border-radius: var(--radius-md);
@@ -1101,10 +1104,9 @@ h1 {
   color: var(--faint);
   font-size: var(--fs-sm);
   line-height: 1.6;
-  margin-top: var(--sp-2);
 }
-.obsidian-section {
-  margin-top: var(--sp-6);
+.folder-section .helper {
+  margin-top: var(--sp-2);
 }
 .obsidian-heading {
   display: flex;
@@ -1179,8 +1181,10 @@ h1 {
   align-items: center;
   gap: var(--sp-2);
 }
+.services {
+  padding-top: var(--sp-4);
+}
 .services .subtitle {
-  font-size: var(--fs-md);
   margin-bottom: var(--sp-4);
 }
 /* 与 TitleBar/SettingsPage 同一滑块结构、圆角和260ms曲线，两个选项等宽。 */
@@ -1189,11 +1193,10 @@ h1 {
   --mode-gap: 2px;
   position: relative;
   display: flex;
-  width: min(240px, 100%);
+  width: calc(var(--sp-7) * 6);
   box-sizing: border-box;
   gap: var(--mode-gap);
   padding: var(--mode-pad);
-  margin: var(--sp-4) 0 var(--sp-4);
   background: var(--card-muted);
   border-radius: var(--radius-pill);
 }
@@ -1230,32 +1233,42 @@ h1 {
 }
 .provider-heading {
   display: flex;
-  align-items: center;
+  align-items: end;
   justify-content: space-between;
   gap: var(--sp-2);
+  margin-bottom: var(--sp-2);
 }
 .provider-heading h2 {
   font-size: var(--fs-lg);
   font-weight: var(--fw-heading);
   color: var(--fg-strong);
-  margin: 0;
+}
+.provider-description,
+.audio-description {
+  color: var(--muted);
+  line-height: 1.6;
+}
+.audio-description {
+  font-size: var(--fs-sm);
 }
 .key-application {
   display: flex;
   flex-direction: column;
   align-items: flex-end;
+  flex-shrink: 0;
 }
-.application-steps {
-  margin: 0;
+.key-source {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-1);
   font-size: var(--fs-sm);
-}
-.provider-description {
-  margin: var(--sp-1) 0 var(--sp-1);
-  font-size: var(--fs-md);
   color: var(--muted);
 }
+/* 用两组服务之间的留白显示连接状态，输入密钥时不挤动下方内容。 */
+.recommended-panel > .test-state {
+  min-height: var(--sp-5);
+}
 .audio-section {
-  margin-top: var(--sp-2);
   border-top: 1px solid var(--line);
   padding-top: var(--sp-1);
 }
@@ -1266,28 +1279,22 @@ h1 {
   border: 0;
   background: none;
   height: var(--h-xs);
-  padding: 0 var(--sp-1);
+  padding: 0 var(--sp-2) 0 0;
   color: var(--muted);
 }
 .audio-toggle > svg:nth-last-child(2) {
   color: var(--ok);
 }
-.audio-fields {
-  margin-top: var(--sp-1);
-}
 .audio-failed {
   color: var(--err);
   font-size: var(--fs-sm);
-}
-.audio-fields > input {
-  margin-top: var(--sp-2);
 }
 .capability-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   border-bottom: 1px solid var(--line);
-  margin-bottom: var(--sp-5);
+  margin-bottom: var(--sp-4);
 }
 .capability-tabs {
   display: flex;
@@ -1333,10 +1340,6 @@ h1 {
 .same-service input {
   margin: 0 var(--sp-2) 0 0;
   accent-color: var(--accent);
-}
-.status-slot {
-  min-height: var(--sp-5);
-  color: var(--faint);
 }
 .mode-enter-active,
 .mode-leave-active {
@@ -1403,9 +1406,13 @@ input:focus-visible {
   align-items: center;
   gap: var(--sp-1);
   font-size: var(--fs-sm);
-  margin-top: var(--sp-1);
-  min-height: var(--sp-5);
   grid-column: 1 / -1;
+}
+.test-state.idle {
+  color: var(--faint);
+}
+.audio-section .test-state:not(:empty) {
+  margin-top: var(--sp-1);
 }
 .test-state.ok {
   color: var(--ok);
@@ -1427,7 +1434,6 @@ input:focus-visible {
 .custom-fields {
   display: grid;
   gap: var(--sp-2);
-  margin-bottom: var(--sp-2);
 }
 .custom-fields label {
   display: grid;
@@ -1455,11 +1461,6 @@ input:focus-visible {
   left: 50%;
   transform: translateX(-50%);
   min-width: 120px;
-}
-.audio-description {
-  margin-top: var(--sp-1);
-  margin-bottom: 0;
-  color: var(--muted);
 }
 .sr-only {
   position: absolute;
@@ -1523,9 +1524,6 @@ input:focus-visible {
   }
 }
 @media (max-width: 760px) {
-  .onboarding {
-    --guide-gutter: 88px;
-  }
   .canvas {
     padding: var(--sp-4);
   }

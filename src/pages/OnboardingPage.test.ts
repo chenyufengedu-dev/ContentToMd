@@ -82,20 +82,50 @@ afterEach(() => {
 })
 
 it('三步引导说明可直接收藏，配置 AI 可跳过且费用由服务商收取', async () => {
-  expect(document.querySelectorAll('.progress li')).toHaveLength(3)
+  function expectStep(title: string) {
+    expect(document.querySelectorAll('.progress li')).toHaveLength(3)
+    expect(document.querySelector('[aria-current="step"]')?.textContent).toContain(title)
+    expect(document.body.textContent).not.toMatch(/开始使用\s*\/\s*0[123]/)
+  }
+  expectStep('欢迎')
   expect(document.querySelector('.intro')?.textContent).toContain('直接收藏文字、图片和文档')
   await click('开始')
   await vi.advanceTimersByTimeAsync(40)
+  expectStep('保存位置')
   expect(document.querySelector('h1')?.textContent).toBe('笔记存在哪里')
   await click('下一步')
   await vi.advanceTimersByTimeAsync(40)
+  expectStep('连接 AI（选填）')
   expect(document.querySelector('h1')?.textContent).toBe('连接 AI（选填）')
-  expect(document.querySelector('[aria-current="step"]')?.textContent).toContain('连接 AI（选填）')
   expect(document.querySelector('.services .subtitle')?.textContent).toBe(
     '暂时跳过也可以收藏文字、图片和文档。使用 AI 整理时，费用由服务商收取。',
   )
   expect(document.querySelector('.finish-action')?.textContent?.trim()).toBe('暂时跳过')
   expect(testService).not.toHaveBeenCalled()
+})
+
+it('展开转写才显示对应的申请入口，收起再展开保留密钥和文字服务', async () => {
+  await click('开始')
+  await vi.advanceTimersByTimeAsync(40)
+  await click('下一步')
+  await vi.advanceTimersByTimeAsync(40)
+  const toggle = document.querySelector<HTMLButtonElement>('.audio-toggle')!
+  const links = () => [...document.querySelectorAll<HTMLAnchorElement>('.services a')].map((a) => a.href)
+  const original = links()
+  expect(original).toHaveLength(1)
+  toggle.click()
+  await settle()
+  expect(toggle.getAttribute('aria-expanded')).toBe('true')
+  expect(new Set(links()).size).toBe(2)
+  await fill('音视频转写 API 密钥', 'example-asr')
+  toggle.click()
+  await settle()
+  expect(links()).toEqual(original)
+  expect(document.querySelector('[aria-label="音视频转写 API 密钥"]')).toBeNull()
+  toggle.click()
+  await settle()
+  expect(field('音视频转写 API 密钥').value).toBe('example-asr')
+  expect(field('DeepSeek API 密钥').value).toBe('')
 })
 
 it('未选目录直接跳过使用默认目录，仍写欢迎笔记，不保存密钥', async () => {
