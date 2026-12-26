@@ -111,6 +111,7 @@ describe('筛选和搜索', () => {
       },
     )
     app = createApp(() => h(LibraryPage, { config: { ...defaultConfig(), vaultPath: '/demo' }, ...events }))
+    document.body.append(host)
     app.mount(host)
     await settle()
   }
@@ -140,8 +141,128 @@ describe('筛选和搜索', () => {
   }
   afterEach(() => {
     app?.unmount()
+    vi.useRealTimers()
+    host.remove()
     host.innerHTML = ''
     vi.unstubAllGlobals()
+  })
+
+  const selectFilter = async (selector: string) => {
+    const control = host.querySelector<HTMLInputElement>('.choice-pop ' + selector)
+    expect(control, selector).toBeTruthy()
+    control!.click()
+    await settle()
+  }
+
+  it('卡片和列表共用筛选，清除条件保留搜索，单独筛选不读原文', async () => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        disconnect() {}
+      },
+    )
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 0, 8, 0, 1))
+    vi.mocked(readCover)
+      .mockClear()
+      .mockResolvedValue(Object.assign(new Blob(), { text: async () => '字幕' }))
+    vi.mocked(listNotes).mockResolvedValue(
+      parseNoteList({
+        notes: [
+          { ...list.notes[0], kind: '图片' },
+          { ...list.notes[1], kind: '图片' },
+          { ...list.notes[2], kind: '视频', transcript: '../附件/字幕.txt' },
+        ],
+      }),
+    )
+    try {
+      await mount()
+      await press('button', '筛选')
+      await selectFilter('[aria-label="最近 7 天"]')
+      expect(titles()).toEqual(['手冲', '配色'])
+      await selectFilter('[value="视频"]')
+      expect(titles()).toEqual(['配色'])
+      await selectFilter('[value="图片"]')
+      expect(titles()).toEqual(['手冲', '配色'])
+      await press('.view', '列表显示')
+      expect(host.querySelector('.list')?.children).toHaveLength(2)
+      expect(host.querySelectorAll('.choice-pop input:checked')).toHaveLength(3)
+      expect(readCover).not.toHaveBeenCalled()
+      host
+        .querySelector('.filter-anchor')!
+        .dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await settle()
+      expect(host.querySelector('.choice-pop')).toBeNull()
+      host.querySelector<HTMLButtonElement>('.chip-type button')!.focus()
+      await press('.chip-type button', '图片')
+      expect(document.activeElement?.getAttribute('aria-label')).toContain('视频')
+      expect(host.querySelector('.list')?.children).toHaveLength(1)
+      await search('手冲')
+      expect(host.querySelector('.empty')?.textContent).toContain('当前条件下没有匹配的笔记')
+      await press('.clear-all', '清除条件')
+      expect(host.querySelector('input')?.value).toBe('手冲')
+      expect(host.querySelector('.list')?.children).toHaveLength(1)
+      await press('.view', '卡片显示')
+      expect(titles()).toEqual(['手冲'])
+    } finally {
+      localStorage.clear()
+      vi.mocked(readCover).mockClear()
+    }
+  })
+
+  it('自定义日期输入不完整或倒序时保留上次有效区间，关闭面板后丢弃无效输入', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date(2026, 0, 8, 12))
+    vi.mocked(listNotes).mockResolvedValue(list)
+    await mount()
+    await press('button', '筛选')
+    await press('button', '自定义日期')
+    const setDate = async (label: string, value: string) => {
+      const field = host.querySelector<HTMLInputElement>(`[aria-label="${label}"]`)!
+      field.value = value
+      field.dispatchEvent(new Event('input'))
+      await settle()
+    }
+    await setDate('开始日期', '2026-01-02')
+    await setDate('结束日期', '2026-01-02')
+    expect(titles()).toEqual(['配色'])
+    await setDate('结束日期', '')
+    expect(host.textContent).toContain('请选择起止日期')
+    await setDate('结束日期', '2026-01-01')
+    expect(host.textContent).toContain('结束日期不能早于开始日期')
+    expect(titles()).toEqual(['配色'])
+    await setDate('结束日期', '2026-01-09')
+    expect(host.textContent).toContain('结束日期不能晚于今天')
+    expect(titles()).toEqual(['配色'])
+    document.body.click()
+    await settle()
+    expect(host.querySelector('.choice-pop')).toBeNull()
+    await press('.filter-anchor', '筛选')
+    expect(host.querySelector<HTMLInputElement>('[aria-label="结束日期"]')?.value).toBe('2026-01-02')
+    await selectFilter('[aria-label="不限时间"]')
+    expect(titles()).toHaveLength(3)
+  })
+
+  it('跨过本地午夜，「今天」自动更新，空搜索框用退格才移除条件', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date(2026, 0, 1, 23, 59, 59))
+    vi.mocked(listNotes).mockResolvedValue(list)
+    await mount()
+    await press('button', '筛选')
+    await selectFilter('[aria-label="今天"]')
+    expect(titles()).toEqual(['冷萃'])
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(titles()).toEqual(['配色'])
+    const input = host.querySelector<HTMLInputElement>('.search input')!
+    input.focus()
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete' }))
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', isComposing: true }))
+    await settle()
+    expect(titles()).toEqual(['配色'])
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace' }))
+    await settle()
+    expect(titles()).toHaveLength(3)
   })
 
   it('标签再点一次取消，换领域时去掉那边没有的标签，退格依次去掉条件', async () => {

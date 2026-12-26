@@ -34,7 +34,7 @@ function icon(name: string, inner: string, grid = 18): Component {
   })
 }
 
-export { ImageOff, ExternalLink, Coins, Quote, CircleAlert as ErrorCircle } from 'lucide-vue-next'
+export { SlidersHorizontal, ImageOff, ExternalLink, Coins, Quote, CircleAlert as ErrorCircle } from 'lucide-vue-next'
 
 export const Trash2 = icon(
   'Trash2',

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   attachmentPrefix,
   cardDate,
+  calendarRange,
   coverPath,
   domainCounts,
   filterNotes,
@@ -54,6 +55,38 @@ const NOTES = [
 ]
 
 describe('收藏库筛选', () => {
+  it('常用时间包含今天，跨年和闰月也按自然日计数', () => {
+    expect(calendarRange('all', '2026-01-02')).toBeUndefined()
+    expect(calendarRange('today', '2026-01-02')).toEqual({ start: '2026-01-02', end: '2026-01-02' })
+    expect(calendarRange('week', '2026-01-02')).toEqual({ start: '2025-12-27', end: '2026-01-02' })
+    expect(calendarRange('month', '2024-03-01')).toEqual({ start: '2024-02-01', end: '2024-03-01' })
+  })
+
+  it('日期包含两端，类型满足任一项，还要同时命中领域、标签和关键词', () => {
+    const entries = [
+      note({ path: '摄影/甲.md', created: '2026-02-27', kind: '图片', tags: ['色彩'], body: '日落' }),
+      note({ path: '摄影/乙.md', created: '2026-03-01', kind: '视频', tags: ['色彩'] }),
+      note({ path: '摄影/丙.md', created: '2026-03-01', kind: '文字', tags: ['色彩'], body: '日落' }),
+      note({ path: '摄影/早.md', created: '2026-02-26', kind: '图片' }),
+      note({ path: '摄影/晚.md', created: '2026-03-02', kind: '视频' }),
+      note({ path: '摄影/旧.md', created: '2026-02-28' }),
+      note({ path: '摄影/缺日期.md', kind: '视频' }),
+      note({ path: '摄影/坏日期.md', created: '2026-02-29', kind: '图片' }),
+    ]
+    const filter = { domain: null, tags: [], query: '' }
+    const range = { start: '2026-02-27', end: '2026-03-01' }
+    expect(filterNotes(entries, { ...filter, types: [] })).toHaveLength(entries.length)
+    expect(filterNotes(entries, { ...filter, range })).toHaveLength(4)
+    expect(filterNotes(entries, { ...filter, types: ['视频'] })).toContain(entries[6])
+    const originals = new Map([[entries[1].path, '日落']])
+    const matches = filterNotes(
+      entries,
+      { domain: '摄影', tags: ['色彩'], query: '日落', range, types: ['图片', '视频'] },
+      originals,
+    )
+    expect(matches).toEqual([entries[1], entries[0]])
+  })
+
   it('默认按收藏日期从新到旧', () => {
     expect(filterNotes(NOTES, { domain: null, tags: [], query: '' }).map((n) => n.created)).toEqual([
       '2026-10-21',

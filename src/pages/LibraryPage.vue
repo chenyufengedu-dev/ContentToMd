@@ -3,10 +3,12 @@
 // 只显示设置里选中的存放文件夹里、各领域文件夹下的笔记。方块和列表两种显示，记住上次选的
 import { vPress } from '../components/pressFeedback'
 import { provide, computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
-import { CircleAlert, Folder, Hash, Inbox, LayoutGrid, List, Search, X } from '../components/icons'
+import { CircleAlert, Inbox, LayoutGrid, List } from '../components/icons'
 import { type Config, notesRoot } from '../core/config'
 import {
+  calendarRange,
   domainCounts,
+  type LibraryPeriod,
   filterNotes,
   tagCounts,
   originalPath,
@@ -15,7 +17,8 @@ import {
   type LibraryPreview,
 } from '../core/library'
 import SearchResult from '../components/SearchResult.vue'
-import { hasPrimaryModifier } from '../shell/platform'
+import LibraryToolbar from '../components/LibraryToolbar.vue'
+import { today, type SourceType } from '../core/note'
 import { listNotes, readCover, originalVersions } from '../shell/tauri'
 import { libraryHidden } from '../components/useCover'
 import NoteCard from '../components/NoteCard.vue'
@@ -123,23 +126,21 @@ const domain = ref<string | null>(null)
 const tags = ref<string[]>([])
 const query = ref('')
 const searching = computed(() => !!query.value.trim())
-const searchInput = ref<HTMLInputElement>()
-function focusSearch(e: KeyboardEvent) {
-  if (
-    props.hiddenForNote ||
-    e.defaultPrevented ||
-    e.isComposing ||
-    !hasPrimaryModifier(e) ||
-    e.key.toLowerCase() !== 'f' ||
-    !searchInput.value?.getClientRects().length
-  )
-    return
-  e.preventDefault()
-  searchInput.value.focus()
-  searchInput.value.select()
+const types = ref<SourceType[]>([])
+const period = ref<LibraryPeriod>('all')
+const day = ref(today())
+// 窗口可能整夜开着。只在跨过本地午夜时移动「今天」和最近几天的范围。
+let midnight: number
+function syncDay() {
+  day.value = today()
+  const next = new Date()
+  next.setHours(24, 0, 0, 0)
+  window.clearTimeout(midnight)
+  midnight = window.setTimeout(syncDay, next.getTime() - Date.now())
 }
-onMounted(() => window.addEventListener('keydown', focusSearch))
-onBeforeUnmount(() => window.removeEventListener('keydown', focusSearch))
+onMounted(syncDay)
+onBeforeUnmount(() => window.clearTimeout(midnight))
+const range = computed(() => calendarRange(period.value, day.value))
 
 // 原文只在搜索期间留在内存。按附件路径共享读取，不把原文带入首屏预览。
 interface Original {
@@ -216,7 +217,8 @@ const tagList = computed(() =>
   domain.value === null ? allTags.value : tagCounts(notes.value.filter((n) => n.domain === domain.value)),
 )
 // 预览只有首批卡片。用户已经开始筛选时，等完整结果，避免误报没有匹配。
-const filtered = computed(() => domain.value !== null || tags.value.length > 0 || !!query.value)
+const hasFilters = computed(() => domain.value !== null || !!tags.value.length || !!range.value || !!types.value.length)
+const filtered = computed(() => hasFilters.value || !!query.value)
 const waiting = computed(
   () => (loading.value && (!preview.value || filtered.value)) || (reading.value && !shown.value.length),
 )
@@ -235,7 +237,11 @@ const allNotes = computed(() => filterNotes(notes.value, { domain: null, tags: [
 const shown = computed(() => {
   if (preview.value) return preview.value.notes
   return filtered.value
-    ? filterNotes(notes.value, { domain: domain.value, tags: tags.value, query: query.value }, originals.value)
+    ? filterNotes(
+        notes.value,
+        { domain: domain.value, tags: tags.value, range: range.value, types: types.value, query: query.value },
+        originals.value,
+      )
     : allNotes.value
 })
 
@@ -245,15 +251,11 @@ function chooseDomain(d: string | null) {
   const left = new Set(tagList.value.map((t) => t.name))
   tags.value = tags.value.filter((t) => left.has(t))
 }
-/** 搜索框里空着时按退格：先去掉最后一个标签条件，没有标签了再去掉领域 */
-function onBackspace() {
-  if (query.value) return
-  if (tags.value.length) tags.value = tags.value.slice(0, -1)
-  else if (domain.value !== null) chooseDomain(null)
-}
 function clearFilters() {
   domain.value = null
   tags.value = []
+  period.value = 'all'
+  types.value = []
 }
 function toggleTag(t: string) {
   tags.value = tags.value.includes(t) ? tags.value.filter((x) => x !== t) : [...tags.value, t]
@@ -262,7 +264,7 @@ function toggleTag(t: string) {
 // ---- 按需加载：一次放 60 张，滚到底再放（方案：超过 200 条时按需加载） ----
 const PAGE = 60
 const limit = ref(PAGE)
-watch([domain, tags, query], () => (limit.value = PAGE))
+watch([domain, tags, query, range, types], () => (limit.value = PAGE))
 const sentinel = ref<HTMLElement>()
 let observer: IntersectionObserver | undefined
 onMounted(() => {
@@ -372,46 +374,18 @@ defineExpose({ load })
     </aside>
 
     <main class="main">
-      <div class="toolbar">
-        <label class="search">
-          <Search :size="16" aria-hidden="true" />
-          <!-- 正在用的筛选条件：领域和标签颜色不同，点 × 取消这个条件 -->
-          <span v-if="domain !== null || tags.length" class="filter-chips" aria-label="已选筛选条件">
-            <span v-if="domain !== null" class="chip chip-domain">
-              <Folder :size="13" aria-hidden="true" />{{ domain }}
-              <button v-press type="button" :aria-label="`取消领域筛选：${domain}`" @click.prevent="chooseDomain(null)">
-                <X :size="12" aria-hidden="true" />
-              </button>
-            </span>
-            <span v-for="t in tags" :key="t" class="chip chip-tag">
-              <Hash :size="12" aria-hidden="true" />{{ t }}
-              <button v-press type="button" :aria-label="`取消标签筛选：${t}`" @click.prevent="toggleTag(t)">
-                <X :size="12" aria-hidden="true" />
-              </button>
-            </span>
-          </span>
-          <input
-            ref="searchInput"
-            v-model="query"
-            :placeholder="domain !== null || tags.length ? '' : '搜索笔记、原文、转写稿等'"
-            aria-label="搜索收藏"
-            spellcheck="false"
-            @keydown.esc="!$event.isComposing && (query = '')"
-            @keydown.delete="onBackspace"
-          />
-          <button
-            v-if="(domain !== null ? 1 : 0) + tags.length >= 2"
-            v-press
-            type="button"
-            class="clear-all"
-            @click.prevent="clearFilters"
-          >
-            清除条件
-          </button>
-          <button v-if="query" v-press class="clear" aria-label="清除搜索" @click="query = ''">
-            <X :size="14" aria-hidden="true" />
-          </button>
-        </label>
+      <LibraryToolbar
+        v-model:query="query"
+        v-model:period="period"
+        v-model:types="types"
+        :hidden-for-note="hiddenForNote"
+        :day="day"
+        :domain="domain"
+        :tags="tags"
+        @remove-domain="chooseDomain(null)"
+        @remove-tag="toggleTag"
+        @clear="clearFilters"
+      >
         <div class="views" role="radiogroup" aria-label="显示方式">
           <button
             v-press
@@ -437,7 +411,7 @@ defineExpose({ load })
           </button>
         </div>
         <span v-if="hasCounts && !waiting" class="total">共 {{ preview?.total ?? shown.length }} 条</span>
-      </div>
+      </LibraryToolbar>
 
       <p v-if="refreshFailed && !loading" class="hint" role="status">
         收藏库暂未刷新，当前显示上次的结果。
@@ -455,10 +429,13 @@ defineExpose({ load })
         <button v-press="'tactile'" class="primary" @click="emit('goHome')">导入内容</button>
       </div>
       <div v-else-if="!shown.length" class="empty">
-        <p v-if="query">没有找到匹配“{{ query }}”的笔记</p>
+        <p v-if="searching && hasFilters">当前条件下没有匹配的笔记</p>
+        <p v-else-if="searching">没有找到匹配“{{ query }}”的笔记</p>
         <p v-else>当前筛选下没有笔记</p>
-        <button v-if="query" v-press class="link-quiet" @click="query = ''">清除搜索</button>
-        <button v-if="domain !== null || tags.length" v-press class="link-quiet" @click="clearFilters">清除筛选</button>
+        <div class="empty-actions">
+          <button v-if="searching" v-press class="link-quiet" @click="query = ''">清除搜索</button>
+          <button v-if="hasFilters" v-press class="link-quiet" @click="clearFilters">清除筛选</button>
+        </div>
       </div>
       <template v-else>
         <div ref="results" :class="view">
@@ -498,7 +475,8 @@ defineExpose({ load })
   display: grid;
   grid-template-columns: 180px minmax(0, 1fr);
   gap: var(--sp-7);
-  padding: var(--sp-6) var(--sp-6) var(--sp-7);
+  /* 滚动条出现时从右侧留白扣除它的宽度，让切换条件时面板和按钮不横移。 */
+  padding: var(--sp-6) max(var(--px-sm), calc(var(--sp-6) + 100% - 100vw)) var(--sp-7) var(--sp-6);
 }
 
 /* ---- 左边筛选：直接放在浅灰底上，不套白卡片 ---- */
@@ -583,122 +561,16 @@ hr {
   color: var(--tag);
 }
 
-/* ---- 右边 ---- */
-.toolbar {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto 6ch;
-  align-items: center;
-  gap: var(--sp-4);
-  margin-bottom: var(--sp-5);
+/* 空结果提示为两侧的面板留出位置，清除入口始终可见。 */
+.main {
+  --library-filter-width: calc(10 * var(--h-sm));
+  --library-tray-width: calc(var(--library-filter-width) + 2 * var(--h-dialog));
 }
-.search {
-  box-sizing: border-box;
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  min-width: 0;
-  height: var(--h-md);
-  padding: var(--sp-1) var(--px-sm);
-  border-radius: var(--radius-md);
-  background: var(--card);
-  color: var(--faint);
-  box-shadow: var(--shadow-card);
-}
-.search:focus-within {
-  box-shadow:
-    0 0 0 1px var(--accent),
-    0 0 0 4px var(--accent-soft);
-}
-.filter-chips {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  max-width: 50%;
-  min-width: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-.filter-chips::-webkit-scrollbar {
-  display: none;
-}
-.filter-chips .chip {
-  flex: none;
-}
-.search input {
-  flex: 1;
-  min-width: 4em;
-  height: 24px;
-  border: 0;
-  outline: none;
-  background: none;
-  font: inherit;
-  color: var(--fg);
-}
-.search input::placeholder {
-  color: var(--faint);
-}
-/* 筛选条件：领域是雾靛蓝，标签是青绿，和左边栏选中的颜色一一对应 */
-.chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 4px 0 var(--sp-3);
-  border-radius: var(--radius-pill);
-  font-size: var(--fs-sm);
-  white-space: nowrap;
-}
-.chip-domain {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-.chip-tag {
-  background: color-mix(in srgb, var(--tag) 14%, transparent);
-  color: var(--tag);
-}
-.chip button {
-  display: grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: none;
-  color: inherit;
-  opacity: 0.7;
-}
-.chip button:hover {
-  opacity: 1;
-  background: color-mix(in srgb, currentColor 14%, transparent);
-}
-.clear-all {
-  flex: none;
-  height: 24px;
-  padding: 0 var(--sp-3);
-  border: 0;
-  background: none;
-  font-size: var(--fs-sm);
-  color: var(--muted);
-}
-.clear-all:hover {
-  color: var(--fg);
-}
-.clear {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: var(--h-xs);
-  height: var(--h-xs);
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: none;
-  color: var(--faint);
-}
+
 .views {
   display: flex;
-  gap: 2px;
+  margin-left: calc(var(--sp-1) / 2);
+  gap: calc(var(--sp-1) / 2);
 }
 .view {
   display: grid;
@@ -715,8 +587,10 @@ hr {
   color: var(--accent);
 }
 .total {
+  min-width: 4em;
+  text-align: center;
   font-size: var(--fs-sm);
-  color: var(--faint);
+  color: var(--muted);
   white-space: nowrap;
 }
 .grid {
@@ -752,7 +626,19 @@ hr {
   padding: var(--sp-7) 0;
   color: var(--faint);
 }
+.empty-actions {
+  display: flex;
+  gap: var(--sp-5);
+}
+.main:has(.choice-pop) .empty {
+  padding-inline-end: calc(var(--library-filter-width) + var(--px-md));
+}
+.main:has(.tray) .empty {
+  padding-inline-start: calc(var(--library-tray-width) + var(--px-md));
+}
 .empty p {
+  overflow-wrap: anywhere;
+  text-align: center;
   margin: 0;
   color: var(--muted);
 }

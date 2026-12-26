@@ -1,7 +1,7 @@
 // 收藏库页（F21）：外壳读出的笔记列表 → 按领域、标签筛选，搜索，排序，计数；卡片上显示的文字
 import { z } from 'zod'
 import { Lexer, type Token } from 'marked'
-import { noteTitle, parseNoteBody, NOTE_MODES, SOURCE_TYPES } from './note'
+import { noteTitle, parseNoteBody, NOTE_MODES, SOURCE_TYPES, type SourceType } from './note'
 import { splitSentences } from './sourceMatch'
 
 const NoteSchema = z.object({
@@ -38,11 +38,29 @@ export function parseNoteList(raw: unknown): NoteList {
   return list
 }
 
+export interface LibraryRange {
+  start: string
+  end: string
+}
+export type LibraryPeriod = 'all' | 'today' | 'week' | 'month' | LibraryRange
+
+/** 收藏日期与卡片一致。用本地今天的年月日做日历运算，跨夏令时也包含首尾两天。 */
+export function calendarRange(period: LibraryPeriod, day: string): LibraryRange | undefined {
+  if (period === 'all') return
+  if (typeof period === 'object') return period
+  const start = new Date(day)
+  start.setUTCDate(start.getUTCDate() - { today: 0, week: 6, month: 29 }[period])
+  return { start: start.toISOString().slice(0, 10), end: day }
+}
+const calendarDate = z.iso.date()
+
 export interface LibraryFilter {
   /** null 是“全部” */
   domain: string | null
   /** 要同时带有这些标签 */
   tags: string[]
+  range?: LibraryRange
+  types?: SourceType[]
   query: string
 }
 
@@ -152,9 +170,15 @@ export function filterNotes(
   const words = queryWords(f.query)
   const inTitle = new Set<LibraryNote>()
   return notes
-    .filter((n) => f.domain === null || n.domain === f.domain)
-    .filter((n) => f.tags.every((t) => n.tags.includes(t)))
     .filter((n) => {
+      if (f.domain !== null && n.domain !== f.domain) return false
+      if (f.types?.length && (!n.kind || !f.types.includes(n.kind))) return false
+      if (
+        f.range &&
+        (n.created < f.range.start || n.created > f.range.end || !calendarDate.safeParse(n.created).success)
+      )
+        return false
+      if (!f.tags.every((t) => n.tags.includes(t))) return false
       if (!words.length) return true
       // 正文里包括“图片中的文字”（方案 US10）
       const text = [n.title, ...Array.from(attributes(n), (a) => a.text), n.body].join('\n').toLowerCase()
