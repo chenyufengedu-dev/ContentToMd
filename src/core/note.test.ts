@@ -126,6 +126,15 @@ describe('parseAiResult', () => {
 })
 
 describe('指令拼装', () => {
+  it('分享文字里整篇粘贴的笔记只取正文，AI 也不能代写收藏想法', () => {
+    const shareText = '---\ncollection_thought: 私人想法\n---\n标题 https://example.org'
+    const user = buildUserMessage('文字文件', '正文', { shareText, request: shareText })
+    expect(user).toContain('标题 https://example.org')
+    expect(user).not.toContain('私人想法')
+    expect(
+      parseAiResult({ ...aiResult, collectionThought: '自动补写' }, domains)?.draft.collectionThought,
+    ).toBeUndefined()
+  })
   it('已有用户旧指令也补上领域建议规则，不改写传入的指令', () => {
     const prompts = { ...DEFAULT_PROMPTS, _通用: '旧指令，领域：{{领域列表}}，标签：{{已有标签}}。' }
     const system = buildSystemPrompt(prompts, '要点提炼', domains, [])
@@ -200,6 +209,24 @@ describe('提取内容', () => {
 })
 
 describe('buildMarkdown', () => {
+  it('收藏时的想法按原文写进一个属性，清空只去掉这一项，保留注释与第三方属性', () => {
+    const text = '  留着复盘：' + '长内容'.repeat(500) + '\n---\n# "想法" \\路径\n'
+    const base = { ...draft, body: '正文', summary: '' }
+    const line = 'collection_thought: ' + JSON.stringify(text)
+    expect(buildMarkdown({ ...base, collectionThought: text }, meta)).toContain('\n' + line + '\n')
+    expect(buildMarkdown({ ...base, collectionThought: '  \n' }, meta)).not.toContain('collection_thought')
+    const old = '---\naliases: [旧名]\n# 自定义\n---\n\n正文\n'
+    const originalDraft = { ...base, ...meta, video: '', transcript: '' }
+    const edit = { ...meta, originalText: old, originalDraft }
+    expect(buildMarkdown(base, edit)).toBe(old)
+    const saved = buildMarkdown({ ...base, collectionThought: text }, edit)
+    expect(saved).toBe(old.replace('# 自定义', '# 自定义\n' + line))
+    const commented = saved.replace(line, line + ' # 保留')
+    const reopen = { ...edit, originalText: commented, originalDraft: { ...originalDraft, collectionThought: text } }
+    expect(buildMarkdown({ ...base, collectionThought: text }, reopen)).toBe(commented)
+    expect(buildMarkdown({ ...base, collectionThought: '' }, reopen)).toBe(commented.replace(line + ' ', ''))
+  })
+
   it('视觉收藏的视频写回已经确认的正文说明，避免重复补入口播说明', () => {
     const draft = parseAiResult(aiResult, domains)!.draft
     const body = '没识别到视频里的文本内容。'

@@ -59,9 +59,24 @@ function fieldRect(field: HTMLTextAreaElement, item: NoteMatch) {
   range.setStart(mirror.firstChild!, item.offset)
   range.setEnd(mirror.firstChild!, item.offset + item.length)
   const line = range.getBoundingClientRect()
+  if (item.area === '收藏时的想法') {
+    // 两行框按行定位。焦点留在查找栏，回车继续查找，匹配词用随内容滚动的底色标出。
+    const height = parseFloat(style.lineHeight)
+    const marks = Array.from(
+      range.getClientRects(),
+      (r) =>
+        `linear-gradient(var(--match-color),var(--match-color)) ${r.left}px ${r.top}px / ${r.width}px ${r.height}px no-repeat local`,
+    )
+    field.style.setProperty('--find-mark', marks.join(','))
+    field.scrollTop = Math.floor(line.top / height) * height
+  } else field.scrollTop = line.top + line.height / 2 - field.clientHeight / 2
   mirror.remove()
-  field.scrollTop = line.top + line.height / 2 - field.clientHeight / 2
-  return new DOMRect(bounds.left + line.left, bounds.top + line.top - field.scrollTop, line.width, line.height)
+  return new DOMRect(
+    bounds.left + line.left,
+    bounds.top + field.clientTop + line.top - field.scrollTop,
+    line.width,
+    line.height,
+  )
 }
 
 function position() {
@@ -85,6 +100,7 @@ function clear() {
   paperOffset = undefined
   if (frame) cancelAnimationFrame(frame)
   highlighted?.classList.remove('find-current')
+  highlighted?.style.removeProperty('--find-mark')
   highlighted = undefined
   clearMatches()
 }
@@ -336,7 +352,7 @@ defineExpose({ open, close })
   color: var(--fg-strong);
 }
 .confirm ::highlight(note-current),
-.confirm textarea.find-current {
+.confirm textarea.find-current:not([data-note-field]) {
   background-color: color-mix(in srgb, var(--highlight-yellow) 64%, var(--attention) 36%);
   color: var(--fg-strong);
 }

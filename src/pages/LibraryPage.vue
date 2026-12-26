@@ -290,6 +290,7 @@ onBeforeUnmount(() => {
     notes: allNotes.value.slice(0, PAGE).map((note) => ({
       ...note,
       keywords: [],
+      collectionThought: undefined,
       // 复制短摘录，避免截取的字符串继续引用整篇原文。
       body: note.body.length > 2048 ? structuredClone(note.body.slice(0, 2048)) : note.body,
     })),

@@ -183,6 +183,7 @@ const form = reactive({
   domainId: start.domainId,
   tags: [...start.tags],
   keywords: [...start.keywords],
+  collectionThought: start.collectionThought ?? '',
   summary: start.summary,
 })
 const created = props.edit?.meta.created || today()
@@ -1073,6 +1074,7 @@ const snapshotFields = (includePendingFrames = true, attachments = savedAttachme
   form.domainId,
   form.tags,
   form.keywords,
+  form.collectionThought,
   form.summary,
   sourceLink.value,
   attachments,
@@ -1153,6 +1155,7 @@ watch(
       const recovery = props.recovery
       const { title, domainId, tags, keywords, summary } = recovery.draft
       Object.assign(form, { title, domainId, tags: [...tags], keywords: [...keywords], summary })
+      if (recovery.draft.collectionThought !== undefined) form.collectionThought = recovery.draft.collectionThought
       if (recovery.sourceLink !== undefined) sourceLink.value = recovery.sourceLink
       if (recovery.savedAttachments) savedAttachments.value = [...recovery.savedAttachments]
       if (recovery.removedFrames) removedFrames.value = [...recovery.removedFrames]
@@ -1474,6 +1477,7 @@ defineExpose({
     domain: domainName.value,
     tags: form.tags,
     keywords: form.keywords,
+    collectionThought: form.collectionThought,
     summary: form.summary,
     source: sourceLink.value,
     body: bodyToSave(),
@@ -1579,6 +1583,7 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
     domainId: form.domainId,
     tags: [...form.tags],
     keywords: [...form.keywords],
+    collectionThought: form.collectionThought,
     summary: form.summary.trim(),
     body: submittedBody,
     image_captions: [],
@@ -1728,6 +1733,7 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
       domain,
       tags: [...submitted.tags],
       keywords: [...submitted.keywords],
+      collectionThought: submitted.collectionThought,
       source: meta.source,
       cover: meta.cover,
       video: meta.video ?? '',
@@ -2638,6 +2644,7 @@ onBeforeUnmount(() => {
             <NoteProps
               v-model:tags="form.tags"
               v-model:keywords="form.keywords"
+              v-model:collection-thought="form.collectionThought"
               :domain-id="needsDomain ? -2 : form.domainId"
               :domains="availableDomains"
               :existing-tags="existingTags"

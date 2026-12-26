@@ -26,7 +26,7 @@ import {
   removeAttachment,
   saveConfig,
 } from '../shell/tauri'
-import type { NoteRecovery, RecoveryMedia } from '../core/noteRecovery'
+import { NoteRecoverySchema, type NoteRecovery, type RecoveryMedia } from '../core/noteRecovery'
 import type { SearchTarget } from '../core/library'
 import { noteMatches, targetIndex } from '../components/noteMatches'
 import { current, dismiss } from '../components/useToast'
@@ -245,6 +245,44 @@ async function mount(
     },
   }
 }
+
+it.each([false, true])('收藏时的想法默认显示两行，支持清空和单独保存，重开=%s', async (editing) => {
+  const view = await mount('原始正文', editing)
+  const input = view.root.querySelector<HTMLTextAreaElement>('[data-note-field="收藏时的想法"]')!
+  expect(input?.rows).toBe(2)
+  expect(input.placeholder).toBe('哪一点让你想把它存下来？')
+  const clear = () => view.root.querySelector<HTMLButtonElement>('[aria-label="清空想法"]')
+  expect(clear()).toBeNull()
+  const text = '看到这里想起\n上次的设计评审\n下周再试试'
+  const type = async () => {
+    input.value = text
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+  }
+  await type()
+  expect(view.save.disabled).toBe(false)
+  clear()!.click()
+  await nextTick()
+  expect(input.value).toBe('')
+  expect(clear()).toBeNull()
+  expect(document.activeElement).toBe(input)
+  if (editing) expect(view.save.disabled).toBe(true)
+  await type()
+  vi.mocked(saveNote).mockResolvedValue('为人处世/旧标题.md')
+  vi.mocked(writeNote).mockResolvedValue('为人处世/旧标题.md')
+  view.save.click()
+  await view.flush()
+  const md = editing ? vi.mocked(saveNote).mock.calls[0][4] : vi.mocked(writeNote).mock.calls[0][3]
+  expect(md).toContain('collection_thought: ' + JSON.stringify(text))
+  if (editing) {
+    expect(view.save.disabled).toBe(true)
+    clear()!.click()
+    await nextTick()
+    view.save.click()
+    await view.flush()
+    expect(vi.mocked(saveNote).mock.calls[1][4]).not.toContain('collection_thought')
+  }
+})
 
 it('从笔记属性定位 Markdown，并用系统默认播放器打开已保留的原视频', async () => {
   const view = await mount(
@@ -623,6 +661,9 @@ it('已有笔记页不显示领域建议', async () => {
 it('已有笔记停顿后仅保存恢复副本，重开恢复后仍须主动保存', async () => {
   const first = await mount()
   await first.setTitle('恢复标题')
+  const thought = first.root.querySelector<HTMLTextAreaElement>('.thought')!
+  thought.value = '多行\n想法'.repeat(200)
+  thought.dispatchEvent(new Event('input', { bubbles: true }))
   first.editor.commands.insertContent('未保存正文')
   await new Promise((resolve) => setTimeout(resolve, 850))
   const record = vi.mocked(saveEditRecovery).mock.calls.at(-1)?.[0]
@@ -632,8 +673,9 @@ it('已有笔记停顿后仅保存恢复副本，重开恢复后仍须主动保�
   expect(record.draft.body).toContain('未保存正文')
   expect(saveNote).not.toHaveBeenCalled()
   app.unmount()
-  const restored = await mount('原始正文', true, undefined, record)
+  const restored = await mount('原始正文', true, undefined, NoteRecoverySchema.parse(record))
   await restored.flush()
+  expect(restored.root.querySelector<HTMLTextAreaElement>('.thought')?.value).toBe(thought.value)
   expect(restored.editor.getText()).toContain('未保存正文')
   expect(restored.save.disabled).toBe(false)
   expect(saveNote).not.toHaveBeenCalled()
@@ -1247,6 +1289,24 @@ it.each([true, false])('表格与任务可直接编辑并保存，已有笔记=%
   expect(md).toContain('42')
   expect(md).toContain('- [x] 已完成')
 })
+it('只写想法也能恢复新笔记草稿，保留原文和换行', async () => {
+  const view = await mount('正文', false)
+  const input = view.root.querySelector<HTMLTextAreaElement>('.thought')!
+  const collectionThought = '第一行\n' + '很长的想法。'.repeat(300) + '\n最后一行'
+  vi.useFakeTimers()
+  try {
+    input.value = collectionThought
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await vi.advanceTimersByTimeAsync(900)
+    const edits = view.edited.mock.calls.at(-1)?.[0]
+    const draft = toDraft({ ...view.job, edits })
+    const restored = fromDraft(JSON.parse(JSON.stringify(draft.data)), {})
+    expect(restored.job.edits).toMatchObject({ body: '正文', collectionThought })
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it('连续输入没有停顿时也把最新正文写入草稿', async () => {
   const view = await mount('正文 <div>保留 HTML</div>', false)
   const source = view.root.querySelector<HTMLTextAreaElement>('textarea.body-raw')

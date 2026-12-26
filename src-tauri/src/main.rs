@@ -1562,6 +1562,7 @@ struct NoteEntry {
     collected_at: String,
     tags: Vec<String>,
     keywords: Vec<String>,
+    collection_thought: String,
     author: String,
     platform: String,
     source: String,
@@ -1636,6 +1637,7 @@ fn list_notes(root: String) -> Result<NoteList, String> {
             collected_at: note.collected_at,
             tags: note.tags,
             keywords: note.keywords,
+            collection_thought: note.collection_thought,
             author: note.author,
             platform: note.platform,
             source: note.source,
@@ -1874,6 +1876,7 @@ struct NoteFile {
     mode: String,
     tags: Vec<String>,
     keywords: Vec<String>,
+    collection_thought: String,
     source: String,
     platform: String,
     author: String,
@@ -1904,6 +1907,8 @@ struct NoteHead {
     #[serde(default)]
     keywords: Vec<String>,
     #[serde(default)]
+    collection_thought: String,
+    #[serde(default)]
     source: String,
     #[serde(default)]
     platform: String,
@@ -1921,7 +1926,8 @@ struct NoteHead {
     transcript: String,
 }
 
-const KNOWN_KEYS: [&str; 15] = [
+const KNOWN_KEYS: [&str; 16] = [
+    "collection_thought",
     "transcript",
     "video",
     "title",
@@ -1941,6 +1947,10 @@ const KNOWN_KEYS: [&str; 15] = [
 
 /// 笔记开头 `---` 之间的属性原文。没有属性时返回 None
 fn split_frontmatter(text: &str) -> Option<&str> {
+    note_parts(text).map(|(attributes, _)| attributes)
+}
+
+fn note_parts(text: &str) -> Option<(&str, &str)> {
     let rest = text.trim_start_matches('\u{feff}').strip_prefix("---")?;
     let rest = rest
         .strip_prefix("\r\n")
@@ -1948,7 +1958,7 @@ fn split_frontmatter(text: &str) -> Option<&str> {
     let mut pos = 0;
     for l in rest.split_inclusive('\n') {
         if l.trim_end() == "---" {
-            return Some(&rest[..pos]);
+            return Some((&rest[..pos], &rest[pos + l.len()..]));
         }
         pos += l.len();
     }
@@ -2117,6 +2127,7 @@ fn parse_note_snapshot(rel: &str, text: String) -> Result<NoteFile, String> {
         mode: head.mode,
         tags: clean(head.tags),
         keywords: clean(head.keywords),
+        collection_thought: head.collection_thought,
         source: head.source,
         platform: head.platform,
         author: head.author,
@@ -2587,6 +2598,12 @@ fn check_file_identity(
 /// 笔记里引用的收藏库内图片（相对存放文件夹，如 附件/2026-10/a.png）：认标准图片写法和属性里的 cover，
 /// 写法里的 ../ 去掉；网址和别处的图不算
 fn attachment_refs(text: &str) -> Vec<String> {
+    let body = note_parts(text).map_or(text, |(_, body)| body);
+    // 属性里的示例链接（比如收藏时的想法）不能作为删除附件的依据。
+    attachment_links(text, body)
+}
+
+fn attachment_links(text: &str, markdown: &str) -> Vec<String> {
     use pulldown_cmark::{Event, Parser, Tag};
     let mut out: Vec<String> = Vec::new();
     let mut add = |raw: &str| {
@@ -2600,7 +2617,7 @@ fn attachment_refs(text: &str) -> Vec<String> {
             out.push(p.to_string());
         }
     };
-    for event in Parser::new(text) {
+    for event in Parser::new(markdown) {
         match event {
             Event::Start(Tag::Image { dest_url, .. } | Tag::Link { dest_url, .. }) => {
                 add(&dest_url)
@@ -2719,7 +2736,8 @@ impl ReferenceIndex {
     }
 
     fn add_note(&mut self, text: &str) {
-        for reference in attachment_refs(text) {
+        // 保护其他笔记用到的文件时，连同属性区中的链接一起检查。
+        for reference in attachment_links(text, text) {
             self.paths.extend(
                 reference_readings(&reference)
                     .iter()
@@ -5865,6 +5883,27 @@ aliases:
     }
 
     #[test]
+    fn 收藏想法中的示例链接不能成为删除附件的依据() {
+        let v = TempVault::new("thought-link");
+        fs::create_dir_all(v.0.join("附件")).unwrap();
+        for name in ["仅想法", "正文", "封面"] {
+            fs::write(v.0.join(format!("附件/{name}.png")), "test").unwrap();
+        }
+        let text = concat!(
+            "---\r\ncollection_thought: \"参考 ![样例](../附件/仅想法.png)\"\r\n",
+            "cover: ../附件/封面.png\r\n---\r\n\r\n![](../附件/正文.png)"
+        );
+        let rel = write(&v, "设计", "测试", text).unwrap();
+        let paths = unused_attachments(&v.0, &rel).unwrap();
+        assert!(!paths.contains(&"附件/仅想法.png".to_string()));
+        assert!(paths.contains(&"附件/正文.png".to_string()));
+        assert!(paths.contains(&"附件/封面.png".to_string()));
+        let mut index = ReferenceIndex::default();
+        index.add_note(text);
+        assert!(index.uses("附件/仅想法.png"));
+    }
+
+    #[test]
     fn 笔记里引用的附件_认出各种写法() {
         let text = "---
 cover: \"../附件/2026-10/a.png\"
@@ -6407,6 +6446,29 @@ cover: \"../附件/2026-10/a.png\"
         assert_eq!(first[1..], [None, None, None]);
         fs::write(&path, "增加一句话").unwrap();
         assert_ne!(first[0], versions()[0]);
+    }
+
+    #[test]
+    fn 收藏时的想法保留多行且不混入正文和其他属性() {
+        let v = TempVault::new("collection-thought");
+        let thought = "  留下这一点\n---\n# 引号 \" 和路径 \\\n";
+        let text = format!(
+            "---\ncollection_thought: {}\naliases: [别名]\n---\n\n正文",
+            serde_json::to_string(thought).unwrap()
+        );
+        write(&v, "设计", "测试", &text).unwrap();
+        let note = parse_note_snapshot("设计/测试.md", text).unwrap();
+        assert_eq!(
+            serde_json::to_value(&note).unwrap()["collectionThought"],
+            thought
+        );
+        assert_eq!(note.extra.trim(), "aliases: [别名]");
+        let list = list_notes(v.path()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&list.notes[0]).unwrap()["collectionThought"],
+            thought
+        );
+        assert_eq!(list.notes[0].body.trim(), "正文");
     }
 
     #[test]

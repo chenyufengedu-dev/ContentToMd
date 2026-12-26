@@ -12,6 +12,7 @@ import {
   clearEditRecovery,
   listEditRecoveries,
   listVaultTags,
+  locateAttachments,
   readNote,
   readCover,
   readEditRecoveryMedia,
@@ -30,6 +31,7 @@ vi.mock('../shell/tauri', () => ({
   parseNoteSnapshot: vi.fn(),
   findMovedNote: vi.fn(),
   listVaultTags: vi.fn().mockResolvedValue([]),
+  locateAttachments: vi.fn().mockResolvedValue({ kind: 'ok' }),
   guardClose: vi.fn().mockResolvedValue((): void => {}),
   deleteNote: vi.fn(),
   destroyWindow: vi.fn(),
@@ -90,6 +92,7 @@ vi.mock('./ConfirmPage.vue', () => {
               'data-raw-type': props.edit.meta.rawType,
               'data-raw-mode': props.edit.meta.rawMode,
               'data-recovered-body': props.recovery?.draft.body,
+              'data-recovered-thought': props.recovery?.draft.collectionThought,
               'data-recovered-crop': JSON.stringify(props.recovery?.images[0]?.crop),
               'data-recovered-attachment': openedAttachment,
               'data-image-name': props.job.images?.[0]?.file.name,
@@ -99,6 +102,7 @@ vi.mock('./ConfirmPage.vue', () => {
               'data-body': props.job.draft?.body,
               'data-tags': props.existingTags?.join(','),
               'data-title': props.job.draft?.title,
+              'data-thought': props.job.draft?.collectionThought,
               'data-mode': props.job.mode,
               onClick: () =>
                 emit('configChanged', {
@@ -554,10 +558,33 @@ it('笔记关窗后在外部移动，重开可以在新路径恢复编辑', asyn
   expect(root.querySelector('[data-recovered-body]')?.getAttribute('data-recovered-body')).toBe('恢复正文')
 })
 
+it('想法里举例的附件路径不会触发寻找附件文件夹', async () => {
+  vi.mocked(locateAttachments).mockClear()
+  vi.mocked(readNote).mockResolvedValueOnce(
+    parseNoteFile({
+      originalText: '---\ncollection_thought: 附件/范例.png\n---\n正文',
+      title: '测试',
+      domain: '其他',
+      stem: '测试',
+      collectionThought: '附件/范例.png',
+      content: '正文',
+    }),
+  )
+  await mountNote('其他/测试.md')
+  expect(locateAttachments).not.toHaveBeenCalled()
+})
+
 it('重开有恢复副本的笔记先询问，恢复只打开编辑器不保存文件', async () => {
   vi.mocked(listEditRecoveries).mockResolvedValueOnce([recoveryRecord()])
   vi.mocked(readNote).mockResolvedValue(
-    parseNoteFile({ originalText: '现在的文件', title: '测试', stem: '测试', domain: '其他', content: '原正文' }),
+    parseNoteFile({
+      originalText: '现在的文件',
+      title: '测试',
+      stem: '测试',
+      domain: '其他',
+      content: '原正文',
+      collectionThought: '后来添加的想法',
+    }),
   )
   vi.mocked(parseNoteSnapshot).mockResolvedValueOnce(version('上次打开时完整文件'))
   const root = await mountNote('其他/测试.md')
@@ -581,9 +608,9 @@ it('重开有恢复副本的笔记先询问，恢复只打开编辑器不保存�
   await vi.waitFor(() =>
     expect(root.querySelector('[data-recovered-body]')?.getAttribute('data-recovered-body')).toBe('恢复正文'),
   )
+  expect(root.querySelector('[data-recovered-thought]')?.getAttribute('data-recovered-thought')).toBe('后来添加的想法')
   expect(clearEditRecovery).not.toHaveBeenCalled()
 })
-
 it('恢复附件和帧后才打开编辑器，首次挂载就拿到媒体', async () => {
   const record = recoveryRecord()
   record.pendingAttachments = [{ path: '附件/编辑/样本', name: '附件.txt', type: 'text/plain' }]
@@ -696,6 +723,26 @@ it('文件版本可以撤销，继续编辑期间旧副本保留到撤销期结�
   }
 })
 
+it.each(['只改了想法', ''])('恢复副本只改动收藏时的想法也要保留，内容为「%s」', async (collectionThought) => {
+  const record = recoveryRecord()
+  record.domainName = '其他'
+  record.draft.collectionThought = collectionThought
+  vi.mocked(listEditRecoveries).mockResolvedValue([record])
+  vi.mocked(readNote).mockResolvedValue(
+    parseNoteFile({
+      originalText: record.originalText,
+      title: record.draft.title,
+      stem: '测试',
+      domain: '其他',
+      content: record.draft.body,
+      collectionThought: '磁盘上的内容',
+    }),
+  )
+  const root = await mountNote(record.path)
+  expect(root.textContent).toContain('恢复修改')
+  expect(clearEditRecovery).not.toHaveBeenCalled()
+})
+
 it('恢复版本和文件内容相同，直接打开并清理副本', async () => {
   const record = recoveryRecord()
   record.domainName = '其他'
@@ -703,6 +750,7 @@ it('恢复版本和文件内容相同，直接打开并清理副本', async () =
   vi.mocked(readNote).mockResolvedValue(
     parseNoteFile({
       originalText: '外部已存完整文件',
+      collectionThought: '旧草稿没有的想法',
       title: record.draft.title,
       stem: '测试',
       domain: '其他',
@@ -712,6 +760,7 @@ it('恢复版本和文件内容相同，直接打开并清理副本', async () =
   const root = await mountNote(record.path)
   expect(root.textContent).not.toContain('打开哪个版本？')
   expect(root.querySelector('[data-body]')?.getAttribute('data-body')).toBe(record.draft.body)
+  expect(root.querySelector('[data-thought]')?.getAttribute('data-thought')).toBe('旧草稿没有的想法')
   expect(clearEditRecovery).toHaveBeenCalledWith(record.root, record.path)
 })
 

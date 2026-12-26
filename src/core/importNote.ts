@@ -1,13 +1,14 @@
 // 导入笔记：用户在别处写好的 Markdown，正文原样收进收藏库，只让 AI 补标题、领域、标签等（方案 F38）
 import { Marked } from 'marked'
 import { imageFilePath, readImageHtml, wikiImageTokenizer } from './imageMarkup'
-import { rebaseBodyAttachments } from './note'
+import { rebaseBodyAttachments, withoutThoughtMetadata } from './note'
 
 export interface ImportedFacts {
   /** 笔记自带的标题（开头的一级标题或属性里的 title），没有时为空，由 AI 起 */
   title: string
   tags: string[]
   keywords: string[]
+  collectionThought?: string
 }
 
 /** 只认开头的一级标题。四格缩进是代码，结尾的井号前有空格才是标记。 */
@@ -76,7 +77,8 @@ export function localImagePaths(body: string): string[] {
 }
 
 /** 仅处理发给模型的副本，先处理完整 Markdown，再截断或分段。 */
-export function modelText(text: string) {
+export function modelText(input: string) {
+  const text = withoutThoughtMetadata(input)
   if (!text.includes(']') && !text.includes('<')) return text
   return (
     rebaseBodyAttachments(text, (path) => (isLocalPath(path) || /^file:/i.test(path) ? 'local-file' : path), true)

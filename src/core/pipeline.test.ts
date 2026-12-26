@@ -108,6 +108,22 @@ describe('runJob', () => {
     expect(request.messages[0].content).toContain('JSON')
   })
 
+  it('分段精修时先去除补充材料中的私人想法，再截取参考文字', async () => {
+    const { fetch, calls } = fakeServices(
+      [chatOk({ ...AI_RESULT, body: '一段完整的整理文字。'.repeat(400) })],
+      '语音内容。'.repeat(550),
+    )
+    const job = jobAfterExtract()
+    job.type = '音频'
+    job.mode = '原文精修'
+    job.supplement = '---\ncollection_thought: "私人想法' + '长'.repeat(4500) + '"\n---\n活动另行通知'
+    await runJob(job, ctx(fetch))
+    expect(calls.chat).toBeGreaterThan(1)
+    const sent = JSON.stringify(calls.bodies)
+    expect(sent.includes('私人想法')).toBe(false)
+    expect(sent).toContain('活动另行通知')
+  })
+
   it('音频精修区分要求、语音和补充材料，单独保留补充文字', async () => {
     const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
     const job = jobAfterExtract()
@@ -608,10 +624,15 @@ describe('AI 失败时先用原文', () => {
 
   it('导入笔记：保留笔记自带的标题和标签，正文首尾空行也不动', async () => {
     const job = newTextJob('a.md', '\n正文\n', '导入笔记')
-    job.imported = { title: '自己的标题', tags: ['旧标签'], keywords: [] } as unknown as Job['imported']
+    job.imported = { title: '自己的标题', tags: ['旧标签'], keywords: [], collectionThought: '准备复盘' }
     await failed(job)
     useOriginal(job)
-    expect(job.draft).toMatchObject({ title: '自己的标题', tags: ['旧标签'], body: '\n正文\n' })
+    expect(job.draft).toMatchObject({
+      title: '自己的标题',
+      tags: ['旧标签'],
+      collectionThought: '准备复盘',
+      body: '\n正文\n',
+    })
   })
 
   it('要靠 AI 写正文、看图，或还没转写完时没有这个选择', async () => {

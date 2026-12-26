@@ -204,7 +204,12 @@ export async function prepareImportNote(name: string, text: string, keepHeading 
     body,
     source: note.source,
     author: note.author,
-    facts: { title: title || (note.title !== note.stem ? note.title : ''), tags: note.tags, keywords: note.keywords },
+    facts: {
+      title: title || (note.title !== note.stem ? note.title : ''),
+      tags: note.tags,
+      keywords: note.keywords,
+      ...(note.collectionThought ? { collectionThought: note.collectionThought } : {}),
+    },
   }
 }
 

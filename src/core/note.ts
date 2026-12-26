@@ -103,9 +103,10 @@ export function buildUserMessage(
   extra: { shareText?: string; request?: string } = {},
 ): string {
   const lines = [`来源：${sourceDesc}`]
-  if (extra.request?.trim()) lines.push(`本次要求：${extra.request.trim()}`)
+  const request = withoutThoughtMetadata(extra.request ?? '').trim()
+  if (request) lines.push(`本次要求：${request}`)
   const wrap = (content: string) => `<<<材料开始>>>\n${content}\n<<<材料结束>>>`
-  const share = extra.shareText?.trim()
+  const share = withoutThoughtMetadata(extra.shareText ?? '').trim()
   if (share) lines.push(`\n分享文字（只用来核对名称，不写进正文）：\n${wrap(share)}`)
   return `${lines.join('\n')}\n\n${wrap(text)}`
 }
@@ -194,6 +195,7 @@ export const NoteDraftSchema = z.object({
   suggestedDomain: z.string().optional(),
   tags: z.array(z.string()),
   keywords: z.array(z.string()),
+  collectionThought: z.string().optional(),
   summary: z.string(),
   body: z.string(),
   image_captions: z.array(z.string()),
@@ -333,6 +335,7 @@ export interface OriginalNoteFields {
   domain: string
   tags: string[]
   keywords: string[]
+  collectionThought?: string
   source: string
   cover: string
   video: string
@@ -421,6 +424,18 @@ function splitFrontmatter(text: string): { open: string; lines: string[]; close:
   }
 }
 
+/** 重新整理整篇 Markdown 时，含个人想法的属性区只留在本机。 */
+export function withoutThoughtMetadata(text: string) {
+  if (!text.includes('collection_thought')) return text
+  const source = text.trimStart()
+  const fm = splitFrontmatter(source)
+  if (!fm?.lines.some((line) => /["']?collection_thought["']?\s*:/.test(line))) return text
+  return source
+    .split('\n')
+    .slice(fm.lines.length + 2)
+    .join('\n')
+}
+
 /** YAML 一行里的备注（# 前面是空白，且不在引号里），没有返回空串 */
 function yamlComment(line: string): string {
   let quote = ''
@@ -445,7 +460,8 @@ function replaceProperty(line: string, old: string[], isList: boolean): string[]
     const inner = isList ? yamlComment(l) : ''
     return inner ? [`  ${inner}`] : []
   })
-  return [comment ? `${line} ${comment}` : line, ...kept]
+  const first = [line, comment].filter(Boolean).join(' ')
+  return first ? [first, ...kept] : kept
 }
 
 /** 在原有 YAML 属性区里只替换真正改动过的键，保留原有键顺序、引号、注释和未知字段 */
@@ -495,6 +511,15 @@ function patchFrontmatter(d: NoteDraft, m: NoteMeta): string | null {
     updates.push({ key: 'tags', line: `tags: ${list(d.tags)}`, addIfMissing: d.tags.length > 0 })
   if (!m.preservedLabels?.includes('keywords') && !sameStringList(d.keywords, orig.keywords))
     updates.push({ key: 'keywords', line: `keywords: ${list(d.keywords)}`, addIfMissing: d.keywords.length > 0 })
+  // 老草稿没有这个字段。只有明确清空时才移除属性，保留行尾注释。
+  if (d.collectionThought !== undefined && d.collectionThought !== (orig.collectionThought ?? '')) {
+    const value = d.collectionThought
+    updates.push({
+      key: 'collection_thought',
+      line: value.trim() ? `collection_thought: ${q(value)}` : '',
+      addIfMissing: !!value.trim(),
+    })
+  }
   if (m.source !== orig.source)
     updates.push({ key: 'source', line: `source: ${q(m.source)}`, addIfMissing: !!m.source })
   if (m.cover !== orig.cover) updates.push({ key: 'cover', line: `cover: ${q(m.cover)}`, addIfMissing: !!m.cover })
@@ -649,6 +674,7 @@ export function buildMarkdown(d: NoteDraft, m: NoteMeta, images: NoteImage[] = [
       ...(m.preservedLabels?.includes('keywords') || !had('keywords', d.keywords.length > 0)
         ? []
         : [`keywords: ${list(d.keywords)}`]),
+      ...(d.collectionThought?.trim() ? [`collection_thought: ${q(d.collectionThought)}`] : []),
       ...(had('source', !!m.source) ? [`source: ${q(m.source)}`] : []),
       ...(had('platform', !!m.platform) ? [`platform: ${q(m.platform)}`] : []),
       ...(had('author', !!m.author) && !inExtra('author') ? [`author: ${q(m.author)}`] : []),
@@ -707,6 +733,7 @@ const NoteFileSchema = z.object({
   mode: z.string().catch(''),
   tags: z.array(z.string()).catch([]),
   keywords: z.array(z.string()).catch([]),
+  collectionThought: z.string().optional(),
   source: z.string().catch(''),
   platform: z.string().catch(''),
   author: z.string().catch(''),

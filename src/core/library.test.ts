@@ -55,6 +55,13 @@ const NOTES = [
 ]
 
 describe('收藏库筛选', () => {
+  it('收藏时的想法能和正文一起搜索，摘录能定位到长想法末尾', () => {
+    const text = '第一行\n' + '留作参考。'.repeat(80) + '复盘用'
+    const { notes } = parseNoteList({ notes: [{ ...NOTES[0], collectionThought: text }, NOTES[1]] })
+    expect(filterNotes(notes, { domain: null, tags: [], query: '角色设定 复盘用' })).toEqual([notes[0]])
+    expect(searchHit(notes[0], '复盘用')).toEqual({ area: '收藏时的想法', text })
+  })
+
   it('常用时间包含今天，跨年和闰月也按自然日计数', () => {
     expect(calendarRange('all', '2026-01-02')).toBeUndefined()
     expect(calendarRange('today', '2026-01-02')).toEqual({ start: '2026-01-02', end: '2026-01-02' })

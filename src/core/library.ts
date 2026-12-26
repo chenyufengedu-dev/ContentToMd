@@ -19,6 +19,7 @@ const NoteSchema = z.object({
   collectedAt: z.string().optional(),
   tags: z.array(z.string()).catch([]),
   keywords: z.array(z.string()).catch([]),
+  collectionThought: z.string().optional(),
   cover: z.string().catch(''), // 相对存放文件夹：附件/年-月/图.png；没有图片时为空
   body: z.string().catch(''),
 })
@@ -78,6 +79,7 @@ export type SearchArea =
   | '图片文字'
   | '原文'
   | '转写稿'
+  | '收藏时的想法'
   | '关键词'
   | '标签'
   | '作者'
@@ -104,6 +106,7 @@ export function originalPath(n: LibraryNote): string {
 }
 
 function* attributes(n: LibraryNote): Generator<SearchHit> {
+  if (n.collectionThought) yield { area: '收藏时的想法', text: n.collectionThought }
   for (const text of n.keywords) yield { area: '关键词', text }
   for (const text of n.tags) yield { area: '标签', text }
   if (n.author) yield { area: '作者', text: n.author }

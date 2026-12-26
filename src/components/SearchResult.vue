@@ -54,6 +54,7 @@ const icons = {
   领域: Folder,
   标签: Hash,
   关键词: Hash,
+  收藏时的想法: TextInput,
   标题: TextInput,
 } satisfies Record<SearchArea, unknown>
 const location = computed(() => {

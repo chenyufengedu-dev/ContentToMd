@@ -575,9 +575,10 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
     const target = job.chunkPlan?.target
     if (byText && (target || (mode === '原文精修' && job.transcript!.length > REFINE_SINGLE_MAX)))
       return organizeInChunks(job, ctx, step, system, extra, onText, target ?? REFINE_CHUNK)
+    const reference = modelText(supplement)
     const user = frames.length
       ? [
-          { type: 'text', text: buildUserMessage('视频', withSupplement(videoSpeech(job), supplement), extra) },
+          { type: 'text', text: buildUserMessage('视频', withSupplement(videoSpeech(job), reference), extra) },
           ...frames.flatMap((f) => [
             { type: 'text', text: `视频截图，时间 ${f.time} 秒` },
             { type: 'image_url', image_url: { url: f.url } },
@@ -585,7 +586,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
         ]
       : images
         ? imageMessage(images, extra, post)
-        : buildUserMessage(sourceDesc(job), withSupplement(modelText(job.transcript!), supplement), extra)
+        : buildUserMessage(sourceDesc(job), withSupplement(modelText(job.transcript!), reference), extra)
     // 返回格式不对时自动重试 1 次（方案第 8 节）
     for (let attempt = 0; ; attempt++) {
       try {
@@ -645,6 +646,7 @@ const originalDraft = (body: string, title: string): NoteDraft => ({
 function keepImported({ imported, draft }: Job) {
   if (!imported || !draft) return
   if (imported.title) draft.title = imported.title
+  if (imported.collectionThought) draft.collectionThought = imported.collectionThought
   draft.tags = mergeLabels(imported.tags, draft.tags, 8)
   draft.keywords = mergeLabels(imported.keywords, draft.keywords, 12)
 }
@@ -719,7 +721,7 @@ export function mediaSource(job: Job) {
 }
 
 function withSupplement(speech: string, supplement: string) {
-  return supplement ? `语音转写：\n${speech}\n\n补充文字：\n${modelText(supplement)}` : speech
+  return supplement ? `语音转写：\n${speech}\n\n补充文字：\n${supplement}` : speech
 }
 
 function supplementSection(text: string) {
@@ -891,7 +893,7 @@ async function organizeInChunks(
   const chunks = splitTextChunks(modelText(job.transcript!), target)
   const supplement = mediaSupplement(job)
   // 分段精修只把简介开头作为校对依据，避免每段都发送长文。文末完整保留一次。
-  const reference = supplement.slice(0, REFINE_SINGLE_MAX)
+  const reference = modelText(supplement).slice(0, REFINE_SINGLE_MAX)
   // 失败后重试：已经做好的块留着，只补没做完的（内容或切法变了时从头来）
   const sizes = chunks.map((chunk) => chunk.length)
   if (!job.chunkResults || job.chunkPlan?.sizes.join() !== sizes.join()) {

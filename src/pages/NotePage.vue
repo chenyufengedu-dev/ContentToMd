@@ -146,6 +146,7 @@ function recoveryMatchesFile(record: NoteRecovery, file: FileVersion) {
     (record.domainName ?? cfg.value.domains.find((d) => d.id === draft.domainId)?.name) === file.domain &&
     same(draft.tags, file.tags) &&
     same(draft.keywords, file.keywords) &&
+    draft.collectionThought === (file.collectionThought ?? '') &&
     (record.sourceLink === undefined || record.sourceLink === file.source) &&
     (record.savedAttachments === undefined || same(record.savedAttachments, disk.attachments)) &&
     !record.pendingAttachments?.length &&
@@ -543,6 +544,7 @@ type ComparedFields = {
   domain: string
   tags: string[]
   keywords: string[]
+  collectionThought?: string
   summary: string
   source: string
 }
@@ -554,6 +556,11 @@ function differentFields(local: ComparedFields, file: FileVersion) {
     { label: '概括', local: local.summary, file: parseFileBody(file).summary },
     { label: '标签', local: list(local.tags), file: list(file.tags) },
     { label: '关键词', local: list(local.keywords), file: list(file.keywords) },
+    {
+      label: '收藏时的想法',
+      local: local.collectionThought ?? '',
+      file: file.collectionThought ?? '',
+    },
     { label: '来源链接', local: local.source, file: file.source },
   ].filter((field) => field.local.trim() !== field.file.trim())
 }
@@ -763,6 +770,7 @@ async function loadVersion(f: FileVersion, accept = () => !loading.signal.aborte
       domainId: domain.id,
       tags: f.tags,
       keywords: f.keywords,
+      collectionThought: f.collectionThought,
       summary,
       body,
       image_captions: images.map((i) => i.caption),
@@ -798,6 +806,7 @@ async function loadVersion(f: FileVersion, accept = () => !loading.signal.aborte
         domain: f.domain,
         tags: [...f.tags],
         keywords: [...f.keywords],
+        collectionThought: f.collectionThought,
         source: f.source,
         cover: f.cover,
         video: f.video,
@@ -810,7 +819,7 @@ async function loadVersion(f: FileVersion, accept = () => !loading.signal.aborte
   }
   editorVersion.value++
   state.value = pendingRecovery.value ? 'recovery' : 'ready'
-  void checkAttachmentsHome(edit.value, location)
+  void checkAttachmentsHome(edit.value, location, f)
   return true
 }
 
@@ -1042,6 +1051,8 @@ async function openInitialVersion(file: FileVersion, relative = path.value) {
   const record = pendingRecovery.value
   if (record) {
     recoveryFile.value = file
+    // 旧版草稿没有个人想法，恢复旧快照和比较版本时都沿用磁盘值。空串表示用户主动清空。
+    record.draft.collectionThought ??= file.collectionThought ?? ''
     if (recoveryMatchesFile(record, file)) {
       try {
         await clearEditRecovery(record.root, record.path)
@@ -1168,8 +1179,8 @@ async function remove() {
 }
 
 /** 笔记引用了附件但附件文件夹不在原处时，在正文上方说明原因；被挪进领域文件夹时可一键移回 */
-async function checkAttachmentsHome(opened: EditInfo, location: string) {
-  if (!opened.originalText.includes('附件/')) return
+async function checkAttachmentsHome(opened: EditInfo, location: string, file: FileVersion) {
+  if (![file.content, file.cover, file.video, file.transcript].some((value) => value.includes('附件/'))) return
   try {
     const home = await locateAttachments(location)
     if (edit.value === opened && home.kind !== 'ok') opened.attachmentsHome = home

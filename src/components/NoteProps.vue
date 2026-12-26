@@ -1,8 +1,8 @@
 <script setup lang="ts">
-// 笔记的领域、标签、关键词：右栏「属性信息」里竖着排，所有修改都在这里做。
+// 笔记的领域、标签、关键词和收藏时的想法：右栏「属性信息」里竖着排，所有修改都在这里做。
 // 对照原文时标题下那一行只是显示（见 ConfirmPage 的 meta-row），不能改
 import { vPress } from './pressFeedback'
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, ref, useId } from 'vue'
 import { Plus, X } from './icons'
 import type { Domain } from '../core/config'
 import SelectBox from './SelectBox.vue'
@@ -19,6 +19,14 @@ const domainId = defineModel<number>('domainId', { required: true })
 const emit = defineEmits<{ newDomain: [name?: string] }>()
 const tags = defineModel<string[]>('tags', { required: true })
 const keywords = defineModel<string[]>('keywords', { required: true })
+
+const collectionThought = defineModel<string>('collectionThought', { default: '' })
+const thoughtId = useId()
+const thoughtInput = ref<HTMLTextAreaElement>()
+function clearThought() {
+  collectionThought.value = ''
+  thoughtInput.value?.focus({ preventScroll: true })
+}
 
 const known = computed(() => new Set(props.existingTags))
 // 下拉最后一项“新增领域…”不是真的领域：选它时不改领域，交给确认页弹框新建（US4）
@@ -217,6 +225,32 @@ const TIPS = {
         </span>
       </TransitionGroup>
     </div>
+
+    <div class="field">
+      <div class="field-head thought-head">
+        <label class="label" :for="thoughtId">收藏时的想法</label>
+        <span class="purpose">选填</span>
+        <button
+          v-if="collectionThought"
+          type="button"
+          class="clear-thought"
+          aria-label="清空想法"
+          @pointerdown.prevent
+          @click="clearThought"
+        >
+          清空
+        </button>
+      </div>
+      <textarea
+        :id="thoughtId"
+        ref="thoughtInput"
+        v-model="collectionThought"
+        class="thought"
+        data-note-field="收藏时的想法"
+        rows="2"
+        placeholder="哪一点让你想把它存下来？"
+      />
+    </div>
   </div>
 </template>
 
@@ -323,7 +357,7 @@ const TIPS = {
 .field-head {
   display: flex;
   align-items: center;
-  gap: var(--sp-1);
+  gap: var(--field-gap, var(--sp-1));
   margin-bottom: var(--sp-2);
   font-size: var(--fs-md);
 }
@@ -346,5 +380,66 @@ const TIPS = {
   margin: var(--sp-2) 0 0;
   font-size: var(--fs-sm);
   color: var(--warn);
+}
+.thought-head {
+  min-height: var(--sp-5);
+  --field-gap: calc(var(--sp-4) / 2);
+}
+.clear-thought {
+  margin-left: auto;
+  height: var(--sp-5);
+  padding: 0 var(--sp-1);
+  color: var(--muted);
+  background: none;
+  border: none;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-sm);
+}
+.clear-thought:hover:not(:disabled) {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+/* 上下的留白固定在滚动区外，滚动到中间也只露出两行。 */
+.thought {
+  --line-height: calc(var(--sp-5) + var(--sp-1) / 2);
+  --match-color: color-mix(in srgb, var(--highlight-yellow) 64%, var(--attention) 36%);
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: calc(2 * var(--line-height) + var(--sp-5));
+  margin: 0;
+  padding: 0 var(--px-sm);
+  border-style: solid;
+  border-color: var(--card-muted);
+  border-width: calc(var(--sp-5) / 2) 1px;
+  border-radius: var(--radius-md);
+  color: var(--fg);
+  font: inherit;
+  line-height: var(--line-height);
+  resize: none;
+  overflow: hidden auto;
+  overflow-wrap: anywhere;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+  outline: none;
+}
+.thought:not(:focus) {
+  background: var(--find-mark, none) var(--card-muted);
+}
+.thought::placeholder {
+  color: var(--faint);
+}
+.thought:hover:not(:focus) {
+  box-shadow: 0 0 0 1px var(--line);
+}
+.thought:focus {
+  background: var(--card-muted);
+  box-shadow:
+    0 0 0 1px var(--accent),
+    0 0 0 var(--sp-1) var(--accent-soft);
+}
+.thought::selection {
+  background: var(--match-color);
+  color: var(--fg-strong);
 }
 </style>

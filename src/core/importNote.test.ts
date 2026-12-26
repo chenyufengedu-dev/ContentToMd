@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { localImagePaths, mergeLabels, takeLeadingTitle } from './importNote'
+import { modelText, localImagePaths, mergeLabels, takeLeadingTitle } from './importNote'
 
 describe('导入笔记', () => {
+  it('整篇 Markdown 作为文字重新整理时，不把带有收藏想法的属性区发给模型', () => {
+    const body = '正文提到 collection_thought: 不应误删'
+    const text = '\uFEFF---\r\ncollection_thought: |\r\n  私人想法\r\n  第二行\r\n---\r\n' + body
+    expect(modelText(text)).toBe(body)
+    expect(modelText(body)).toBe(body)
+    expect(modelText('---\ntitle: 旧笔记\n---\n' + body)).toBe('---\ntitle: 旧笔记\n---\n' + body)
+  })
+
   it('开头的一级标题当标题，从正文拿掉；没有就不动', () => {
     expect(takeLeadingTitle('# 设计规则\n\n正文第一段')).toEqual({ title: '设计规则', body: '正文第一段' })
     expect(takeLeadingTitle('正文\n# 不是开头')).toEqual({ title: '', body: '正文\n# 不是开头' })
@@ -61,8 +69,7 @@ describe('导入笔记', () => {
     expect(imageMimeType('a/unknown.bin')).toBe('')
   })
 })
-it('发给模型的副本隐藏本地链接、图片和引用路径，保留网址', async () => {
-  const { modelText } = await import('./importNote')
+it('发给模型的副本隐藏本地链接、图片和引用路径，保留网址', () => {
   const copy = modelText(
     '![图](C:\\Users\\private\\a.png)\n[资料](file:///Users/private/book.pdf)\n![图][a]\n\n[a]: /Users/private/p.png\n\n[网页](https://example.com)',
   )
