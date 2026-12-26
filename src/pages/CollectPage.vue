@@ -276,7 +276,12 @@ const postBody = computed({
       mediaText.value = text
       return
     }
-    textFile.value = text ? { name: PASTED_TEXT, type: '文字', text } : null
+    // 图文中的 Markdown 改过后，仍要用最新正文解析属性和图片引用。
+    if (textFile.value && markdownFile.value) {
+      textFile.value = { ...textFile.value, text }
+      preparedImport.value = undefined
+      importImagesConfirmed.value = false
+    } else textFile.value = text ? { name: PASTED_TEXT, type: '文字', text } : null
     job.value = null
     if (images.value.length) chooseImportMode('图片')
     else if (text.trim()) chooseImportMode('文字', defaultMode('文字', text.length))

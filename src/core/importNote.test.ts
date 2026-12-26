@@ -38,6 +38,21 @@ describe('导入笔记', () => {
     expect(localImagePaths(body)).toEqual(['assets/资料 图.png', '图二.JPG'])
   })
 
+  it('合并经过子目录再返回的图片路径，保留不同目录、根目录及上级目录的同名图片', () => {
+    const body = [
+      '![[folder/a.png]] ![](folder/sub/../a.png) ![](folder/a/b/../../a.png)',
+      '![](../folder/a.png) ![](../folder/sub/%2E%2E/a.png) ![](../../folder/a.png)',
+      '![](/folder/a.png) ![](other/a.png) ![](//example.com/folder/a.png)',
+    ].join('\n')
+    expect(localImagePaths(body)).toEqual([
+      'folder/a.png',
+      '../folder/a.png',
+      '../../folder/a.png',
+      '/folder/a.png',
+      'other/a.png',
+    ])
+  })
+
   it('按扩展名补齐导入图片的 MIME 类型，SVG 不会变空导致空白', async () => {
     const { imageMimeType } = await import('./importNote')
     expect(imageMimeType('icons/logo.svg')).toBe('image/svg+xml')

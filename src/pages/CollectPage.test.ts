@@ -352,6 +352,42 @@ it.each(['音频', '导入笔记'])('关闭 AI 时保留未完成的%s草稿，�
   expect(vi.mocked(runJob).mock.calls[0][0].imported).toEqual(old.imported)
 })
 
+it('本地收藏图文时改过正文仍按最新 Markdown 读标题、标签和缺图', async () => {
+  const { root, pick } = await mount()
+  aiSwitch(root).click()
+  const header = '---\ntags: [计划]\n---\n'
+  const body = '# 会议\n\n周一讨论\n\n![[座位图.png]]'
+  const edited = body.replace('周一', '周二') + '\n\n![[路线.png]]'
+  const facts = { title: '会议', tags: ['计划'], keywords: [] }
+  const imported = { source: '', author: '', facts }
+  vi.mocked(prepareImportNote)
+    .mockResolvedValueOnce({ ...imported, body })
+    .mockResolvedValueOnce({ ...imported, body: edited })
+  pick('会议.md', Promise.resolve(bytes(header + body)))
+  await flush()
+  pick('照片.png')
+  await flush()
+  startButton(root).click()
+  await flush()
+  expect(root.textContent).toContain('1 张本地图片')
+  clickButton(root, '取消')
+  await flush()
+  const field = root.querySelector<HTMLTextAreaElement>('#post-input')!
+  field.value = header + edited
+  field.dispatchEvent(new Event('input', { bubbles: true }))
+  await flush()
+  startButton(root).click()
+  await flush()
+  expect(prepareImportNote).toHaveBeenLastCalledWith('会议.md', header + edited, true)
+  expect(root.textContent).toContain('2 张本地图片')
+  clickButton(root, '继续导入')
+  await flush()
+  const job = vi.mocked(saveDraft).mock.calls[0][0]
+  expect(job.draft).toMatchObject({ ...facts, body: edited })
+  expect(job.images?.[0].file.name).toBe('照片.png')
+  expect(runJob).not.toHaveBeenCalled()
+})
+
 it('本地收藏 Markdown 沿用缺图提示，重开草稿也不自动使用 AI', async () => {
   const { root, pick } = await mount()
   aiSwitch(root).click()

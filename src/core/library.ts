@@ -1,7 +1,6 @@
 // 收藏库页（F21）：外壳读出的笔记列表 → 按领域、标签筛选，搜索，排序，计数；卡片上显示的文字
 import { z } from 'zod'
-import { fromMarkdown } from 'mdast-util-from-markdown'
-import type { Nodes } from 'mdast'
+import { Lexer, type Token } from 'marked'
 import { noteTitle } from './note'
 
 const NoteSchema = z.object({
@@ -53,7 +52,7 @@ export function filterNotes(notes: LibraryNote[], f: LibraryFilter): LibraryNote
       if (!words.length) return true
       // 正文里包括“图片中的文字”（方案 US10）
       const text = [n.title, ...n.keywords, n.body].join('\n').toLowerCase()
-      if (!words.every((w) => text.includes(w) || formattedText(n).includes(w))) return false
+      if (!words.every((w) => text.includes(w) || matchesFormatted(n, text, w))) return false
       const title = n.title.toLowerCase()
       if (words.every((w) => title.includes(w))) inTitle.add(n)
       return true
@@ -97,26 +96,31 @@ export function tagCounts(notes: LibraryNote[]): Count[] {
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
 }
 
-/** 一行正文去掉 Markdown 和 Obsidian 的写法，只留读得懂的文字；整行都是写法的返回空 */
+/** 由 Markdown 解析器处理嵌套强调、转义和带括号的链接。代码里的符号不再参与后续替换。 */
+function inlineText(tokens: Token[], kept: string[]): string {
+  let text = ''
+  for (const token of tokens) {
+    if (token.type === 'image') continue
+    if (token.type === 'codespan' || token.type === 'escape') {
+      kept.push(token.text)
+      text += '\0' + (kept.length - 1) + '\0'
+    } else text += 'tokens' in token && token.tokens ? inlineText(token.tokens, kept) : token.raw
+  }
+  return text
+}
+
+/** 一行正文去掉 Markdown 和 Obsidian 的写法，只留读得懂的文字。 */
 function plainLine(raw: string): string {
-  // 提示框的标题行（比如“> [!summary] 这条讲什么”）、表格的分隔行、单独一行的 $$
   if (/^\s*>\s*\[!|^[\s>]*\|?\s*:?-{2,}:?\s*\|[\s|:-]*$|^[\s>]*\$\$\s*$/.test(raw)) return ''
-  // 行内代码和转义过的符号本来就是要显示的字，先收起来，最后原样放回
   const kept: string[] = []
+  const text = /[*_[~`\\]/.test(raw) ? inlineText(Lexer.lexInline(raw), kept) : raw
   return (
-    raw
-      .replace(/\\([!-/:-@[-`{-~])|(`+)(.+?)\2/g, (_m, char, _ticks, code) => {
-        kept.push(char ?? code.trim())
-        return `\0${kept.length - 1}\0`
-      })
-      // 图片不进摘要：Markdown 图片、Obsidian 的 ![[图]]、HTML 的 <img>
-      .replace(/!\[[^\]]*\]\([^)]*\)|!\[\[[^\]]*\]\]|<img\b[^>]*>/gi, '')
-      // 双链只留显示的名字；链接只留文字
+    text
+      .replace(/!\[\[[^\]]*\]\]|<img\b[^>]*>/gi, '')
       .replace(/\[\[(?:[^\]|]*\|)?([^\]|]+)\]\]/g, '$1')
-      .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
       // 公式只去掉两边的 $。和笔记页一样，“$5 和 $10”这类价格不算公式
       .replace(/\$\$(.+?)\$\$|\$(?=\S)([^$]*[^\s$])\$(?!\d)/g, (_m, block, inline) => (block ?? inline).trim())
-      // 高亮和加粗只留文字
+      // 保留 Obsidian 高亮、紧贴中文标点的加粗等扩展写法。
       .replace(/==(.+?)==/g, '$1')
       .replace(/\*\*(.+?)\*\*|__(.+?)__/g, (_m, a, b) => a ?? b)
       .replace(/\s{2,}/g, ' ')
@@ -128,46 +132,49 @@ function plainLine(raw: string): string {
   )
 }
 
-/** 只有可能含代码块时才解析 Markdown，引用和列表里的代码也要按原样显示。 */
-function codeBlocks(body: string) {
-  if (!/`{3}|~{3}|^(?:>\s?)*(?: {4}|\t)/m.test(body)) return
-  const blocks = new Map<number, { end: number; value: string }>()
-  function visit(node: Nodes) {
-    if (node.type === 'code' && node.position) {
-      blocks.set(node.position.start.line - 1, { end: node.position.end.line, value: node.value })
-    } else if ('children' in node) node.children.forEach(visit)
-  }
-  visit(fromMarkdown(body))
-  return blocks
-}
-
-/** 查找和摘录共用同一份显示文字。代码块中的格式符是正文的一部分。 */
-function* readableLines(body: string, formattedOnly = false) {
-  const blocks = codeBlocks(body)
-  const lines = body.split('\n')
-  for (let i = 0; i < lines.length; i++) {
-    const code = blocks?.get(i)
-    if (code) {
-      if (!formattedOnly) for (const line of code.value.split('\n')) if (line.trim()) yield line.trim()
-      i = code.end - 1
-      continue
-    }
-    const raw = lines[i]
-    if (raw.startsWith('<!-- contenttomd-media ')) continue
-    if (formattedOnly && !/\*\*|__|==|\[|`|\\|\$|<img/i.test(raw)) continue
+function* textLines(body: string, formattedOnly: boolean, quoted = false) {
+  for (const raw of body.split('\n')) {
+    if (!raw || raw.startsWith('<!-- contenttomd-media ') || (quoted && /^\s*\[!/.test(raw))) continue
+    if (formattedOnly && !/[*_[~`\\$]|==|<img/i.test(raw)) continue
     const line = plainLine(raw)
     if (line && (!formattedOnly || line !== raw)) yield line
   }
 }
 
+/** 只做块级分词，跳过代码块内部的排版解析。卡片取够前几行就停止处理。 */
+function* blockLines(tokens: Token[], formattedOnly: boolean, quoted = false): Generator<string> {
+  for (const token of tokens) {
+    if (token.type === 'code') {
+      if (!formattedOnly) for (const line of token.text.split('\n')) if (line.trim()) yield line.trim()
+    } else if (token.type === 'list') {
+      yield* blockLines(token.items, formattedOnly, quoted)
+    } else if (token.type === 'list_item' || token.type === 'blockquote') {
+      yield* blockLines(token.tokens ?? [], formattedOnly, quoted || token.type === 'blockquote')
+    } else if (token.type !== 'space') yield* textLines(token.raw, formattedOnly, quoted)
+  }
+}
+
+/** 查找和摘录共用显示文字。四格缩进也可能出现在列表标记和引用后面。 */
+function readableLines(body: string, formattedOnly = false) {
+  if (!/`{3}|~{3}| {4}|\t/.test(body)) return textLines(body, formattedOnly)
+  return blockLines(new Lexer().blockTokens(body.replace(/\r\n?/g, '\n')), formattedOnly)
+}
+
 // 只在原文没找到时补查被格式拆开的词。笔记刷新后旧缓存随对象释放。
 const formattedCache = new WeakMap<LibraryNote, { body: string; text: string }>()
-function formattedText(note: LibraryNote) {
+function matchesFormatted(note: LibraryNote, raw: string, word: string) {
   const cached = formattedCache.get(note)
-  if (cached?.body === note.body) return cached.text
+  if (cached?.body === note.body) return cached.text.includes(word)
+  // 去掉格式不会调换文字顺序。连按顺序都找不齐时，不必解析整篇笔记。
+  let start = 0
+  for (const char of word) {
+    const at = raw.indexOf(char, start)
+    if (at === -1) return false
+    start = at + char.length
+  }
   const text = [...readableLines(note.body, true)].join('\n').toLowerCase()
   formattedCache.set(note, { body: note.body, text })
-  return text
+  return text.includes(word)
 }
 
 /** 卡片背面的正文：最多取 max 行读得懂的文字 */

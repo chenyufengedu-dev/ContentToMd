@@ -117,6 +117,37 @@ describe('收藏库筛选', () => {
     expect(item.body).toBe(body)
   })
 
+  it.each([
+    '背*景图*片',
+    '[背景](https://example.com/a_(b))图片',
+    '**背*景图***片',
+    '背[景图](https://example.com/a_(b_(c)))片',
+  ])('搜索和摘录按显示的「背景图片」连续匹配 %s', (body) => {
+    const item = note({ path: '设计/海报.md', body })
+    expect(filterNotes([item], { domain: null, tags: [], query: '背景图片' })).toEqual([item])
+    expect(noteExcerpt(body, '背景图片')).toEqual([{ text: '背景图片', hit: true }])
+    expect(previewLines(body, 1)).toEqual(['背景图片'])
+  })
+
+  it.each(['-     **背景**图片', '1.     **背景**图片', '> -     **背景**图片'])(
+    '列表内的缩进代码保留原样，不应当作加粗正文 %s',
+    (body) => {
+      const item = note({ path: '设计/示例.md', body })
+      expect(filterNotes([item], { domain: null, tags: [], query: '背景图片' })).toEqual([])
+      expect(noteExcerpt(body, '**背景**图片')).toEqual([{ text: '**背景**图片', hit: true }])
+    },
+  )
+
+  it('不把变量、转义符或代码内的星号误当斜体，更新笔记后重新匹配', () => {
+    const body = ['背_景图_片', '背\\*景图\\*片', '`背*景图*片`', '~~~', '背*景图*片', '~~~'].join('\n')
+    const item = note({ path: '设计/图.md', body })
+    const filter = { domain: null, tags: [], query: '背景图片' }
+    expect(filterNotes([item], filter)).toEqual([])
+    item.body += '\n背*景图*片'
+    expect(filterNotes([item], filter)).toEqual([item])
+    expect(noteExcerpt(item.body, filter.query)).toEqual([{ text: '背景图片', hit: true }])
+  })
+
   it('引用或缩进的代码保留格式符，行内三个反引号不影响后续正文', () => {
     const body = '> ```md\n> **示例**文字\n> ```\n\n    ==代码==片段\n\n```inline```\n\n**透明**背景'
     const item = note({ path: '其他/代码.md', body })

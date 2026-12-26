@@ -50,16 +50,27 @@ const imageParser = new Marked({
   extensions: [{ ...wikiImageTokenizer, tokenizer: wikiImageTokenizer.tokenize }],
 })
 
+/** 仅用于比较引用，不改笔记。相对路径开头的 .. 不能和当前目录混为一谈。 */
+function imagePathKey(path: string) {
+  const root = /^(?:[a-z]:)?\//i.exec(path)?.[0] ?? ''
+  const parts: string[] = []
+  for (const part of path.slice(root.length).split('/')) {
+    if (!part || part === '.') continue
+    if (part !== '..') parts.push(part)
+    else if (parts.length && parts.at(-1) !== '..') parts.pop()
+    else if (!root) parts.push(part)
+  }
+  return root + parts.join('/')
+}
+
 /** 只数正文实际嵌入的图片，不解析磁盘路径或读取外部文件。 */
 export function localImagePaths(body: string): string[] {
   const paths = new Set<string>()
   imageParser.walkTokens(imageParser.lexer(body), (token) => {
     const src = token.type === 'image' ? token.href : token.type === 'html' ? readImageHtml(token.raw)?.src : undefined
     if (!src) return
-    const path = imageFilePath(src)
-      .replaceAll('\\', '/')
-      .replace(/(^|\/)(?:\.\/)+/g, '$1')
-    if (isLocalPath(path) && !path.startsWith('//') && imageMimeType(path)) paths.add(path)
+    const path = imageFilePath(src).replaceAll('\\', '/')
+    if (isLocalPath(path) && !path.startsWith('//') && imageMimeType(path)) paths.add(imagePathKey(path))
   })
   return [...paths]
 }
