@@ -2556,17 +2556,14 @@ video.thumb {
 }
 .ai-option {
   margin-top: var(--field-gap);
-  justify-content: space-between;
   font-size: var(--fs-sm);
   color: var(--fg-strong);
   font-weight: var(--fw-heading);
 }
-.frame-option {
-  width: fit-content;
-}
 .ai-option,
 .frame-option {
   display: flex;
+  width: fit-content;
   align-items: center;
   gap: var(--sp-2);
   min-height: var(--sp-6);
