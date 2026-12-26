@@ -38,11 +38,11 @@ async function applyLink(url: string) {
   color: var(--accent);
   text-decoration: none;
   border-radius: var(--radius-sm);
-  padding: var(--sp-1) var(--sp-2);
+  padding: var(--sp-1);
   display: inline-flex;
   align-items: center;
   gap: var(--sp-1);
-  font-size: var(--fs-sm);
+  font-size: var(--fs-md);
 }
 .key-link:hover {
   background: var(--hover-soft);

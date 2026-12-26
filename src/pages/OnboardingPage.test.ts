@@ -93,14 +93,61 @@ it('三步引导说明可直接收藏，配置 AI 可跳过且费用由服务商
   await vi.advanceTimersByTimeAsync(40)
   expectStep('保存位置')
   expect(document.querySelector('h1')?.textContent).toBe('笔记存在哪里')
+  expect(document.body.textContent).toContain('笔记和图片会保存在这个文件夹里。')
+  expect(document.body.textContent).not.toContain('收藏库文件夹')
+  expect(document.querySelector('[aria-label="收藏库文件夹"]')?.textContent).toContain('收藏库')
   await click('下一步')
   await vi.advanceTimersByTimeAsync(40)
   expectStep('连接 AI（选填）')
   expect(document.querySelector('h1')?.textContent).toBe('连接 AI（选填）')
-  expect(document.querySelector('.services .subtitle')?.textContent).toBe(
-    '暂时跳过也可以收藏文字、图片和文档。使用 AI 整理时，费用由服务商收取。',
+  expect(document.querySelector('.services .subtitle')?.textContent?.trim()).toBe(
+    '跳过也能收藏文字、图片和文档。使用 AI 整理时，费用由服务商收取。',
   )
   expect(document.querySelector('.finish-action')?.textContent?.trim()).toBe('暂时跳过')
+  expect(testService).not.toHaveBeenCalled()
+})
+
+it('展开转写只在下方显示模型和申请入口，不滚动说明或转移焦点', async () => {
+  await click('开始')
+  await vi.advanceTimersByTimeAsync(40)
+  await click('下一步')
+  await vi.advanceTimersByTimeAsync(40)
+  const content = document.querySelector<HTMLElement>('.content-scroll')!
+  const panel = document.querySelector<HTMLElement>('#ai-mode-panel')!
+  const toggle = document.querySelector<HTMLButtonElement>('.audio-toggle')!
+  Object.defineProperty(content, 'scrollHeight', { value: 480 })
+  panel.scrollTop = 12
+  toggle.focus()
+  for (const expanded of [true, false]) {
+    toggle.click()
+    await settle()
+    expect(content.scrollTop).toBe(0)
+    expect(panel.scrollTop).toBe(12)
+    expect(document.activeElement).toBe(toggle)
+    expect(document.body.textContent?.includes('SenseVoiceSmall')).toBe(expanded)
+    expect(document.querySelectorAll('.services .tip-btn')).toHaveLength(expanded ? 2 : 1)
+  }
+})
+
+it('申请步骤按需查看，支持键盘关闭，滚动表单时不悬在原处', async () => {
+  await click('开始')
+  await vi.advanceTimersByTimeAsync(40)
+  await click('下一步')
+  await vi.advanceTimersByTimeAsync(40)
+  const tip = document.querySelector<HTMLButtonElement>('.services .tip-btn')!
+  expect(document.body.textContent).not.toContain('注册')
+  tip.focus()
+  await settle()
+  expect(document.querySelector('[role="tooltip"]')?.textContent).toContain('创建并复制 API 密钥')
+  tip.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  await vi.advanceTimersByTimeAsync(40)
+  expect(document.querySelector('[role="tooltip"]')).toBeNull()
+  tip.click()
+  await settle()
+  expect(document.querySelector('[role="tooltip"]')).not.toBeNull()
+  document.querySelector('#ai-mode-panel')!.dispatchEvent(new Event('scroll'))
+  await vi.advanceTimersByTimeAsync(40)
+  expect(document.querySelector('[role="tooltip"]')).toBeNull()
   expect(testService).not.toHaveBeenCalled()
 })
 
@@ -118,6 +165,8 @@ it('展开转写才显示对应的申请入口，收起再展开保留密钥和�
   expect(toggle.getAttribute('aria-expanded')).toBe('true')
   expect(new Set(links()).size).toBe(2)
   await fill('音视频转写 API 密钥', 'example-asr')
+  await vi.advanceTimersByTimeAsync(650)
+  expect(toggle.querySelector('[role="status"]')?.textContent).toContain('连接成功')
   toggle.click()
   await settle()
   expect(links()).toEqual(original)
@@ -228,7 +277,7 @@ it('文字和图片通过即可完成，音视频选填；实际保存所选服�
   await vi.advanceTimersByTimeAsync(40)
   await click('下一步')
   await vi.advanceTimersByTimeAsync(40)
-  expect(document.body.textContent).toContain('注册登录 → 充值几元 → 创建密钥并复制')
+  expect(document.querySelector('.key-application button')?.getAttribute('aria-label')).toContain('创建并复制 API 密钥')
   const input = document.querySelector<HTMLInputElement>('[aria-label="DeepSeek API 密钥"]')
   if (!input) throw new Error('没有密钥输入框')
   input.value = 'example-not-a-real-key'
