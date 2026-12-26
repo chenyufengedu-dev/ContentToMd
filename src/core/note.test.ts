@@ -234,8 +234,8 @@ describe('buildMarkdown', () => {
     expect(buildMarkdown(draft, { ...meta, created: '' })).not.toMatch(/^created:/m)
   })
 
-  it('按方案第 10.3 节的格式生成', () => {
-    expect(buildMarkdown(draft, meta)).toBe(
+  it('按方案第 10.3 节的格式生成，旧笔记原有的语音说明保留', () => {
+    expect(buildMarkdown(draft, { ...meta, legacySpeechNote: true })).toBe(
       [
         '---',
         'title: "读书笔记三重点：记录问题、摘录线索、整理观点"',
@@ -261,6 +261,40 @@ describe('buildMarkdown', () => {
         '',
       ].join('\n'),
     )
+  })
+
+  it('导入为文字的音视频说明保持原文，旧视频仅保留原先就在开头的提示', () => {
+    const source = '> [!note] 分析依据：视频画面。 <!-- contenttomd-media -->\n\n正文'
+    expect(parseNoteBody(source, '文字').body).toBe(source)
+    const old = '> [!note] 内容来自语音转写，没有分析画面。'
+    const example = '说明\n\n```md\n' + old + '\n```'
+    const originalText = buildMarkdown({ ...draft, body: example }, { ...meta, originalText: example })
+    expect(originalText.split(old)).toHaveLength(2)
+    expect(buildMarkdown(draft, meta)).not.toContain(old)
+    expect(parseNoteBody('    ' + old, '视频').body).toBe('    ' + old)
+    expect(parseNoteBody('    ' + source, '视频').body).toBe('    ' + source)
+    expect(parseNoteBody(old + '\n\n正文', '视频')).toMatchObject({ legacySpeechNote: true, body: '正文' })
+  })
+
+  it.each(['语音与画面', '视频画面', '语音、画面与补充文字', '视频画面与补充文字'] as const)(
+    '视频按实际材料记录「%s」，重开后再保存不重复，也不混进正文',
+    (mediaSource) => {
+      const md = buildMarkdown(draft, { ...meta, mediaSource })
+      expect(md).not.toContain('没有分析画面')
+      expect(md).toContain(mediaSource)
+      const parsed = parseNoteBody(md.slice(md.indexOf('\n---\n') + 5), '视频')
+      expect(parsed).toMatchObject({ mediaSource, body: draft.body })
+      expect(buildMarkdown({ ...draft, body: parsed.body }, { ...meta, mediaSource: parsed.mediaSource })).toBe(md)
+    },
+  )
+
+  it('提取内容只保留原话，重开仍能读到依据，旧提示不当作实际记录', () => {
+    const md = buildMarkdown(draft, { ...meta, mode: '提取内容', mediaSource: '语音转写' })
+    expect(md).not.toContain('> [!note]')
+    const parsed = parseNoteBody(md.slice(md.indexOf('\n---\n') + 5), '视频')
+    expect(parsed).toMatchObject({ mediaSource: '语音转写', body: draft.body })
+    expect(parseNoteBody('> [!note] 内容来自语音转写，没有分析画面。\n\n正文', '视频').mediaSource).toBeUndefined()
+    expect(parseNoteBody('> [!note] 个人备注\n\n正文').body).toBe('> [!note] 个人备注\n\n正文')
   })
 
   it('提取内容：多图正文保留导入序号，跳过无文字的图片', () => {

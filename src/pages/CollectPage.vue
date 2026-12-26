@@ -42,7 +42,7 @@ import { decodeText } from '../core/textFile'
 import { m4aAudioSeconds } from '../core/m4aDuration'
 import FileTypeIcon from '../components/FileTypeIcon.vue'
 import { kindOfName, type FileKind } from '../components/fileKind'
-import { isScanned, LONG_TEXT_CHARS, readDocx, readPdf, setPdfWorker } from '../core/docText'
+import { isScanned, LONG_TEXT_CHARS, pageRanges, readDocx, readPdf, setPdfWorker, type DocText } from '../core/docText'
 import { estimateImageWait, estimateWait, REFINE_CHUNK, lengthProblem, MAX_CHARS } from '../core/longText'
 import { importFailed } from '../core/importMessages'
 import { localImagePaths } from '../core/importNote'
@@ -141,13 +141,14 @@ const duration = ref<number | null>(null)
 let videoHasPicture: Promise<boolean> | undefined
 const isM4a = (f: File) => f.name.toLowerCase().endsWith('.m4a')
 /** 放入的 MD / TXT / PDF / Word：放入时就解出文字（F07、F15、F16），认不出的不加入 */
-const textFile = shallowRef<{
-  name: string
-  text: string
-  type: SourceType
-  encoding?: string
-  pages?: number
-} | null>(null)
+const textFile = shallowRef<
+  | (DocText & {
+      name: string
+      type: SourceType
+      encoding?: string
+    })
+  | null
+>(null)
 const PASTED_TEXT = '粘贴的正文'
 const postInput = ref<HTMLTextAreaElement>()
 const postTrigger = ref<HTMLButtonElement>()
@@ -522,7 +523,7 @@ async function acceptDoc(f: File, ext: string, signal: AbortSignal) {
     }
     if (tooLongToAccept(f.name, doc.text)) return
     clearFile()
-    textFile.value = { name: f.name, text: doc.text, type: '文档', pages: doc.pages }
+    textFile.value = { name: f.name, ...doc, type: '文档' }
     chooseImportMode('文档', defaultMode('文档', doc.text.length))
   } catch (e) {
     if (signal.aborted) return
@@ -689,6 +690,7 @@ function clearFile() {
   duration.value = null
   job.value = null
   longOk = false
+  preparedImport.value = undefined
   importImagesConfirmed.value = false
   askImportImages.value = false
   importChosen.value = false
@@ -800,7 +802,11 @@ const isMarkdown = computed(
   () => !images.value.length && !!textFile.value && /\.(md|markdown)$/i.test(textFile.value.name),
 )
 /** 导入笔记时正文里引用的本机图片：点「开始处理」时提示这些本地图片不会一并导入 */
-const localImages = computed(() => (isMarkdown.value ? localImagePaths(textFile.value!.text).length : 0))
+const preparedImport = shallowRef<{
+  file: NonNullable<typeof textFile.value>
+  note: Awaited<ReturnType<typeof prepareImportNote>>
+  localImages: number
+}>()
 const askImportImages = ref(false)
 const importImagesConfirmed = ref(false)
 
@@ -1026,15 +1032,19 @@ async function start() {
   const same = job.value && (importChosen.value ? job.value.mode === '导入笔记' : job.value.mode === mode.value)
   if (!same && importChosen.value && textFile.value) {
     const current = textFile.value
-    if (localImages.value > 0 && !importImagesConfirmed.value) {
-      askImportImages.value = true
-      return
-    }
     starting.value = true
     const stale = () => textFile.value !== current || !importChosen.value || phase.value !== 'drop' || disposed
     try {
-      const note = await prepareImportNote(current.name, current.text)
-      if (stale()) return
+      if (preparedImport.value?.file !== current) {
+        const note = await prepareImportNote(current.name, current.text)
+        if (stale()) return
+        preparedImport.value = { file: current, note, localImages: localImagePaths(note.body).length }
+      }
+      const { note, localImages } = preparedImport.value
+      if (localImages && !importImagesConfirmed.value) {
+        askImportImages.value = true
+        return
+      }
       const imported = newTextJob(current.name, note.body, '导入笔记')
       Object.assign(imported, { imported: note.facts, author: note.author })
       if (!source.value.trim() && note.source) source.value = note.source
@@ -1770,6 +1780,10 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </div>
+        <p v-if="textFile?.emptyPages?.length" class="notice" role="status">
+          <CircleAlert :size="15" aria-hidden="true" />
+          <span>第 {{ pageRanges(textFile.emptyPages) }} 页未读取到文字，仅整理其余页面。</span>
+        </p>
         <p v-for="e in errors" :key="e" class="notice">
           <CircleAlert :size="15" aria-hidden="true" /><span>{{ e }}</span>
           <button v-press="'icon'" class="icon-x" aria-label="关闭提示" @click="errors = errors.filter((x) => x !== e)">
@@ -1892,7 +1906,9 @@ onBeforeUnmount(() => {
     @cancel="askImportImages = false"
     @ok="confirmImportWithoutImages"
   >
-    <p>Markdown 文件仅包含图片链接，未附带图片文件，其中的 {{ localImages }} 张本地图片导入后将无法显示。</p>
+    <p>
+      Markdown 文件仅包含图片链接，未附带图片文件，其中的 {{ preparedImport?.localImages }} 张本地图片导入后将无法显示。
+    </p>
   </NoticeDialog>
   <NoticeDialog
     v-if="askLong"

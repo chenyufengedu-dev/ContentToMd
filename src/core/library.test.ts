@@ -103,6 +103,36 @@ describe('收藏库筛选', () => {
     ])
   })
 
+  it('按读到的连续文字搜索和摘录，支持跨格式和多个搜索词', () => {
+    const body = '开头。\n将**透明**背景放在==画板==区域。\n在[导出](https://example.com)面板选择 **PNG**格式。'
+    const item = note({ path: '设计/导出.md', body, keywords: ['示例'] })
+    const query = '透明背景 画板区域'
+    expect(filterNotes([item], { domain: null, tags: [], query })).toEqual([item])
+    expect(
+      noteExcerpt(body, query)
+        .filter((part) => part.hit)
+        .map((part) => part.text),
+    ).toEqual(['透明背景', '画板区域'])
+    expect(filterNotes([item], { domain: null, tags: [], query: '示例 导出面板 png格式' })).toEqual([item])
+    expect(item.body).toBe(body)
+  })
+
+  it('引用或缩进的代码保留格式符，行内三个反引号不影响后续正文', () => {
+    const body = '> ```md\n> **示例**文字\n> ```\n\n    ==代码==片段\n\n```inline```\n\n**透明**背景'
+    const item = note({ path: '其他/代码.md', body })
+    for (const query of ['示例文字', '代码片段'])
+      expect(filterNotes([item], { domain: null, tags: [], query })).toEqual([])
+    expect(noteExcerpt(body, '透明背景')).toEqual([{ text: '透明背景', hit: true }])
+  })
+
+  it('行内代码、围栏代码和转义写法中的格式符保留原意', () => {
+    const body = ['`**行内**例子`', '\\*\\*转义\\*\\*示例', '```md', '==原样==展示', '```'].join('\n')
+    const item = note({ path: '其他/代码.md', body })
+    for (const query of ['行内例子', '转义示例', '原样展示'])
+      expect(filterNotes([item], { domain: null, tags: [], query })).toEqual([])
+    expect(noteExcerpt(body, '==原样==展示')).toEqual([{ text: '==原样==展示', hit: true }])
+  })
+
   it('标签按用的次数从多到少', () => {
     const tags = tagCounts(NOTES)
     expect(tags[0]).toEqual({ name: '提示词', count: 2 })

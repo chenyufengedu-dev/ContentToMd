@@ -135,7 +135,7 @@ const versionTime = (time?: number | null) =>
       }).format(time)
 
 function recoveryMatchesFile(record: NoteRecovery, file: FileVersion) {
-  const disk = parseNoteBody(file.content)
+  const disk = parseNoteBody(file.content, file.kind)
   const draft = record.draft
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
   return (
@@ -547,7 +547,7 @@ function differentFields(local: ComparedFields, file: FileVersion) {
   return [
     { label: '标题', local: local.title, file: file.title },
     { label: '领域', local: local.domain, file: file.domain },
-    { label: '概括', local: local.summary, file: parseNoteBody(file.content).summary },
+    { label: '概括', local: local.summary, file: parseNoteBody(file.content, file.kind).summary },
     { label: '标签', local: list(local.tags), file: list(file.tags) },
     { label: '关键词', local: list(local.keywords), file: list(file.keywords) },
     { label: '来源链接', local: local.source, file: file.source },
@@ -653,9 +653,10 @@ watch(
         : undefined
     const current = draft?.body
     fieldDifferences.value = draft ? differentFields(draft, external.version) : []
-    sameBody.value = !!draft && draft.body.trim() === parseNoteBody(external.version.content).body.trim()
+    const disk = parseNoteBody(external.version.content, external.version.kind)
+    sameBody.value = !!draft && draft.body.trim() === disk.body.trim()
     const local = current === undefined ? undefined : createPreview(current, record?.path ?? path.value, LOCAL_VERSION)
-    const content = local ? parseNoteBody(external.version.content).body : external.version.content
+    const content = local ? disk.body : external.version.content
     const preview = createPreview(content, external.relative ?? path.value, FILE_VERSION)
     comparisonLimited.value = !!local && !decorateDifference(local, preview)
     previewEditor.value = preview
@@ -688,7 +689,7 @@ onBeforeUnmount(() => {
 
 async function loadVersion(f: FileVersion, accept = () => !loading.signal.aborted, relative = path.value) {
   const location = root.value
-  const { summary, images, body, attachments } = parseNoteBody(f.content)
+  const { summary, images, body, attachments, mediaSource, legacySpeechNote } = parseNoteBody(f.content, f.kind)
   let nextConfig = props.config
   let domain = props.config.domains.find((d) => d.name === f.domain)
   if (!domain) {
@@ -782,6 +783,8 @@ async function loadVersion(f: FileVersion, accept = () => !loading.signal.aborte
       cover: f.cover,
       video: f.video,
       transcript: f.transcript,
+      mediaSource,
+      legacySpeechNote,
       extra: f.extra,
       preservedLabels: f.propertyIssues.filter((key) => key === 'tags' || key === 'keywords'),
       presentKeys: frontmatterKeys(f.originalText),

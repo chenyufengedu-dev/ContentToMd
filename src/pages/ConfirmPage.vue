@@ -36,7 +36,7 @@ import {
   storeLabel,
 } from '../core/config'
 import { writeImage as storeImage, writeImages } from '../shell/noteImages'
-import { mediaSupplement, type Job, type PartialNote } from '../core/pipeline'
+import { mediaSource as jobMediaSource, type Job, type PartialNote } from '../core/pipeline'
 import { attachmentPrefix, folderOf, resolveAttachment, topFolder } from '../core/library'
 import { isLocalPath } from '../core/importNote'
 import {
@@ -169,19 +169,8 @@ const form = reactive({
   summary: start.summary,
 })
 const created = props.edit?.meta.created || today()
-const mediaSource = computed(() => {
-  const job = props.job
-  const extra = mediaSupplement(job)
-  if (job.frameTimes?.length) {
-    if (job.transcript?.trim()) return extra ? '语音、画面与补充文字' : '语音与画面'
-    return extra ? '视频画面与补充文字' : '视频画面'
-  }
-  if (job.type === '视频' && job.transcript === '') return extra ? '手动收藏（含补充文字）' : '手动收藏'
-  if (job.frameTimes?.length === 0 && job.transcript)
-    return extra ? '语音与补充文字（未选到画面）' : '仅语音（未选到画面）'
-  return extra ? '语音转写与补充文字' : '语音转写'
-})
-const fromSpeech = props.job.type === '音频' || props.job.type === '视频'
+// 编辑旧笔记时，转写附件和用户手动截取的图片都不能证明当初分析了哪些材料。
+const mediaSource = computed(() => (props.edit ? props.edit.meta.mediaSource : jobMediaSource(props.job)))
 const attachmentPicker = ref<HTMLInputElement>()
 const inlineImagePicker = ref<HTMLInputElement>()
 const inlineImages = new Map<string, { file: File; stored?: string }>(
@@ -1952,6 +1941,7 @@ async function save(videoChoice?: boolean, copy = false, overwrite?: { expected:
       created,
       collectedAt: new Date().toISOString(),
       cover: images[0]?.path ?? '',
+      mediaSource: mediaSource.value,
       video,
       transcript: transcriptPath,
     }
@@ -2073,11 +2063,9 @@ onBeforeUnmount(() => {
           <span class="meta-sep" aria-hidden="true" />
           <span class="meta meta-source"
             ><component :is="sourceIcon" :size="14" aria-hidden="true" /><span class="meta-source-parts"
-              ><span
-                v-for="(part, idx) in [job.fileName, duration, fromSpeech && mediaSource, created].filter(Boolean)"
-                :key="idx"
-                >{{ part }}</span
-              ></span
+              ><span v-for="(part, idx) in [job.fileName, duration, mediaSource, created].filter(Boolean)" :key="idx">{{
+                part
+              }}</span></span
             ></span
           >
         </button>
@@ -2635,7 +2623,7 @@ onBeforeUnmount(() => {
                   <dt><FileText :size="16" />整理方式</dt>
                   <dd>{{ job.mode }}</dd>
                 </div>
-                <div v-if="fromSpeech && !edit" class="fact">
+                <div v-if="mediaSource" class="fact">
                   <dt><Mic :size="16" />分析依据</dt>
                   <dd>{{ mediaSource }}</dd>
                 </div>

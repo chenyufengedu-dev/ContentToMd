@@ -57,6 +57,7 @@ import {
   previewText,
   titleFromText,
   type Mode,
+  MEDIA_SOURCE,
   type NoteDraft,
   type NoteMeta,
   type NoteImage,
@@ -667,6 +668,23 @@ export function mediaSupplement(job: Job) {
   return (job.type === '视频' || job.type === '音频') && job.mode !== '提取内容' && job.mode !== '导入笔记'
     ? (job.supplement?.trim() ?? '')
     : ''
+}
+
+/** 只看本次整理实际拿到的材料，保存时手动截取的图片不算分析画面。 */
+export function mediaSource(job: Job) {
+  if (job.type !== '视频' && job.type !== '音频') return undefined
+  const extra = mediaSupplement(job)
+  const speech = job.transcript?.trim()
+  if (job.frameTimes?.length) {
+    if (speech) return extra ? MEDIA_SOURCE.speechFramesExtra : MEDIA_SOURCE.speechFrames
+    return extra ? MEDIA_SOURCE.framesExtra : MEDIA_SOURCE.frames
+  }
+  if (!speech) {
+    if (job.type !== '视频' || job.mode !== '视觉收藏' || job.transcript === undefined) return undefined
+    return extra ? MEDIA_SOURCE.manualExtra : MEDIA_SOURCE.manual
+  }
+  if (job.frameTimes?.length === 0) return extra ? MEDIA_SOURCE.missedExtra : MEDIA_SOURCE.missed
+  return extra ? MEDIA_SOURCE.speechExtra : MEDIA_SOURCE.speech
 }
 
 function withSupplement(speech: string, supplement: string) {

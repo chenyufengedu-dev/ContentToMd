@@ -5,6 +5,7 @@ import { DEFAULT_PROMPTS, resolvePrompts } from './defaultPrompts'
 import { AppError } from './errors'
 import {
   canUseOriginal,
+  mediaSource,
   newImageJob,
   newJob,
   newTextJob,
@@ -670,6 +671,23 @@ it('视频解码失败后，用系统提取的音频继续转写和整理', asyn
   expect(job.draft?.title).toBe(AI_RESULT.title)
 })
 
+it('区分实际输入、没有选到画面、手动收藏和未使用的补充文字', () => {
+  const job = jobAfterExtract()
+  job.transcript = ''
+  job.frameTimes = [0]
+  expect(mediaSource(job)).toBe('视频画面')
+  job.supplement = '补充说明'
+  expect(mediaSource(job)).toBe('视频画面与补充文字')
+  job.frameTimes = []
+  job.mode = '视觉收藏'
+  expect(mediaSource(job)).toBe('手动收藏（含补充文字）')
+  job.transcript = '口播'
+  expect(mediaSource(job)).toBe('语音与补充文字（未选到画面）')
+  job.mode = '提取内容'
+  job.frameTimes = undefined
+  expect(mediaSource(job)).toBe('语音转写')
+})
+
 describe('视频视觉收藏', () => {
   it('视频有画面但读不到音轨时，不调用服务，直接生成可编辑的说明', async () => {
     const job = newJob('网页动效.mp4', '视频', '视觉收藏')
@@ -825,6 +843,7 @@ describe('视频画面', () => {
     expect(body).toContain('只写可见状态')
     expect(body).toContain('data:image/jpeg;base64,TEST')
     expect(job.frameTimes).toEqual([1.11])
+    expect(mediaSource(job)).toBe('语音、画面与补充文字')
     expect(JSON.stringify(job)).not.toContain('base64')
   })
 

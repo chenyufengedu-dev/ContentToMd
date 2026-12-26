@@ -1,5 +1,7 @@
 // 收藏库页（F21）：外壳读出的笔记列表 → 按领域、标签筛选，搜索，排序，计数；卡片上显示的文字
 import { z } from 'zod'
+import { fromMarkdown } from 'mdast-util-from-markdown'
+import type { Nodes } from 'mdast'
 import { noteTitle } from './note'
 
 const NoteSchema = z.object({
@@ -51,7 +53,7 @@ export function filterNotes(notes: LibraryNote[], f: LibraryFilter): LibraryNote
       if (!words.length) return true
       // 正文里包括“图片中的文字”（方案 US10）
       const text = [n.title, ...n.keywords, n.body].join('\n').toLowerCase()
-      if (!words.every((w) => text.includes(w))) return false
+      if (!words.every((w) => text.includes(w) || formattedText(n).includes(w))) return false
       const title = n.title.toLowerCase()
       if (words.every((w) => title.includes(w))) inTitle.add(n)
       return true
@@ -97,8 +99,8 @@ export function tagCounts(notes: LibraryNote[]): Count[] {
 
 /** 一行正文去掉 Markdown 和 Obsidian 的写法，只留读得懂的文字；整行都是写法的返回空 */
 function plainLine(raw: string): string {
-  // 提示框的标题行（比如“> [!summary] 这条讲什么”）、代码块的围栏、表格的分隔行、单独一行的 $$
-  if (/^\s*>\s*\[!|^[\s>]*(?:`{3,}|~{3,})|^[\s>]*\|?\s*:?-{2,}:?\s*\|[\s|:-]*$|^[\s>]*\$\$\s*$/.test(raw)) return ''
+  // 提示框的标题行（比如“> [!summary] 这条讲什么”）、表格的分隔行、单独一行的 $$
+  if (/^\s*>\s*\[!|^[\s>]*\|?\s*:?-{2,}:?\s*\|[\s|:-]*$|^[\s>]*\$\$\s*$/.test(raw)) return ''
   // 行内代码和转义过的符号本来就是要显示的字，先收起来，最后原样放回
   const kept: string[] = []
   return (
@@ -115,7 +117,8 @@ function plainLine(raw: string): string {
       // 公式只去掉两边的 $。和笔记页一样，“$5 和 $10”这类价格不算公式
       .replace(/\$\$(.+?)\$\$|\$(?=\S)([^$]*[^\s$])\$(?!\d)/g, (_m, block, inline) => (block ?? inline).trim())
       // 高亮和加粗只留文字
-      .replace(/==(.+?)==|\*\*(.+?)\*\*|__(.+?)__/g, (_m, a, b, c) => a ?? b ?? c)
+      .replace(/==(.+?)==/g, '$1')
+      .replace(/\*\*(.+?)\*\*|__(.+?)__/g, (_m, a, b) => a ?? b)
       .replace(/\s{2,}/g, ' ')
       .replace(/^\s*>\s?/, '')
       .replace(/^\s*#{1,6}\s+/, '')
@@ -125,12 +128,53 @@ function plainLine(raw: string): string {
   )
 }
 
+/** 只有可能含代码块时才解析 Markdown，引用和列表里的代码也要按原样显示。 */
+function codeBlocks(body: string) {
+  if (!/`{3}|~{3}|^(?:>\s?)*(?: {4}|\t)/m.test(body)) return
+  const blocks = new Map<number, { end: number; value: string }>()
+  function visit(node: Nodes) {
+    if (node.type === 'code' && node.position) {
+      blocks.set(node.position.start.line - 1, { end: node.position.end.line, value: node.value })
+    } else if ('children' in node) node.children.forEach(visit)
+  }
+  visit(fromMarkdown(body))
+  return blocks
+}
+
+/** 查找和摘录共用同一份显示文字。代码块中的格式符是正文的一部分。 */
+function* readableLines(body: string, formattedOnly = false) {
+  const blocks = codeBlocks(body)
+  const lines = body.split('\n')
+  for (let i = 0; i < lines.length; i++) {
+    const code = blocks?.get(i)
+    if (code) {
+      if (!formattedOnly) for (const line of code.value.split('\n')) if (line.trim()) yield line.trim()
+      i = code.end - 1
+      continue
+    }
+    const raw = lines[i]
+    if (raw.startsWith('<!-- contenttomd-media ')) continue
+    if (formattedOnly && !/\*\*|__|==|\[|`|\\|\$|<img/i.test(raw)) continue
+    const line = plainLine(raw)
+    if (line && (!formattedOnly || line !== raw)) yield line
+  }
+}
+
+// 只在原文没找到时补查被格式拆开的词。笔记刷新后旧缓存随对象释放。
+const formattedCache = new WeakMap<LibraryNote, { body: string; text: string }>()
+function formattedText(note: LibraryNote) {
+  const cached = formattedCache.get(note)
+  if (cached?.body === note.body) return cached.text
+  const text = [...readableLines(note.body, true)].join('\n').toLowerCase()
+  formattedCache.set(note, { body: note.body, text })
+  return text
+}
+
 /** 卡片背面的正文：最多取 max 行读得懂的文字 */
 export function previewLines(body: string, max: number): string[] {
   const lines: string[] = []
-  for (const raw of body.split('\n')) {
-    const line = plainLine(raw)
-    if (line) lines.push(line)
+  for (const line of readableLines(body)) {
+    lines.push(line)
     if (lines.length >= max) break
   }
   return lines
@@ -151,10 +195,7 @@ export function noteExcerpt(body: string, query: string): ExcerptPart[] {
   let best = ''
   let most = 0
   if (words.length)
-    for (const raw of body.split('\n')) {
-      const lower = raw.toLowerCase()
-      if (!words.some((w) => lower.includes(w))) continue
-      const line = plainLine(raw)
+    for (const line of readableLines(body)) {
       const shown = line.toLowerCase()
       const count = words.filter((w) => shown.includes(w)).length
       if (count > most) [best, most] = [line, count]

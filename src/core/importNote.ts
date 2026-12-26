@@ -1,5 +1,6 @@
 // 导入笔记：用户在别处写好的 Markdown，正文原样收进收藏库，只让 AI 补标题、领域、标签等（方案 F38）
-import { imageFilePath } from './imageMarkup'
+import { Marked } from 'marked'
+import { imageFilePath, readImageHtml, wikiImageTokenizer } from './imageMarkup'
 import { rebaseBodyAttachments } from './note'
 
 export interface ImportedFacts {
@@ -41,10 +42,21 @@ export function imageMimeType(path: string): string {
 export const mergeLabels = (own: string[], suggested: string[], max: number) =>
   [...new Set([...own, ...suggested].map((x) => x.trim()).filter(Boolean))].slice(0, max)
 
-/** 正文里引用的本机图片路径（去重），导入前用来提醒用户这些本地图片会缺失 */
+const imageParser = new Marked({
+  extensions: [{ ...wikiImageTokenizer, tokenizer: wikiImageTokenizer.tokenize }],
+})
+
+/** 只数正文实际嵌入的图片，不解析磁盘路径或读取外部文件。 */
 export function localImagePaths(body: string): string[] {
   const paths = new Set<string>()
-  rebaseBodyAttachments(body, (path) => (isLocalPath(path) && imageMimeType(path) && paths.add(path), path), true)
+  imageParser.walkTokens(imageParser.lexer(body), (token) => {
+    const src = token.type === 'image' ? token.href : token.type === 'html' ? readImageHtml(token.raw)?.src : undefined
+    if (!src) return
+    const path = imageFilePath(src)
+      .replaceAll('\\', '/')
+      .replace(/(^|\/)(?:\.\/)+/g, '$1')
+    if (isLocalPath(path) && !path.startsWith('//') && imageMimeType(path)) paths.add(path)
+  })
   return [...paths]
 }
 

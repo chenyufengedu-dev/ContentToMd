@@ -18,6 +18,17 @@ export function readWikiImage(source: string) {
   return { path, width: imageWidth(match[2]), markup: match[0] }
 }
 
+/** 编辑器与导入前的缺图检查识别同一组 Obsidian 嵌入。 */
+export const wikiImageTokenizer = {
+  name: 'image',
+  level: 'inline' as const,
+  start: (src: string) => src.indexOf('![['),
+  tokenize(src: string) {
+    const wiki = readWikiImage(src)
+    return wiki ? { type: 'image', href: wiki.path, raw: wiki.markup, wiki: true, width: wiki.width } : undefined
+  },
+}
+
 /** 只认一个简单的图片标签，其他 HTML 仍由源码编辑器保留。 */
 export function readImageHtml(html: string) {
   if (!/^<img[\s>]/i.test(html.trim())) return null

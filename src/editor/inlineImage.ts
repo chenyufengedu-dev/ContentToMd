@@ -1,7 +1,7 @@
 import { Node } from '@tiptap/core'
 import { VueNodeViewRenderer } from '@tiptap/vue-3'
 import type { Component } from 'vue'
-import { imageFilePath, markdownImageAlt, readImageHtml, readWikiImage, sizedImageHtml } from '../core/imageMarkup'
+import { imageFilePath, markdownImageAlt, readImageHtml, sizedImageHtml, wikiImageTokenizer } from '../core/imageMarkup'
 
 export type ImageAttrs = {
   src: string
@@ -90,15 +90,7 @@ export const InlineImage = Node.create<ImageActions>({
     'img',
     { src: node.attrs.src, alt: node.attrs.alt, width: node.attrs.width, 'data-wiki': node.attrs.wiki ? 'true' : null },
   ],
-  markdownTokenizer: {
-    name: 'image',
-    level: 'inline',
-    start: (src) => src.indexOf('![['),
-    tokenize(src) {
-      const wiki = readWikiImage(src)
-      return wiki ? { type: 'image', href: wiki.path, raw: wiki.markup, wiki: true, width: wiki.width } : undefined
-    },
-  },
+  markdownTokenizer: wikiImageTokenizer,
   parseMarkdown: (token, helpers) =>
     helpers.createNode('image', {
       src: token.href,

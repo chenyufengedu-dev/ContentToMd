@@ -5,6 +5,8 @@ export interface DocText {
   text: string
   /** PDF 的页数；Word 没有 */
   pages?: number
+  /** 从 1 开始，按原始顺序记录没有文字层内容的页。 */
+  emptyPages?: number[]
 }
 
 /** 超过这个字数提示“内容较长，整理可能需要更久、花费更多”（US7） */
@@ -22,12 +24,15 @@ export async function readPdf(buf: ArrayBuffer): Promise<DocText> {
   const doc = await task.promise
   try {
     const pages: string[] = []
+    const emptyPages: number[] = []
     for (let i = 1; i <= doc.numPages; i++) {
       const page = await doc.getPage(i)
       const content = await page.getTextContent()
-      pages.push(content.items.map((it) => ('str' in it ? it.str + (it.hasEOL ? '\n' : '') : '')).join(''))
+      const text = content.items.map((it) => ('str' in it ? it.str + (it.hasEOL ? '\n' : '') : '')).join('')
+      if (!text.trim()) emptyPages.push(i)
+      pages.push(text)
     }
-    return { text: mergeHardWraps(pages.join('\n')), pages: doc.numPages }
+    return { text: mergeHardWraps(pages.join('\n')), pages: doc.numPages, emptyPages }
   } finally {
     await task.destroy()
   }
@@ -40,10 +45,19 @@ export async function readDocx(buf: ArrayBuffer): Promise<DocText> {
   return { text: r.value.trim() }
 }
 
-/** 扫描版 PDF：平均每页不到 20 个字，当作里面没有文字（方案 US7） */
+/** 短标题和数字也可能是课件正文，只有整份未读到文字才拦截。 */
 export function isScanned(d: DocText): boolean {
-  const chars = d.text.replace(/\s/g, '').length
-  return chars / Math.max(d.pages ?? 1, 1) < 20
+  return !d.text.trim()
+}
+
+export function pageRanges(pages: number[]): string {
+  const ranges: string[] = []
+  for (let i = 0; i < pages.length; i++) {
+    const first = pages[i]
+    while (pages[i + 1] === pages[i] + 1) i++
+    ranges.push(first === pages[i] ? String(first) : `${first}–${pages[i]}`)
+  }
+  return ranges.join('、')
 }
 
 const SENTENCE_END = /[。！？”」…!?.:：;；)）"]$/

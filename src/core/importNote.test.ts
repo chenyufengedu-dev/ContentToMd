@@ -17,6 +17,19 @@ describe('导入笔记', () => {
     expect(localImagePaths(body)).toEqual(['assets/a.png', 'assets/my pic.svg'])
   })
 
+  it('合并 Obsidian 和 Markdown 图片路径，忽略代码、转义、网络图片和其他嵌入', () => {
+    const body = [
+      '封面 ![[assets/资料 图.png|300]] 和 ![[图二.JPG]]',
+      '![重复](assets/./资料%20图.png) ![[图二.JPG|200]]',
+      '![[笔记.md]] ![[视频.mp4]] ![[https://example.com/外链.png]]',
+      '`![[行内.png]]` \\![[示例.png]]',
+      '```md',
+      '![[代码.png]]',
+      '```',
+    ].join('\n')
+    expect(localImagePaths(body)).toEqual(['assets/资料 图.png', '图二.JPG'])
+  })
+
   it('按扩展名补齐导入图片的 MIME 类型，SVG 不会变空导致空白', async () => {
     const { imageMimeType } = await import('./importNote')
     expect(imageMimeType('icons/logo.svg')).toBe('image/svg+xml')

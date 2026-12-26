@@ -274,6 +274,22 @@ it.each(['pdf', 'docx'])('较早的%s解析成功也不能覆盖后来选择的�
   await flush()
   expect(root.querySelector('.item-name')?.textContent).toBe('新.txt')
 })
+it('少字 PDF 可以继续，缺页提示跟随文件，全部没有文字才拦截', async () => {
+  const { root, pick } = await mount()
+  vi.mocked(readPdf).mockResolvedValueOnce({ text: 'AI', pages: 6, emptyPages: [2, 3, 4, 6] })
+  pick('课件.pdf')
+  await flush()
+  expect(root.textContent).toContain('第 2–4、6 页未读取到文字，仅整理其余页面。')
+  expect(root.querySelector<HTMLButtonElement>('.start')?.disabled).toBe(false)
+  pick('下一条.txt')
+  await flush()
+  expect(root.textContent).not.toContain('未读取到文字')
+  vi.mocked(readPdf).mockResolvedValueOnce({ text: '', pages: 1, emptyPages: [1] })
+  pick('扫描.pdf')
+  await flush()
+  expect(root.textContent).toContain('可能是扫描件')
+  expect(root.querySelector('.item-name')?.textContent).toBe('下一条.txt')
+})
 it('当前文字读取失败显示提示，旧读取失败则丢弃', async () => {
   const { root, pick } = await mount()
   const old = deferred<ArrayBuffer>()
@@ -414,6 +430,12 @@ it('自己点过导入笔记再加图片：不替用户切换，提示先移除�
 
 it('本地图片提示等待确认时，加图片不切换整理方式', async () => {
   const { root, pick } = await mount()
+  vi.mocked(prepareImportNote).mockResolvedValueOnce({
+    body: '正文\n\n![图](assets/a.png)',
+    source: '',
+    author: '',
+    facts: { title: '', tags: [], keywords: [] },
+  })
   pick('含图笔记.md', Promise.resolve(bytes('正文\n\n![图](assets/a.png)')))
   await flush()
   root.querySelector<HTMLButtonElement>('.start')!.click()
@@ -1023,7 +1045,14 @@ it('视频选提取内容时，只配了语音转写服务就能开始处理，�
 
 it('导入笔记含本地图片时弹窗提示，点取消停留原页，点继续导入后开始处理', async () => {
   const { root, pick } = await mount()
-  pick('含图笔记.md', Promise.resolve(bytes('# 标题\n\n![图一](assets/a.png)\n\n![图二](assets/b.svg)')))
+  const body = '![图一](assets/a.png)\n\n![[assets/a.png]] ![[assets/b.svg|240]]'
+  vi.mocked(prepareImportNote).mockResolvedValueOnce({
+    body,
+    source: '',
+    author: '',
+    facts: { title: '标题', tags: [], keywords: [] },
+  })
+  pick('含图笔记.md', Promise.resolve(bytes('---\ncover: "![[封面.png]]"\n---\n# 标题\n\n' + body)))
   await flush()
   const importBtn = [...root.querySelectorAll<HTMLButtonElement>('.mode')].find(
     (b) => b.textContent?.trim() === '导入笔记',
@@ -1114,6 +1143,7 @@ it('首次整理补上来源后可从草稿恢复，保存采用最后输入的�
   restored.querySelector<HTMLButtonElement>('.action-row .btn-primary')!.click()
   await vi.waitFor(() => expect(writeNote).toHaveBeenCalledOnce())
   expect(vi.mocked(writeNote).mock.calls[0][3]).toContain('source: "https://example.com/final"')
+  expect(vi.mocked(writeNote).mock.calls[0][3]).toContain('语音转写与补充文字')
   expect(runJob).not.toHaveBeenCalled()
 })
 

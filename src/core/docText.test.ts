@@ -18,6 +18,19 @@ describe('readPdf', () => {
     expect(isScanned(r)).toBe(true)
   })
 
+  it('少字课件保留正文，单独记录没有读到文字的页码', async () => {
+    // 用等长空格替换样本中的文字，保留 PDF 的字节偏移。
+    const pdf = new TextDecoder()
+      .decode(fixture(twoPagePdf))
+      .replace(/(?:First|Second) page line (?:one|two)/g, (s) =>
+        (s === 'First page line one' ? 'AI' : '').padEnd(s.length),
+      )
+    const r = await readPdf(new TextEncoder().encode(pdf).buffer)
+    expect(isScanned(r)).toBe(false)
+    expect(r.text).toBe('AI')
+    expect(r.emptyPages).toEqual([2])
+  })
+
   it('不是 PDF 的内容报错', async () => {
     await expect(readPdf(new TextEncoder().encode('随便写点字').buffer as ArrayBuffer)).rejects.toThrow()
   })
@@ -38,8 +51,11 @@ describe('readDocx', () => {
 })
 
 describe('isScanned', () => {
-  it('平均每页不到 20 个字就算没有文字', () => {
-    expect(isScanned({ text: '1\n\n2\n\n3', pages: 3 })).toBe(true)
+  it('整份只有空白才拦截，短标题和连续数字也可能是课件正文', () => {
+    expect(isScanned({ text: ' \n\t\n ', pages: 3 })).toBe(true)
+    expect(isScanned({ text: '1\n\n2\n\n3', pages: 3 })).toBe(false)
+    expect(isScanned({ text: '目录\n预算', pages: 2 })).toBe(false)
+    expect(isScanned({ text: '2026', pages: 1 })).toBe(false)
     expect(isScanned({ text: '这是一页有正文的文档，里面有一些完整的句子。', pages: 1 })).toBe(false)
   })
 })

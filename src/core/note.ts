@@ -339,6 +339,30 @@ export interface OriginalNoteFields {
   transcript: string
 }
 
+export const MEDIA_SOURCE = {
+  speech: '语音转写',
+  speechExtra: '语音转写与补充文字',
+  speechFrames: '语音与画面',
+  speechFramesExtra: '语音、画面与补充文字',
+  frames: '视频画面',
+  framesExtra: '视频画面与补充文字',
+  missed: '仅语音（未选到画面）',
+  missedExtra: '语音与补充文字（未选到画面）',
+  manual: '手动收藏',
+  manualExtra: '手动收藏（含补充文字）',
+} as const
+export type MediaSource = (typeof MEDIA_SOURCE)[keyof typeof MEDIA_SOURCE]
+
+const OLD_SPEECH_NOTE = '> [!note] 内容来自语音转写，没有分析画面。'
+// 只识别软件生成的完整标记，避免把用户自己写的说明框当成属性。
+const mediaBlock = (source: MediaSource, hidden: boolean) =>
+  hidden ? `<!-- contenttomd-media ${source} -->` : `> [!note] 分析依据：${source}。 <!-- contenttomd-media -->`
+const mediaBlocks = new Map<string, MediaSource>()
+for (const source of Object.values(MEDIA_SOURCE)) {
+  mediaBlocks.set(mediaBlock(source, false), source)
+  mediaBlocks.set(mediaBlock(source, true), source)
+}
+
 export interface NoteMeta {
   domain: string
   type: SourceType
@@ -353,6 +377,8 @@ export interface NoteMeta {
   collectedAt?: string
   video?: string
   transcript?: string
+  mediaSource?: MediaSource
+  legacySpeechNote?: boolean
   cover: string
   /** 打开已有笔记再保存时，原来属性里别的程序加的行（比如 Obsidian 的 aliases），原样带回去 */
   extra?: string
@@ -639,10 +665,11 @@ export function buildMarkdown(d: NoteDraft, m: NoteMeta, images: NoteImage[] = [
   }
   const parts = [head]
   if (d.summary) parts.push(`> [!summary] 这条讲什么\n> ${d.summary.replace(/\n+/g, ' ')}`)
-  // 来源说明由程序加，不交给 AI；提取内容和导入笔记只留原文，不加说明
-  if (m.mode !== '提取内容' && m.mode !== '导入笔记') {
-    if (m.type === '音频' || (m.type === '视频' && m.mode !== '视觉收藏'))
-      parts.push('> [!note] 内容来自语音转写，没有分析画面。')
+  // 提取内容只留原文，视觉收藏沿用已有的正文说明。旧笔记缺少依据时不推断。
+  if (m.mediaSource && (m.type === '视频' || m.type === '音频')) {
+    parts.push(mediaBlock(m.mediaSource, m.mode === '提取内容' || m.mode === '视觉收藏'))
+  } else if (m.mode !== '提取内容' && m.mode !== '导入笔记') {
+    if (m.legacySpeechNote) parts.push(OLD_SPEECH_NOTE)
     if (m.type === '图片' && !m.transcript) parts.push('> [!note] 仅根据图片整理。')
   }
   for (const i of images) {
@@ -729,11 +756,16 @@ const IMAGE_LINE = /^!\[([^\]]*)\]\((<[^>]+>|[^)\s]+)\)$/
 export const INLINE_IMAGE_FILE_PREFIX = '正文图片-'
 
 /**
- * 打开已有笔记：把 buildMarkdown 写出的正文拆回摘要、开头的图片和正文（来源说明那一行丢掉，保存时按类型再加）。
+ * 打开已有笔记：把 buildMarkdown 写出的正文拆回摘要、分析依据、开头的图片和正文。
  * 只认正文最前面连着的这几块，别处的图片留在正文里
  */
-export function parseNoteBody(content: string): {
+export function parseNoteBody(
+  content: string,
+  type?: SourceType,
+): {
   summary: string
+  mediaSource?: MediaSource
+  legacySpeechNote?: boolean
   images: NoteImage[]
   body: string
   attachments: string[]
@@ -749,10 +781,15 @@ export function parseNoteBody(content: string): {
   // 分隔符也留下，正文部分直接拼回，避免压缩代码块内的空行。
   const blocks = trimMarkdownEnd(content.replace(/^\s*\n/, '')).split(/(\n\s*\n)/)
   let summary = ''
+  const media = type === '视频' || type === '音频'
+  let mediaSource: MediaSource | undefined
+  let legacySpeechNote: true | undefined
   const images: NoteImage[] = []
   let i = 0
   for (; i < blocks.length; i += 2) {
     const b = blocks[i].trim()
+    // 保留行首缩进，避免误认代码示例。只取一条由软件生成的说明。
+    const marker = media && !mediaSource && !legacySpeechNote ? blocks[i].trimEnd() : ''
     const crop = / <!-- contenttomd-crop (\d+),(\d+),(\d+),(\d+) \[原图\]\(<((?:\.\.\/)?附件\/[^>]+)>\) -->$/.exec(b)
     const imageWithSize = crop ? b.slice(0, crop.index) : b
     const defaultWidth = imageWithSize.endsWith(DEFAULT_WIDTH_MARKER)
@@ -764,7 +801,11 @@ export function parseNoteBody(content: string): {
     const lines = b.split(/\r?\n/)
     if (!summary && lines.length === 2 && lines[0].trim() === '> [!summary] 这条讲什么' && /^>\s*\S/.test(lines[1])) {
       summary = lines[1].replace(/^>\s?/, '').trim()
-    } else if (b === '> [!note] 内容来自语音转写，没有分析画面。' || b === '> [!note] 仅根据图片整理。') {
+    } else if (mediaBlocks.has(marker)) {
+      mediaSource = mediaBlocks.get(marker)
+    } else if (marker === OLD_SPEECH_NOTE) {
+      legacySpeechNote = true
+    } else if (b === '> [!note] 仅根据图片整理。') {
       continue
     } else if (wiki?.markup === image) {
       images.push({
@@ -789,7 +830,14 @@ export function parseNoteBody(content: string): {
       })
     } else break
   }
-  return { summary, images, body: trimMarkdownEnd(blocks.slice(i).join('')), attachments }
+  return {
+    summary,
+    mediaSource,
+    legacySpeechNote,
+    images,
+    body: trimMarkdownEnd(blocks.slice(i).join('')),
+    attachments,
+  }
 }
 
 /** 截短文字，不把一个表情符号切成半个：半个表情不是合法文字，拿去当文件名会报错 */

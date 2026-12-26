@@ -84,6 +84,7 @@ vi.mock('./ConfirmPage.vue', () => {
             'button',
             {
               'data-image-index': props.job.images?.[0]?.noteImageIndex,
+              'data-media-source': props.edit.meta.mediaSource,
               'data-image-width': props.job.images?.[0]?.width,
               'data-original-text': props.edit.originalText,
               'data-raw-type': props.edit.meta.rawType,
@@ -116,6 +117,22 @@ vi.mock('./ConfirmPage.vue', () => {
     },
   }
   return { default: editor }
+})
+it('重开没有原视频或转写附件的笔记，仍沿用保存时的分析依据', async () => {
+  const content = '> [!note] 分析依据：视频画面。 <!-- contenttomd-media -->\n\n正文'
+  vi.mocked(readNote).mockResolvedValue(
+    parseNoteFile({
+      originalText: content,
+      content,
+      title: '教程',
+      stem: '教程',
+      domain: '其他',
+      kind: '视频',
+      mode: '要点提炼',
+    }),
+  )
+  const root = await mountNote('其他/教程.md')
+  expect(root.querySelector('button')?.getAttribute('data-media-source')).toBe('视频画面')
 })
 it('跳过缺失图片时，保留后续加载图片在笔记中的原始索引', async () => {
   vi.mocked(readNote).mockResolvedValue(
