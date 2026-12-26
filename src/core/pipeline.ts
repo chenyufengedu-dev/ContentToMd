@@ -292,6 +292,8 @@ function call<T>(
 
 /** 从第一个没完成的步骤开始跑到底；出错时把该步标为失败并抛出 */
 export async function runJob(job: Job, ctx: RunContext): Promise<void> {
+  // 即使从旧的续做入口误入，也不能把本地收藏的材料发给服务。
+  if (job.mode === '本地收藏') return
   // 未取得可用画面时使用口播规则。自定义指令仍由用户决定。
   const prompts =
     isVisualVideo(job) && usesDefaultPrompt(ctx.prompts, '视觉收藏')
@@ -453,7 +455,11 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
   async read(job, ctx) {
     const images = job.images!
     // 每张原图至少占一个名额。视觉收藏需要完整构图，自定义指令可能依赖一图一项。
-    const split = job.mode !== '视觉收藏' && job.mode !== '导入笔记' && usesDefaultPrompt(ctx.prompts, job.mode)
+    const split =
+      job.mode !== '视觉收藏' &&
+      job.mode !== '导入笔记' &&
+      job.mode !== '本地收藏' &&
+      usesDefaultPrompt(ctx.prompts, job.mode)
     let spare = split ? MAX_IMAGES - images.length : 0
     for (const img of images) {
       if (ctx.cancel.aborted) throw new AppError('cancelled', '已取消')
@@ -463,6 +469,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
   },
 
   async organize(job, ctx, step, system) {
+    if (job.mode === '本地收藏') return
     const images = job.images
     const reader = frameReader(job, ctx)
     const supplement = mediaSupplement(job)
@@ -640,6 +647,30 @@ function keepImported({ imported, draft }: Job) {
   if (imported.title) draft.title = imported.title
   draft.tags = mergeLabels(imported.tags, draft.tags, 8)
   draft.keywords = mergeLabels(imported.keywords, draft.keywords, 12)
+}
+
+/** 本地收藏直接生成可编辑的草稿。没有识别选区、压缩或待执行的 AI 步骤。 */
+export function localCollection(input: {
+  fileName: string
+  type: '文字' | '文档' | '图片'
+  text: string
+  pictures?: File[]
+  imported?: ImportedFacts
+}): Job {
+  const { fileName, type, text, pictures, imported } = input
+  const stem = fileName.replace(/\.[^.]+$/, '')
+  const title = stem !== fileName && stem ? stem : titleFromText(text, fileName)
+  const job: Job = {
+    fileName,
+    type,
+    mode: '本地收藏',
+    steps: [],
+    images: pictures?.map((file) => ({ file })),
+    imported,
+    draft: originalDraft(text, title),
+  }
+  keepImported(job)
+  return job
 }
 
 /** 导入笔记和提取内容的正文就是原文，AI 只补标题、标签这些。AI 失败时可以先存原文 */

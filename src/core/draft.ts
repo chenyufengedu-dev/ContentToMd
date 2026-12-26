@@ -65,7 +65,7 @@ export function toDraft(job: Job): { data: DraftData; files: { name: string; blo
 export function fromDraft(
   data: DraftData,
   files: Record<string, Blob>,
-): { job: Job; needsFile: boolean; atConfirm: boolean } {
+): { job: Job; needsFile: boolean; organized: boolean; atConfirm: boolean } {
   const { images, steps, media: saved, ...rest } = data.job
   function restore({ path, name, type }: RecoveryAsset) {
     const file = new File([files[path]], name, { type })
@@ -104,5 +104,5 @@ export function fromDraft(
     ((!organized && (job.frameTimes !== undefined || needsPicture)) ||
       (job.mode === '视觉收藏' && job.transcript === ''))
   const needsFile = media && (!transcribed || needsVideo)
-  return { job, needsFile, atConfirm: organized && !needsFile }
+  return { job, needsFile, organized, atConfirm: organized && !needsFile }
 }

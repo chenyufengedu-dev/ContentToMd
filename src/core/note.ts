@@ -21,9 +21,9 @@ import domainSuggestion from '../prompts/_领域建议.md?raw'
 
 export type Mode = '原文精修' | '要点提炼' | '视觉收藏' | '提取内容'
 export const MODES: Mode[] = ['要点提炼', '原文精修', '视觉收藏', '提取内容']
-/** 笔记文件里记录的整理方式：除四种 AI 整理方式外，还包括「导入笔记」（正文原样、只补信息，不单独配指令） */
-export type NoteMode = Mode | '导入笔记'
-export const NOTE_MODES: readonly NoteMode[] = [...MODES, '导入笔记']
+/** 导入笔记只让 AI 补信息，本地收藏完全不使用 AI。两者都没有单独的整理指令。 */
+export const NOTE_MODES = [...MODES, '导入笔记', '本地收藏'] as const
+export type NoteMode = (typeof NOTE_MODES)[number]
 export type SourceType = '文字' | '图片' | '音频' | '视频' | '文档'
 
 /** 自动预选（方案第 9.1 节）：音视频 → 要点提炼；只有图片 → 视觉收藏；其他 → 原文精修 */
@@ -668,7 +668,7 @@ export function buildMarkdown(d: NoteDraft, m: NoteMeta, images: NoteImage[] = [
   // 提取内容只留原文，视觉收藏沿用已有的正文说明。旧笔记缺少依据时不推断。
   if (m.mediaSource && (m.type === '视频' || m.type === '音频')) {
     parts.push(mediaBlock(m.mediaSource, m.mode === '提取内容' || m.mode === '视觉收藏'))
-  } else if (m.mode !== '提取内容' && m.mode !== '导入笔记') {
+  } else if (m.mode !== '提取内容' && m.mode !== '导入笔记' && m.mode !== '本地收藏') {
     if (m.legacySpeechNote) parts.push(OLD_SPEECH_NOTE)
     if (m.type === '图片' && !m.transcript) parts.push('> [!note] 仅根据图片整理。')
   }
@@ -762,6 +762,7 @@ export const INLINE_IMAGE_FILE_PREFIX = '正文图片-'
 export function parseNoteBody(
   content: string,
   type?: SourceType,
+  mode?: NoteMode,
 ): {
   summary: string
   mediaSource?: MediaSource
@@ -805,7 +806,7 @@ export function parseNoteBody(
       mediaSource = mediaBlocks.get(marker)
     } else if (marker === OLD_SPEECH_NOTE) {
       legacySpeechNote = true
-    } else if (b === '> [!note] 仅根据图片整理。') {
+    } else if (mode !== '本地收藏' && b === '> [!note] 仅根据图片整理。') {
       continue
     } else if (wiki?.markup === image) {
       images.push({

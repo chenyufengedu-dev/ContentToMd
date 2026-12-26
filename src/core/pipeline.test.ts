@@ -48,6 +48,16 @@ const chatRaw = (content: string) => () =>
 const chatOk = (content: unknown) => chatRaw(JSON.stringify(content))
 const chatStatus = (status: number) => () => new Response('', { status })
 
+it('误把本地收藏的草稿交给续做流程时也不会请求服务', async () => {
+  const job = newTextJob('会议纪要.txt', '尚未公布的议程', '本地收藏')
+  const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
+  await runJob(job, ctx(fetch))
+  expect(calls.urls).toEqual([])
+  expect(calls.asr).toBe(0)
+  expect(job.steps).toEqual([{ id: 'organize', status: 'pending' }])
+  expect(job.transcript).toBe('尚未公布的议程')
+})
+
 /** “提取声音”要用 WebView 的解码器，测试里当作已完成，直接给两段音频 */
 function jobAfterExtract(): Job {
   const job = newJob('读书笔记.mp4', '视频', '要点提炼')

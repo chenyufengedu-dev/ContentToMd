@@ -197,9 +197,9 @@ export const onMenuPastePlain = (handle: () => void) => listen('menu-paste-plain
 export const onMenuSelectAll = (handle: () => void) => listen('menu-select-all', () => handle())
 
 /** 准备要导入的笔记：拆出属性和正文，正文原样保留（不读外部本地图片） */
-export async function prepareImportNote(name: string, text: string) {
+export async function prepareImportNote(name: string, text: string, keepHeading = false) {
   const note = await parseNoteSnapshot(name, text)
-  const { title, body } = takeLeadingTitle(note.content)
+  const { title, body } = takeLeadingTitle(note.content, keepHeading)
   return {
     body,
     source: note.source,

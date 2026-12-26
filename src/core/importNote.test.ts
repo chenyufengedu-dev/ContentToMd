@@ -7,6 +7,14 @@ describe('导入笔记', () => {
     expect(takeLeadingTitle('正文\n# 不是开头')).toEqual({ title: '', body: '正文\n# 不是开头' })
   })
 
+  it('保留标题中的井号、缩进代码和本地收藏的一级标题', () => {
+    const text = '# C# ###\n\n接口规范'
+    expect(takeLeadingTitle(text, true)).toEqual({ title: 'C#', body: text })
+    expect(takeLeadingTitle('# C#\n\n正文')).toEqual({ title: 'C#', body: '正文' })
+    const code = '    # 代码注释\n    doWork()'
+    expect(takeLeadingTitle(code)).toEqual({ title: '', body: code })
+  })
+
   it('笔记自带的标签在前，AI 补的在后，去重限量', () => {
     expect(mergeLabels(['设计', '规范'], ['规范', '图标', '色彩'], 4)).toEqual(['设计', '规范', '图标', '色彩'])
   })

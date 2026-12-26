@@ -16,6 +16,8 @@ import {
   saveDraft,
   loadDraft,
   writeNote,
+  writeAttachment,
+  httpFetch,
   guardClose,
   listVaultTags,
   writeClipboard,
@@ -59,6 +61,11 @@ vi.mock('../core/pipeline', async (original) => ({
 let app: App | undefined
 beforeEach(() => {
   vi.clearAllMocks()
+  const preferences = new Map<string, string>()
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => preferences.get(key) ?? null,
+    setItem: (key: string, value: string) => preferences.set(key, value),
+  })
   vi.stubGlobal('createImageBitmap', vi.fn().mockResolvedValue({ close: vi.fn() }))
   vi.stubGlobal('matchMedia', () => ({ matches: true }))
   let url = 0
@@ -82,9 +89,9 @@ function deferred<T>() {
 async function flush() {
   for (let i = 0; i < 5; i++) await nextTick()
 }
-async function mount(active = true) {
+async function mount(active = true, configured = true) {
   const config = reactive(defaultConfig())
-  config.services.text.apiKey = 'isolated-test'
+  if (configured) config.services.text.apiKey = 'isolated-test'
   const state = reactive({ active })
   const root = document.createElement('div')
   const goSettings = vi.fn()
@@ -115,6 +122,267 @@ async function mount(active = true) {
   }
   return { root, state, pick, pickFiles, config, goSettings, revealForClose }
 }
+
+function aiSwitch(root: HTMLElement) {
+  const toggle = root.querySelector<HTMLInputElement>('[role="switch"][aria-label="AI 整理"]')
+  if (!toggle) throw Error('缺少 AI 整理开关')
+  return toggle
+}
+const startButton = (root: HTMLElement) => root.querySelector<HTMLButtonElement>('.start')!
+
+it('未配置时先提示，Esc 留在原页，去配置服务保留文件且不自动处理', async () => {
+  const { root, pick, goSettings, config } = await mount(true, false)
+  expect(aiSwitch(root).checked).toBe(false)
+  expect(root.querySelector('.modes')?.closest('[inert]')).toBeTruthy()
+  expect(startButton(root).disabled).toBe(true)
+  pick('课堂.txt')
+  await flush()
+  expect(startButton(root).textContent).toContain('下一步')
+  primaryKey('Enter')
+  await flush()
+  const dialog = root.querySelector<HTMLElement>('[role=alertdialog]')!
+  expect(dialog.textContent).toContain('未配置 AI 服务')
+  expect(dialog.textContent).toContain('本次仅保留原始内容，不进行 AI 整理。')
+  dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  await flush()
+  expect(root.querySelector('[role=alertdialog]')).toBeNull()
+  expect(goSettings).not.toHaveBeenCalled()
+  startButton(root).click()
+  await flush()
+  clickButton(root, '去配置服务')
+  await flush()
+  expect(goSettings).toHaveBeenCalledWith(['text'])
+  expect(root.querySelector('.item-name')?.textContent).toBe('课堂.txt')
+  config.services.text.apiKey = 'isolated-restored'
+  await flush()
+  expect(aiSwitch(root).checked).toBe(true)
+  expect(startButton(root).textContent).toContain('开始处理')
+  expect(runJob).not.toHaveBeenCalled()
+})
+
+it('未配置仍可确认、编辑和保存原文，下次不再提示只在继续后生效', async () => {
+  const { root } = await mount(true, false)
+  pasteText('读书记录\n\n    保留缩进')
+  await flush()
+  startButton(root).click()
+  await flush()
+  root.querySelector<HTMLInputElement>('[role=alertdialog] input')!.click()
+  clickButton(root, '继续收藏')
+  await flush()
+  expect(root.querySelector<HTMLTextAreaElement>('textarea.title')?.value).toBe('读书记录')
+  expect(writeNote).not.toHaveBeenCalled()
+  const draft = vi.mocked(saveDraft).mock.calls[0][0]
+  expect(draft.draft).toMatchObject({
+    domainId: OTHER_DOMAIN_ID,
+    body: '读书记录\n\n    保留缩进',
+    tags: [],
+    keywords: [],
+    summary: '',
+  })
+  root.querySelector<HTMLButtonElement>('.action-row .btn-primary')!.click()
+  await vi.waitFor(() => expect(writeNote).toHaveBeenCalledOnce())
+  expect(vi.mocked(writeNote).mock.calls[0][3]).toContain('读书记录\n\n    保留缩进')
+  expect(writeAttachment).not.toHaveBeenCalled()
+  app?.unmount()
+  const again = await mount(true, false)
+  again.pick('再次.txt')
+  await flush()
+  startButton(again.root).click()
+  await flush()
+  expect(again.root.querySelector('textarea.title')).not.toBeNull()
+  expect(runJob).not.toHaveBeenCalled()
+  expect(httpFetch).not.toHaveBeenCalled()
+})
+
+it.each(['文字', '截图'])('键盘关闭 AI 后焦点还在开关上，可以直接粘贴%s', async (kind) => {
+  const { root } = await mount()
+  const toggle = aiSwitch(root)
+  toggle.focus()
+  toggle.click()
+  await flush()
+  const paste = new Event('paste', { bubbles: true, cancelable: true })
+  const files = kind === '截图' ? [new File(['图'], '截图.png', { type: 'image/png' })] : []
+  Object.defineProperty(paste, 'clipboardData', { value: { files, getData: () => '摘录' } })
+  document.activeElement!.dispatchEvent(paste)
+  await flush()
+  expect(startButton(root).disabled).toBe(false)
+  startButton(root).click()
+  await flush()
+  const job = vi.mocked(saveDraft).mock.calls[0][0]
+  if (files.length) expect(job.images?.[0].file.size).toBe(files[0].size)
+  else expect(job.draft?.body).toBe('摘录')
+  expect(runJob).not.toHaveBeenCalled()
+})
+
+it('手动关闭后收起 AI 选项与耗时，切回恢复要求，重开记住关闭选择', async () => {
+  const { root, pick } = await mount()
+  pick('计划.txt', Promise.resolve(bytes('重点'.repeat(6000))))
+  await flush()
+  expect(aiSwitch(root).checked).toBe(true)
+  clickButton(root, '要点提炼')
+  await flush()
+  const request = root.querySelector<HTMLTextAreaElement>('textarea[maxlength]')!
+  request.value = '只留结论'
+  request.dispatchEvent(new Event('input', { bubbles: true }))
+  aiSwitch(root).click()
+  await flush()
+  expect(root.querySelector('.modes')?.closest('[inert]')).toBeTruthy()
+  expect(root.querySelector('textarea[maxlength]')?.closest('[inert]')).toBeTruthy()
+  expect(root.querySelector('.notice.info')).toBeNull()
+  aiSwitch(root).click()
+  await flush()
+  expect(chosenMode(root)).toBe('要点提炼')
+  expect(root.querySelector<HTMLTextAreaElement>('textarea[maxlength]')?.value).toBe('只留结论')
+  aiSwitch(root).click()
+  await flush()
+  primaryKey('Enter')
+  await flush()
+  expect(root.querySelector('textarea.title')).not.toBeNull()
+  expect(root.querySelector('[role=alertdialog]')).toBeNull()
+  expect(vi.mocked(saveDraft).mock.calls[0][0].request).toBeFalsy()
+  expect(runJob).not.toHaveBeenCalled()
+  app?.unmount()
+  expect(aiSwitch((await mount()).root).checked).toBe(false)
+})
+
+it.each([
+  ['mp4', '视频'],
+  ['mp3', '音频'],
+])('关闭 AI 放入 %s 时保留文件并拦住按钮和快捷键', async (ext, type) => {
+  const { root, pick, goSettings } = await mount(true, false)
+  pick('访谈.' + ext)
+  await flush()
+  expect(root.textContent).toContain('整理' + type + '需要开启 AI 整理。')
+  expect(startButton(root).disabled).toBe(true)
+  primaryKey('Enter')
+  await flush()
+  expect(root.querySelector('[role=alertdialog]')).toBeNull()
+  expect(goSettings).not.toHaveBeenCalled()
+  expect(saveDraft).not.toHaveBeenCalled()
+  expect(runJob).not.toHaveBeenCalled()
+  aiSwitch(root).click()
+  await flush()
+  expect(root.querySelector('.item-name')?.textContent).toBe('访谈.' + ext)
+  clickButton(root, '去配置服务')
+  expect(goSettings).toHaveBeenCalledWith(['asr', 'text'])
+})
+
+it.each(['pdf', 'docx'])('关闭 AI 保留 %s 的本地提取结果，不执行整理', async (ext) => {
+  const { root, pick } = await mount()
+  aiSwitch(root).click()
+  vi.mocked(ext === 'pdf' ? readPdf : readDocx).mockResolvedValueOnce({ text: '报告\n\n年度结余 70 万' })
+  pick('预算.' + ext)
+  await flush()
+  startButton(root).click()
+  await flush()
+  expect(vi.mocked(saveDraft).mock.calls[0][0].draft).toMatchObject({ title: '预算', body: '报告\n\n年度结余 70 万' })
+  expect(runJob).not.toHaveBeenCalled()
+})
+
+it('关闭 AI 保存图文时不沿用识别选区，也不丢文字和图片', async () => {
+  const { root, pick } = await mount()
+  pasteText('图片说明')
+  await flush()
+  pick('设计.png')
+  await flush()
+  clickButton(root, '提取内容')
+  aiSwitch(root).click()
+  await flush()
+  expect(root.textContent).not.toContain('框选')
+  expect(root.querySelector('[aria-label*="识别范围"]')).toBeNull()
+  startButton(root).click()
+  await flush()
+  const job = vi.mocked(saveDraft).mock.calls[0][0]
+  expect(job.images?.[0].file.name).toBe('设计.png')
+  expect(job.draft?.body).toBe('图片说明')
+  expect(job.images?.[0].region).toBeFalsy()
+  expect(runJob).not.toHaveBeenCalled()
+})
+
+it('本地只保存原图时，收起的补充文字只保留在草稿里', async () => {
+  const { root, pick } = await mount()
+  aiSwitch(root).click()
+  pick('墙面.png')
+  await flush()
+  pasteText('未决定要不要保留的尺寸')
+  await flush()
+  root.querySelector<HTMLButtonElement>('[aria-label="收起补充文字"]')!.click()
+  await flush()
+  startButton(root).click()
+  await flush()
+  const local = vi.mocked(saveDraft).mock.calls[0][0]
+  expect(local.draft?.body).toBe('')
+  expect(local.postDraft).toEqual({ text: '未决定要不要保留的尺寸', enabled: false })
+})
+
+it.each(['音频', '导入笔记'])('关闭 AI 时保留未完成的%s草稿，手动开启并点继续才续做', async (kind) => {
+  const old =
+    kind === '音频' ? newJob('访谈.mp3', '音频', '要点提炼') : newTextJob('读书.md', '# 第二个标题\n\n内容', '导入笔记')
+  if (kind === '音频') {
+    old.steps[0].status = old.steps[1].status = 'done'
+    old.transcript = '已经转写的内容'
+  } else {
+    old.imported = { title: '书摘', tags: ['文史'], keywords: ['历史'] }
+    old.draft = {
+      ...old.imported,
+      domainId: OTHER_DOMAIN_ID,
+      body: old.transcript!,
+      summary: '',
+      image_texts: [],
+      image_captions: [],
+    }
+    old.steps[0].status = 'failed'
+  }
+  vi.mocked(loadDraft).mockResolvedValueOnce({ data: toDraft(old).data, files: {} })
+  const { root } = await mount()
+  aiSwitch(root).click()
+  await flush()
+  clickButton(root, '继续')
+  await flush()
+  expect(root.querySelector('.draft-line')?.textContent).toContain(old.fileName)
+  expect(root.textContent).toContain('需要开启 AI 整理')
+  expect(clearDraft).not.toHaveBeenCalled()
+  expect(runJob).not.toHaveBeenCalled()
+  aiSwitch(root).click()
+  await flush()
+  expect(runJob).not.toHaveBeenCalled()
+  clickButton(root, '继续')
+  await flush()
+  expect(vi.mocked(runJob).mock.calls[0][0].transcript).toBe(old.transcript)
+  expect(vi.mocked(runJob).mock.calls[0][0].imported).toEqual(old.imported)
+})
+
+it('本地收藏 Markdown 沿用缺图提示，重开草稿也不自动使用 AI', async () => {
+  const { root, pick } = await mount()
+  aiSwitch(root).click()
+  const body = '## 警示\n\n**示例** ![[说明.png]]'
+  vi.mocked(prepareImportNote).mockResolvedValueOnce({
+    body,
+    source: 'https://example.com',
+    author: '作者',
+    facts: { title: '课堂', tags: ['资料'], keywords: [] },
+  })
+  pick('笔记.md')
+  await flush()
+  startButton(root).click()
+  await flush()
+  expect(root.textContent).toContain('1 张本地图片')
+  expect(prepareImportNote).toHaveBeenCalledWith('笔记.md', '测试正文', true)
+  clickButton(root, '继续导入')
+  await flush()
+  const job = vi.mocked(saveDraft).mock.calls[0][0]
+  expect(job.draft).toMatchObject({ title: '课堂', body, tags: ['资料'] })
+  expect(job.source).toBe('https://example.com')
+  expect(root.querySelector('.facts')?.textContent).toContain('本地收藏')
+  expect(root.textContent).not.toContain('原文对照')
+  app?.unmount()
+  vi.mocked(loadDraft).mockResolvedValueOnce({ data: toDraft(job).data, files: {} })
+  const again = await mount()
+  clickButton(again.root, '继续')
+  await flush()
+  expect(again.root.querySelector<HTMLTextAreaElement>('textarea.title')?.value).toBe('课堂')
+  expect(runJob).not.toHaveBeenCalled()
+})
 it('隐藏页有未处理内容时，先请求App显示新增页，再显示关闭询问', async () => {
   const { root, pick, state, revealForClose } = await mount(false)
   pick('未处理.txt')
@@ -136,6 +404,8 @@ it.each([
 ] as const)('缺少服务时%s显示设置主按钮，点击跳转而快捷键不触发', async (fileName, message, missing) => {
   const { root, pick, config, goSettings } = await mount()
   config.services.text.apiKey = ''
+  await flush()
+  aiSwitch(root).click()
   pick(fileName)
   await flush()
   const button = root.querySelector<HTMLButtonElement>('.actions .primary')
@@ -156,6 +426,8 @@ it.each([
 it('服务配好后主按钮自动恢复开始处理并移除缺配置说明', async () => {
   const { root, pick, config, goSettings } = await mount()
   config.services.text.apiKey = ''
+  await flush()
+  aiSwitch(root).click()
   pick('测试.txt')
   await flush()
   expect(root.querySelector('.actions .primary')?.textContent?.trim()).toBe('去配置服务')
@@ -730,7 +1002,8 @@ it('关闭原帖文字后只处理图片，草稿恢复仍可重新开启并找�
   config.services.vision.apiKey = 'isolated-vision'
   pick('配图.png')
   await flush()
-  expect(root.querySelector('[role="switch"]')).toBeNull()
+  expect(root.querySelectorAll('[role="switch"]')).toHaveLength(1)
+  expect(aiSwitch(root).checked).toBe(true)
   expect(root.querySelector('#post-text')?.hasAttribute('inert')).toBe(true)
   clickButton(root, '补充文字')
   await flush()

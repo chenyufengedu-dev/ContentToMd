@@ -10,11 +10,15 @@ export interface ImportedFacts {
   keywords: string[]
 }
 
-/** 正文开头的一级标题当作标题，从正文里拿掉（标题由软件单独写） */
-export function takeLeadingTitle(body: string): { title: string; body: string } {
-  const match = /^\s*#[ \t]+(.+?)[ \t#]*(?:\r?\n|$)/.exec(body)
+/** 只认开头的一级标题。四格缩进是代码，结尾的井号前有空格才是标记。 */
+export function takeLeadingTitle(body: string, keepHeading = false): { title: string; body: string } {
+  const match = /^(?:[ \t]*\r?\n)* {0,3}#[ \t]+(.+)(?:\r?\n|$)/.exec(body)
   if (!match) return { title: '', body }
-  return { title: match[1].trim(), body: body.slice(match[0].length).replace(/^\s*\n/, '') }
+  const title = match[1]
+    .trim()
+    .replace(/[ \t]#+$/, '')
+    .trimEnd()
+  return { title, body: keepHeading ? body : body.slice(match[0].length).replace(/^\s*\n/, '') }
 }
 
 /** 本机图片：不是网址、data:、也不是收藏库根目录写法；Windows 盘符路径算本机 */

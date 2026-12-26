@@ -383,6 +383,13 @@ describe('previewText：从生成到一半的结果里取出可读的文字，�
 })
 
 describe('parseNoteBody', () => {
+  it('本地收藏保留和旧版图片提示相同的正文，不额外写入图片整理说明', () => {
+    const body = '> [!note] 仅根据图片整理。\n\n正文'
+    expect(parseNoteBody(body, '文字', '本地收藏').body).toBe(body)
+    expect(parseNoteBody(body, '图片', '本地收藏').body).toBe(body)
+    expect(parseNoteBody(body, '图片', '视觉收藏').body).toBe('正文')
+    expect(buildMarkdown({ ...draft, body: '正文' }, { ...meta, mode: '本地收藏' })).not.toContain('仅根据图片整理')
+  })
   const draft = parseAiResult(aiResult, domains)!.draft
   const meta = {
     domain: '为人处世',

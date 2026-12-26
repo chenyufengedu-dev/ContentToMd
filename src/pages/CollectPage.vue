@@ -29,6 +29,7 @@ import { resolvePrompts } from '../core/defaultPrompts'
 import {
   COST_MISSED,
   type Job,
+  localCollection,
   newImageJob,
   newJob,
   newTextJob,
@@ -113,6 +114,37 @@ const emit = defineEmits<{
 
 type Phase = 'drop' | 'processing' | 'failed' | 'confirm' | 'saved'
 const phase = ref<Phase>('drop')
+
+// 同收藏库视图和保留原视频选项一样，只在这台设备上记住用户的选择。
+const AI_CHOICE = 'collect-ai-enabled'
+const SKIP_LOCAL_NOTICE = 'collect-skip-local-notice'
+function preference(key: string) {
+  try {
+    const value = localStorage.getItem(key)
+    return value === '1' ? true : value === '0' ? false : undefined
+  } catch {
+    return undefined
+  }
+}
+function remember(key: string, enabled: boolean) {
+  try {
+    localStorage.setItem(key, enabled ? '1' : '0')
+  } catch {
+    // 浏览器不允许持久化时，仍保留本次会话的选择。
+  }
+}
+const configured = computed(() => Object.values(props.config.services).some(isServiceConfigured))
+const aiChoice = ref(preference(AI_CHOICE))
+const aiEnabled = computed({
+  get: () => aiChoice.value ?? configured.value,
+  set: (value: boolean) => {
+    aiChoice.value = value
+    remember(AI_CHOICE, value)
+  },
+})
+const askLocal = ref(false)
+const skipLocalNotice = ref(preference(SKIP_LOCAL_NOTICE) ?? false)
+const rememberLocal = ref(false)
 
 // ---------------- 投放区 ----------------
 const AUDIO = ['mp3', 'm4a', 'wav']
@@ -216,8 +248,9 @@ const hasMaterial = computed(() => !!file.value || images.value.length > 0)
 const hasPost = computed(() =>
   file.value ? !!mediaText.value.trim() : textFile.value?.type === '文字' && !!textFile.value.text.trim(),
 )
-const supportsPost = computed(() => hasMaterial.value && mode.value !== '提取内容')
+const supportsPost = computed(() => hasMaterial.value && (!aiEnabled.value || mode.value !== '提取内容'))
 const postHint = computed(() => {
+  if (!aiEnabled.value) return hasMaterial.value ? '输入或粘贴补充文字' : '输入或粘贴正文'
   if (images.value.length) return '粘贴帖子正文，AI 会结合图片一起整理。'
   if (fileType.value === '视频') return '粘贴帖子正文、视频简介等内容，AI 会结合这些文字一起整理。'
   if (fileType.value === '音频') return '粘贴节目简介等内容，AI 会结合这些文字一起整理。'
@@ -327,7 +360,8 @@ function accept(chosen: File[]) {
     return
   }
   // 自动选中的导入笔记，图片读出来后由 chooseImportMode 切回；正在开始或等确认时不动
-  const importLocked = importChosen.value && (importManual.value || starting.value || askImportImages.value)
+  const importLocked =
+    importChosen.value && ((aiEnabled.value && importManual.value) || starting.value || askImportImages.value)
   if (file.value || textFile.value?.type === '文档' || importLocked) {
     errors.value.push('已有文件，请先移除再添加图片。')
     return
@@ -557,6 +591,7 @@ function onSourceInput() {
 
 function onDrop(e: DragEvent) {
   dragging.value = false
+  if (askLocal.value || askImportImages.value || askLong.value) return
   const files = [...(e.dataTransfer?.files ?? [])]
   if (files.length && startNext()) accept(files)
 }
@@ -596,6 +631,7 @@ function onPaste(e: ClipboardEvent) {
     starting.value ||
     regionEditing.value !== null ||
     askLong.value ||
+    askLocal.value ||
     askClose.value ||
     askImportImages.value
   )
@@ -604,7 +640,7 @@ function onPaste(e: ClipboardEvent) {
   const files = [...(e.clipboardData?.files ?? [])]
   if (
     target instanceof Element &&
-    target.closest('input, textarea, [contenteditable=true]') &&
+    target.closest('input:not([type=checkbox]), textarea, [contenteditable=true]') &&
     !(target === postInput.value && files.some((f) => f.type.startsWith('image/')))
   )
     return
@@ -798,12 +834,12 @@ function modeHelp(m: Mode) {
       return '提炼结论和具体做法，保留关键条件和例外。' + (video ? '可结合视频画面补充细节。' : '')
   }
 }
-const isMarkdown = computed(
-  () => !images.value.length && !!textFile.value && /\.(md|markdown)$/i.test(textFile.value.name),
-)
+const markdownFile = computed(() => !!textFile.value && /\.(md|markdown)$/i.test(textFile.value.name))
+const isMarkdown = computed(() => !images.value.length && markdownFile.value)
 /** 导入笔记时正文里引用的本机图片：点「开始处理」时提示这些本地图片不会一并导入 */
 const preparedImport = shallowRef<{
   file: NonNullable<typeof textFile.value>
+  local: boolean
   note: Awaited<ReturnType<typeof prepareImportNote>>
   localImages: number
 }>()
@@ -813,8 +849,23 @@ const importImagesConfirmed = ref(false)
 function confirmImportWithoutImages() {
   askImportImages.value = false
   importImagesConfirmed.value = true
-  void start()
+  void start(true)
 }
+
+function continueLocal() {
+  askLocal.value = false
+  if (aiEnabled.value) return
+  if (rememberLocal.value) {
+    skipLocalNotice.value = true
+    remember(SKIP_LOCAL_NOTICE, true)
+  }
+  void start(true)
+}
+function configureFromNotice() {
+  askLocal.value = false
+  emit('goSettings', missingServices.value)
+}
+
 const modeLabel = computed(() => (importChosen.value ? '导入笔记' : mode.value))
 // 切换整理方式时保留各自的输入，避免把摘要要求带到原文或提取任务。
 const request = computed({
@@ -904,7 +955,13 @@ const soundFile = shallowRef<File>()
 let soundCheck: Promise<void> | undefined
 const visualVideo = computed(() => kind.value === '视频' && mode.value === '视觉收藏')
 const needsProbe = computed(() => {
-  if (!props.active || phase.value !== 'drop' || transcribed.value || (!visualVideo.value && !useFrames.value))
+  if (
+    !aiEnabled.value ||
+    !props.active ||
+    phase.value !== 'drop' ||
+    transcribed.value ||
+    (!visualVideo.value && !useFrames.value)
+  )
     return false
   return (
     !isServiceConfigured(props.config.services.asr) ||
@@ -946,7 +1003,8 @@ const requiredServices = computed<ServiceKind[]>(() => {
 const missingServices = computed(() =>
   requiredServices.value.filter((k) => !isServiceConfigured(props.config.services[k])),
 )
-const missingService = computed(() => missingServices.value[0] ?? null)
+const missingService = computed(() => (aiEnabled.value ? (missingServices.value[0] ?? null) : null))
+const blockedMedia = computed(() => !aiEnabled.value && (kind.value === '音频' || kind.value === '视频'))
 
 // ---------------- 处理 ----------------
 const error = ref<{ code?: ErrorCode; message: string; detail?: string } | null>(null)
@@ -981,11 +1039,13 @@ const summary = computed(() => {
 })
 
 const textLength = computed(() => (hasMaterial.value && !usePost.value ? 0 : postBody.value.length))
-const lengthNotice = computed(() => lengthProblem(importChosen.value ? '提取内容' : mode.value, textLength.value))
+const lengthNotice = computed(() =>
+  lengthProblem(!aiEnabled.value || importChosen.value ? '提取内容' : mode.value, textLength.value),
+)
 
 /** 内容比较长时的等待时间提示（不挡着开始） */
 const waitNotice = computed(() => {
-  if (importChosen.value || missingService.value) return null
+  if (!aiEnabled.value || importChosen.value || missingService.value) return null
   return images.value.length ? estimateImageWait(images.value.length) : estimateWait(mode.value, textLength.value)
 })
 /** 设置里填过价格才估得出来 */
@@ -999,7 +1059,66 @@ const longCost = computed(() => {
 const askLong = ref(false)
 let longOk = false
 const starting = ref(false)
-async function start() {
+// 两种入口共用同一次 Markdown 解析和缺图检查。切换文件或方式后丢弃旧结果。
+async function prepareMarkdown(current: NonNullable<typeof textFile.value>, local: boolean) {
+  starting.value = true
+  const stale = () =>
+    textFile.value !== current ||
+    local === aiEnabled.value ||
+    (!local && !importChosen.value) ||
+    phase.value !== 'drop' ||
+    disposed
+  try {
+    if (preparedImport.value?.file !== current || preparedImport.value.local !== local) {
+      const note = await prepareImportNote(current.name, current.text, local)
+      if (stale()) return
+      preparedImport.value = { file: current, local, note, localImages: localImagePaths(note.body).length }
+    }
+    const { note, localImages } = preparedImport.value
+    if (localImages && !importImagesConfirmed.value) {
+      askImportImages.value = true
+      return
+    }
+    if (!source.value.trim() && note.source) source.value = note.source
+    return note
+  } catch (e) {
+    if (!stale()) errors.value.push(importFailed(current.name, typeof e === 'string' ? e : describeError(e).message))
+  } finally {
+    starting.value = false
+  }
+}
+
+function hiddenPost() {
+  return !usePost.value && (postOpen.value || hasPost.value)
+    ? { text: postBody.value, enabled: postOpen.value }
+    : undefined
+}
+
+function confirmLocal(note?: Awaited<ReturnType<typeof prepareImportNote>>) {
+  const type = kind.value
+  if (aiEnabled.value || (type !== '文字' && type !== '文档' && type !== '图片')) return
+  const input = textFile.value
+  const pictures = images.value.length ? images.value.map((x) => x.file) : undefined
+  const local = localCollection({
+    type,
+    fileName: pictures?.[0].name ?? input?.name ?? PASTED_TEXT,
+    text: pictures && !usePost.value ? '' : (note?.body ?? input?.text ?? ''),
+    pictures,
+    imported: note?.facts,
+  })
+  if (pictures) local.postDraft = hiddenPost()
+  local.source = source.value.trim()
+  local.platform = share.value?.platform ?? ''
+  local.author = share.value?.author || note?.author || ''
+  local.shareText = share.value?.raw
+  local.collection = collectionSnapshot(props.config)
+  job.value = local
+  phase.value = 'confirm'
+  keepDraft(true)
+  void refreshTags()
+}
+
+async function start(localConfirmed = false) {
   if (
     loadingDraft.value ||
     draftReadError.value ||
@@ -1007,11 +1126,28 @@ async function start() {
     starting.value ||
     readingPost.value ||
     !hasContent.value ||
+    blockedMedia.value ||
+    askLocal.value ||
+    askImportImages.value ||
+    askLong.value ||
     missingService.value ||
     lengthNotice.value ||
     phase.value !== 'drop'
   )
     return
+  if (!aiEnabled.value) {
+    cancelImport()
+    if (!configured.value && !skipLocalNotice.value && !localConfirmed) {
+      rememberLocal.value = false
+      askLocal.value = true
+      return
+    }
+    if (textFile.value && markdownFile.value && (!images.value.length || usePost.value)) {
+      const note = await prepareMarkdown(textFile.value, true)
+      if (note) confirmLocal(note)
+    } else confirmLocal()
+    return
+  }
   // 用户刚打开画面分析就点开始时，复用正在进行的短检测，避免抢先进入整段解码。
   if (soundCheck) {
     const check = soundCheck
@@ -1032,30 +1168,11 @@ async function start() {
   const same = job.value && (importChosen.value ? job.value.mode === '导入笔记' : job.value.mode === mode.value)
   if (!same && importChosen.value && textFile.value) {
     const current = textFile.value
-    starting.value = true
-    const stale = () => textFile.value !== current || !importChosen.value || phase.value !== 'drop' || disposed
-    try {
-      if (preparedImport.value?.file !== current) {
-        const note = await prepareImportNote(current.name, current.text)
-        if (stale()) return
-        preparedImport.value = { file: current, note, localImages: localImagePaths(note.body).length }
-      }
-      const { note, localImages } = preparedImport.value
-      if (localImages && !importImagesConfirmed.value) {
-        askImportImages.value = true
-        return
-      }
-      const imported = newTextJob(current.name, note.body, '导入笔记')
-      Object.assign(imported, { imported: note.facts, author: note.author })
-      if (!source.value.trim() && note.source) source.value = note.source
-      job.value = reactive(imported) as Job
-    } catch (e) {
-      if (stale()) return
-      errors.value.push(importFailed(current.name, typeof e === 'string' ? e : describeError(e).message))
-      return
-    } finally {
-      starting.value = false
-    }
+    const note = await prepareMarkdown(current, false)
+    if (!note) return
+    const imported = newTextJob(current.name, note.body, '导入笔记')
+    Object.assign(imported, { imported: note.facts, author: note.author })
+    job.value = reactive(imported) as Job
   } else if (!same && !hasTranscriptProgress.value) {
     job.value = reactive(
       images.value.length
@@ -1070,12 +1187,7 @@ async function start() {
   }
   const current = job.value!
   if (file.value) current.mediaIdentity = { size: file.value.size, lastModified: file.value.lastModified }
-  if (current.images || file.value) {
-    current.postDraft =
-      !usePost.value && (postOpen.value || hasPost.value)
-        ? { text: postBody.value, enabled: postOpen.value }
-        : undefined
-  }
+  if (current.images || file.value) current.postDraft = hiddenPost()
   const input = {
     mode: importChosen.value ? current.mode : mode.value,
     ...(current.images ? { transcript: usePost.value ? postBody.value : '' } : {}),
@@ -1115,7 +1227,7 @@ async function start() {
 const customPromptFailed = ref(false)
 
 async function run(useDefault = false) {
-  if (!job.value || phase.value === 'processing') return
+  if (!aiEnabled.value || !job.value || job.value.mode === '本地收藏' || phase.value === 'processing') return
   const mode = job.value.mode
   const prompts = useDefault ? props.prompts : resolvePrompts(props.prompts, props.config)
   const custom = mode !== '导入笔记' && prompts[mode] !== props.prompts[mode]
@@ -1249,9 +1361,18 @@ const draftReadError = ref(false)
 const waitingForMedia = ref(false)
 const pendingDraft = shallowRef<{ data: DraftData; files: Record<string, Blob> } | null>(null)
 const confirmingDrop = ref(false)
+const restoredDraft = computed(() => {
+  const d = pendingDraft.value
+  return d && fromDraft(d.data, d.files)
+})
+// 未完成的整理仍使用原来的服务和材料，不能静默转成本地任务或丢掉已有的转写。
+const draftNeedsAi = computed(() => {
+  const r = restoredDraft.value
+  return !aiEnabled.value && !!r && !r.job.partial && !r.organized
+})
 const draftLabel = computed(() => {
-  if (!pendingDraft.value) return ''
-  const r = fromDraft(pendingDraft.value.data, pendingDraft.value.files)
+  const r = restoredDraft.value
+  if (!r) return ''
   if (r.job.partial) return `${r.job.partial.draft.title}（笔记已保存，图片待补存）`
   const state = r.atConfirm ? '整理完成，尚未保存' : r.needsFile ? '需要重新导入原文件' : '处理尚未完成'
   return `${r.job.fileName}（${state}）`
@@ -1259,9 +1380,8 @@ const draftLabel = computed(() => {
 
 /** 继续：整理完的回确认页；没整理完的接着处理（已完成的步骤不重做）；音视频没转写完要重新放入原文件 */
 async function resumeDraft(media?: File) {
-  const d = pendingDraft.value
-  if (!d) return
-  const { job: j, needsFile, atConfirm } = fromDraft(d.data, d.files)
+  if (!restoredDraft.value || draftNeedsAi.value) return
+  const { job: j, needsFile, organized } = restoredDraft.value
   confirmingDrop.value = false
   if (j.partial) {
     if (j.partial.root !== notesRoot(props.config)) {
@@ -1292,7 +1412,7 @@ async function resumeDraft(media?: File) {
   pendingDraft.value = null
   clearContent(true)
   if (j.mode === '导入笔记') chooseImport()
-  else chooseMode(j.mode)
+  else if (j.mode !== '本地收藏') chooseMode(j.mode)
   source.value = j.source ?? ''
   share.value =
     j.platform || j.author || j.shareText
@@ -1325,7 +1445,7 @@ async function resumeDraft(media?: File) {
   // 老版本的完成稿没有原库记录，首次保存前需手动选择。
   j.collection ??= j.draft ? { root: '', domains: [] } : collectionSnapshot(props.config)
   const restored = job.value
-  phase.value = atConfirm || (media && j.draft && j.steps.every((step) => step.status === 'done')) ? 'confirm' : 'drop'
+  phase.value = organized ? 'confirm' : 'drop'
   starting.value = true
   await refreshTags()
   starting.value = false
@@ -1544,7 +1664,7 @@ onBeforeUnmount(() => {
         @retry="run()"
         @retry-default="run(true)"
         @use-original="saveOriginal"
-        @edit-prompt="job.mode !== '导入笔记' && emit('editPrompt', job.mode)"
+        @edit-prompt="job.mode !== '导入笔记' && job.mode !== '本地收藏' && emit('editPrompt', job.mode)"
         @back="backToEdit"
         @go-settings="emit('goSettings')"
       />
@@ -1571,7 +1691,9 @@ onBeforeUnmount(() => {
           >
             {{ confirmingDrop ? '确认放弃' : '放弃草稿' }}
           </button>
-          <button v-press="'tactile'" class="primary small" @click="resumeDraft()">继续</button>
+          <button v-press="'tactile'" class="primary small" :disabled="draftNeedsAi" @click="resumeDraft()">
+            继续
+          </button>
         </div>
         <div v-import-size="`${kind}:${images.length}:${postOpen}`">
           <template v-if="images.length">
@@ -1587,24 +1709,33 @@ onBeforeUnmount(() => {
                     'insert-after': sorting?.target?.index === i && sorting.target.after,
                   }"
                 >
+                  <img
+                    v-if="!aiEnabled && images.length === 1"
+                    class="thumb thumb-region"
+                    :src="img.url"
+                    :alt="img.file.name"
+                    draggable="false"
+                  />
                   <button
+                    v-else
                     type="button"
-                    class="thumb thumb-region zoom-thumb"
+                    class="thumb thumb-region"
+                    :class="{ 'zoom-thumb': aiEnabled }"
                     draggable="false"
                     :title="
                       images.length > 1
                         ? `拖动或按 ${shortcutLabel('Alt+←')} / ${shortcutLabel('Alt+→')} 调整顺序`
                         : undefined
                     "
-                    :aria-label="`框选第 ${i + 1} 张的识别范围`"
+                    :aria-label="aiEnabled ? `框选第 ${i + 1} 张的识别范围` : img.file.name"
                     @pointerdown="!starting && startSort($event, i)"
                     @keydown.alt.left.prevent="moveImage(i, i - 1, $event.currentTarget)"
                     @keydown.alt.right.prevent="moveImage(i, i + 1, $event.currentTarget)"
-                    @click="!afterDrag($event) && (regionEditing = i)"
+                    @click="aiEnabled && !afterDrag($event) && (regionEditing = i)"
                   >
                     <img :src="img.url" :alt="img.file.name" draggable="false" />
                     <span v-if="images.length > 1" class="thumb-number" aria-hidden="true">{{ i + 1 }}</span>
-                    <span v-if="img.region" class="region-mark">已框选</span>
+                    <span v-if="aiEnabled && img.region" class="region-mark">已框选</span>
                   </button>
                   <button
                     v-press="'icon'"
@@ -1653,7 +1784,7 @@ onBeforeUnmount(() => {
               >
             </span>
             <button
-              v-if="textFile?.type === '文字' && !(importChosen && importManual)"
+              v-if="textFile?.type === '文字' && !(aiEnabled && importChosen && importManual)"
               v-press
               class="link"
               :disabled="starting"
@@ -1689,7 +1820,10 @@ onBeforeUnmount(() => {
           </div>
           <div v-if="hasMaterial && (images.length || !postOpen)" class="material-tools">
             <p v-if="images.length" class="hint">
-              {{ images.length > 1 ? '拖动排序，点击可框选范围。' : '点击图片可框选处理范围。' }}
+              <template v-if="aiEnabled">{{
+                images.length > 1 ? '拖动排序，点击可框选范围。' : '点击图片可框选处理范围。'
+              }}</template>
+              <template v-else-if="images.length > 1">拖动排序。</template>
               <span v-if="images.length > 1" class="merge-hint"
                 >这些图片将合并为一篇笔记，不相关的内容请分开导入。</span
               >
@@ -1813,56 +1947,74 @@ onBeforeUnmount(() => {
           <button v-press class="link" @click="restoreShareText">还原分享文字</button>
         </p>
 
-        <div class="field">
-          <span class="field-label"
-            >整理方式<span class="mode-summary" aria-live="polite">{{ modeSummary }}</span></span
-          >
-          <div ref="modeGroup" class="modes">
-            <button
-              v-for="m in visibleModes"
-              :key="m"
-              v-press
-              class="mode"
-              :class="{ on: mode === m && !importChosen }"
-              :aria-pressed="mode === m && !importChosen"
-              :title="modeHelp(m)"
-              @click="chooseMode(m)"
-            >
-              <component :is="MODE_ICONS[m]" :size="17" aria-hidden="true" />{{ m }}
-            </button>
-            <button
-              v-if="isMarkdown"
-              v-press
-              class="mode"
-              :class="{ on: importChosen }"
-              :aria-pressed="importChosen"
-              title="导入你写好的笔记：正文不改，只补标签和摘要"
-              @click="chooseImport"
-            >
-              <ImportNote :size="17" aria-hidden="true" />导入笔记
-            </button>
-          </div>
-          <div v-if="fileType === '视频'" class="frame-row">
-            <label
-              v-if="supportsFrames"
-              class="frame-option"
-              title="自动选取视频中的关键画面，帮助 AI 理解视频内容，补充语音中没有提到的信息。"
-            >
-              <input v-model="includeFrames" type="checkbox" role="switch" :disabled="starting" />
-              结合视频画面整理
-            </label>
-          </div>
-        </div>
-
-        <label v-if="requestHint" class="field">
-          <span class="field-label"
-            >{{ transcriptOnly ? '标题与分段要求' : '本次要求' }}<span class="optional"> 选填</span></span
-          >
-          <span class="input textarea">
-            <textarea v-model="request" rows="2" :maxlength="REQUEST_MAX" :placeholder="requestHint" />
-            <span class="count">{{ request.length }}/{{ REQUEST_MAX }}</span>
-          </span>
+        <label class="ai-option">
+          AI 整理
+          <input
+            v-model="aiEnabled"
+            aria-label="AI 整理"
+            type="checkbox"
+            role="switch"
+            :disabled="starting"
+            aria-controls="ai-options"
+          />
         </label>
+        <p v-if="blockedMedia || draftNeedsAi" role="status" class="notice">
+          <CircleAlert :size="15" aria-hidden="true" />
+          <span v-if="draftNeedsAi">继续处理草稿需要开启 AI 整理。</span>
+          <span v-else>整理{{ kind }}需要开启 AI 整理。</span>
+        </p>
+        <div id="ai-options" v-import-size="String(aiEnabled)" class="ai-options" :inert="aiEnabled ? undefined : true">
+          <div class="ai-mode-group">
+            <span class="field-label"
+              >整理方式<span class="mode-summary" aria-live="polite">{{ modeSummary }}</span></span
+            >
+            <div ref="modeGroup" class="modes">
+              <button
+                v-for="m in visibleModes"
+                :key="m"
+                v-press
+                class="mode"
+                :class="{ on: mode === m && !importChosen }"
+                :aria-pressed="mode === m && !importChosen"
+                :title="modeHelp(m)"
+                @click="chooseMode(m)"
+              >
+                <component :is="MODE_ICONS[m]" :size="17" aria-hidden="true" />{{ m }}
+              </button>
+              <button
+                v-if="isMarkdown"
+                v-press
+                class="mode"
+                :class="{ on: importChosen }"
+                :aria-pressed="importChosen"
+                title="导入你写好的笔记：正文不改，只补标签和摘要"
+                @click="chooseImport"
+              >
+                <ImportNote :size="17" aria-hidden="true" />导入笔记
+              </button>
+            </div>
+            <div v-if="fileType === '视频'" class="frame-row">
+              <label
+                v-if="supportsFrames"
+                class="frame-option"
+                title="自动选取视频中的关键画面，帮助 AI 理解视频内容，补充语音中没有提到的信息。"
+              >
+                <input v-model="includeFrames" type="checkbox" role="switch" :disabled="starting" />
+                结合视频画面整理
+              </label>
+            </div>
+          </div>
+
+          <label v-if="requestHint" class="field">
+            <span class="field-label"
+              >{{ transcriptOnly ? '标题与分段要求' : '本次要求' }}<span class="optional"> 选填</span></span
+            >
+            <span class="input textarea">
+              <textarea v-model="request" rows="2" :maxlength="REQUEST_MAX" :placeholder="requestHint" />
+              <span class="count">{{ request.length }}/{{ REQUEST_MAX }}</span>
+            </span>
+          </label>
+        </div>
       </div>
       <div class="form-footer">
         <p v-if="lengthNotice" class="notice">
@@ -1885,19 +2037,35 @@ onBeforeUnmount(() => {
               starting ||
               readingPost ||
               !hasContent ||
+              blockedMedia ||
               (!missingService && !!lengthNotice)
             "
             @click="missingService ? emit('goSettings', missingServices) : start()"
           >
             <template v-if="missingService && hasContent">去配置服务</template>
             <template v-else
-              >开始处理 <span class="muted-on-primary kbd">{{ collectShortcut }}</span></template
+              >{{ aiEnabled ? '开始处理' : '下一步' }}
+              <span class="muted-on-primary kbd">{{ collectShortcut }}</span></template
             >
           </button>
         </div>
       </div>
     </main>
   </div>
+  <NoticeDialog
+    v-if="askLocal"
+    title="未配置 AI 服务"
+    cancel-text="去配置服务"
+    ok-text="继续收藏"
+    dismiss-to-neutral
+    focus-ok
+    @neutral="askLocal = false"
+    @cancel="configureFromNotice"
+    @ok="continueLocal"
+  >
+    <p>本次仅保留原始内容，不进行 AI 整理。</p>
+    <label class="remember-local"><input v-model="rememberLocal" type="checkbox" />下次不再提示</label>
+  </NoticeDialog>
   <NoticeDialog
     v-if="askImportImages"
     title="本地图片无法导入"
@@ -2379,19 +2547,32 @@ video.thumb {
 .post-panel.standalone .field {
   margin-top: 0;
 }
+.ai-mode-group {
+  margin-top: var(--sp-2);
+}
 .frame-row {
   margin-top: var(--sp-2);
   min-height: var(--sp-6);
 }
+.ai-option {
+  margin-top: var(--field-gap);
+  justify-content: space-between;
+  font-size: var(--fs-sm);
+  color: var(--fg-strong);
+  font-weight: var(--fw-heading);
+}
 .frame-option {
   width: fit-content;
+}
+.ai-option,
+.frame-option {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
   min-height: var(--sp-6);
   cursor: pointer;
 }
-.frame-option input {
+:is(.frame-option, .ai-option) input {
   appearance: none;
   margin: 0;
   width: 32px;
@@ -2401,7 +2582,7 @@ video.thumb {
   border-radius: var(--sp-5);
   cursor: inherit;
 }
-.frame-option input::before {
+:is(.frame-option, .ai-option) input::before {
   content: '';
   display: block;
   width: 14px;
@@ -2409,20 +2590,33 @@ video.thumb {
   border-radius: 50%;
   background: var(--card);
 }
-.frame-option input:checked {
+:is(.frame-option, .ai-option) input:checked {
   background: var(--accent);
 }
-.frame-option input:checked::before {
+:is(.frame-option, .ai-option) input:checked::before {
   transform: translateX(100%);
 }
 @media (prefers-reduced-motion: no-preference) {
-  .frame-option input::before {
+  :is(.frame-option, .ai-option) input::before {
     transition: transform 150ms ease;
   }
 }
+.remember-local {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  margin-top: var(--sp-3);
+  cursor: pointer;
+}
+.remember-local input {
+  margin: 0;
+  accent-color: var(--accent);
+}
+.ai-options,
 .post-panel {
   display: flow-root;
 }
+.ai-options[inert],
 .post-panel[inert] {
   height: 0;
   overflow: clip;
