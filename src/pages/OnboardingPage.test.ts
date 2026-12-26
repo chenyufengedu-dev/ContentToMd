@@ -81,6 +81,23 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
+it('三步引导说明可直接收藏，配置 AI 可跳过且费用由服务商收取', async () => {
+  expect(document.querySelectorAll('.progress li')).toHaveLength(3)
+  expect(document.querySelector('.intro')?.textContent).toContain('直接收藏文字、图片和文档')
+  await click('开始')
+  await vi.advanceTimersByTimeAsync(40)
+  expect(document.querySelector('h1')?.textContent).toBe('笔记存在哪里')
+  await click('下一步')
+  await vi.advanceTimersByTimeAsync(40)
+  expect(document.querySelector('h1')?.textContent).toBe('连接 AI（选填）')
+  expect(document.querySelector('[aria-current="step"]')?.textContent).toContain('连接 AI（选填）')
+  expect(document.querySelector('.services .subtitle')?.textContent).toBe(
+    '暂时跳过也可以收藏文字、图片和文档。使用 AI 整理时，费用由服务商收取。',
+  )
+  expect(document.querySelector('.finish-action')?.textContent?.trim()).toBe('暂时跳过')
+  expect(testService).not.toHaveBeenCalled()
+})
+
 it('未选目录直接跳过使用默认目录，仍写欢迎笔记，不保存密钥', async () => {
   await click('暂时跳过')
   await settle()
@@ -91,6 +108,14 @@ it('未选目录直接跳过使用默认目录，仍写欢迎笔记，不保存�
   expect(done).toHaveBeenCalledWith(saved, '其他/欢迎使用 ContentToMd.md')
   expect(testService).not.toHaveBeenCalled()
   expect(writeNote).toHaveBeenCalledTimes(1)
+  const content = vi.mocked(writeNote).mock.calls[0][3]
+  expect(content).toMatch(/^mode: 本地收藏$/m)
+  expect(content).toMatch(/「新增」.*粘贴[\s\S]*「AI 整理」.*「下一步」.*「继续收藏」[\s\S]*「保存」/)
+  expect(content).toContain('本地收藏不产生 AI 服务费用')
+  expect(content).toMatch(/本地收藏.*原图/)
+  expect(content).toMatch(/视觉收藏.*手动截取.*结合视频画面整理/)
+  expect(content).toMatch(/提取内容.*图片.*文字.*视频/)
+  expect(content).toMatch(/导入笔记.*Markdown.*正文.*标签/)
 })
 
 it('只有默认收藏库提示自动创建，确认时请求创建默认目录', async () => {
@@ -194,6 +219,7 @@ it('文字和图片通过即可完成，音视频选填；实际保存所选服�
   expect(domain).toBe('其他')
   expect(title).toBe('欢迎使用 ContentToMd')
   expect(content).toContain('title: "欢迎使用 ContentToMd"')
+  expect(content).toMatch(/^mode: 本地收藏$/m)
   expect(content).toContain('原文精修')
   expect(content).toContain('要点提炼')
   expect(content).toContain('视觉收藏')

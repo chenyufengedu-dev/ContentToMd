@@ -50,6 +50,7 @@ const emit = defineEmits<{ done: [config: Config, welcomePath?: string]; progres
 // 上次中途关掉时的位置和已选的文件夹
 const last = props.progress
 const saving = ref(false)
+const CONNECT_AI_TITLE = '连接 AI（选填）'
 const APPLICATION_STEPS = '注册登录 → 充值几元 → 创建密钥并复制'
 const saveError = ref('')
 const defaultFolder = ref('')
@@ -444,7 +445,7 @@ async function chooseVault(path: string) {
         <div class="guide-sheet">
           <ol v-if="!result" class="progress" aria-label="引导进度">
             <li
-              v-for="(title, i) in ['欢迎', '保存位置', '连接 AI']"
+              v-for="(title, i) in ['欢迎', '保存位置', CONNECT_AI_TITLE]"
               :key="title"
               :class="{ current: step === i }"
               :aria-current="step === i ? 'step' : undefined"
@@ -491,7 +492,7 @@ async function chooseVault(path: string) {
               <div v-if="step === 0" key="welcome" class="welcome">
                 <h1 ref="heading" tabindex="-1" class="eyebrow">开始使用 / 01</h1>
                 <OnboardingBrand />
-                <p class="intro">把视频、截图、文档放进来，AI 整理成 Markdown 笔记。</p>
+                <p class="intro">直接收藏文字、图片和文档，也能用 AI 把音视频整理成笔记。</p>
               </div>
               <div v-else-if="step === 1" key="location" class="location">
                 <p class="eyebrow">开始使用 / 02</p>
@@ -578,8 +579,8 @@ async function chooseVault(path: string) {
               </div>
               <div v-else key="services" class="services">
                 <p class="eyebrow">开始使用 / 03</p>
-                <h1 ref="heading" tabindex="-1">连接 AI</h1>
-                <p class="subtitle">使用你自己的 AI 服务，费用由服务商收取。</p>
+                <h1 ref="heading" tabindex="-1">{{ CONNECT_AI_TITLE }}</h1>
+                <p class="subtitle">暂时跳过也可以收藏文字、图片和文档。使用 AI 整理时，费用由服务商收取。</p>
                 <div class="mode-switch" role="tablist" aria-label="AI 配置方式" @keydown="onModeKey">
                   <span class="mode-thumb" :style="{ '--i': aiMode === 'recommended' ? 0 : 1 }" aria-hidden="true" />
                   <button
