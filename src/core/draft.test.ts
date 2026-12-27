@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { fromDraft, toDraft } from './draft'
-import { newImageJob, newJob, newTextJob } from './pipeline'
+import { newFrameJob, newImageJob, newJob, newTextJob } from './pipeline'
 
 const note = {
   title: '标题',
@@ -13,6 +13,16 @@ const note = {
 }
 
 describe('草稿（F10）', () => {
+  it('仅分析画面的任务未完需重选视频，整理完成后可直接恢复笔记且不补做转写', () => {
+    const job = newFrameJob('演示.mp4', '要点提炼')
+    expect(fromDraft(toDraft(job).data, {}).needsFile).toBe(true)
+    job.draft = note
+    job.frameTimes = [2]
+    job.steps[0].status = 'done'
+    const back = fromDraft(toDraft(job).data, {})
+    expect(back.atConfirm).toBe(true)
+    expect(back.job.steps).toEqual([{ id: 'organize', status: 'done' }])
+  })
   it('已转写草稿保留字词偏移，不保存音频，旧草稿不补时间', () => {
     const job = newJob('分享.m4a', '音频', '要点提炼')
     job.transcript = '这是原文。'

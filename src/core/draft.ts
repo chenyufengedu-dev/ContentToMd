@@ -4,7 +4,7 @@
 
 import { hasSpeech } from './audio'
 import type { NoteRecovery, RecoveryAsset } from './noteRecovery'
-import type { Job, JobImage, StepState } from './pipeline'
+import { isFrameJob, type Job, type JobImage, type StepState } from './pipeline'
 
 export const DRAFT_JSON = 'draft.json'
 
@@ -95,14 +95,14 @@ export function fromDraft(
   if (job.images && !organized) job.steps.forEach((s) => (s.status = 'pending'))
   // 音视频：未完成的画面整理需要重选视频；没转写完时提取声音的结果也没存，要从头来
   const media = job.type === '音频' || job.type === '视频'
-  const transcribed = job.steps.find((s) => s.id === 'transcribe')?.status === 'done'
-  if (media && !transcribed) job.steps.forEach((s) => (s.status = 'pending'))
+  const needsAudio = media && !isFrameJob(job) && !job.steps.some((s) => s.id === 'transcribe' && s.status === 'done')
+  if (needsAudio) job.steps.forEach((s) => (s.status = 'pending'))
   // 没有可用口播时，恢复后允许重新选择画面处理方式。
   const needsPicture = job.mode !== '视觉收藏' && !hasSpeech(job.transcript ?? '')
   const needsVideo =
     job.type === '视频' &&
-    ((!organized && (job.frameTimes !== undefined || needsPicture)) ||
+    ((!organized && (isFrameJob(job) || job.frameTimes !== undefined || needsPicture)) ||
       (job.mode === '视觉收藏' && job.transcript === ''))
-  const needsFile = media && (!transcribed || needsVideo)
+  const needsFile = needsAudio || needsVideo
   return { job, needsFile, organized, atConfirm: organized && !needsFile }
 }

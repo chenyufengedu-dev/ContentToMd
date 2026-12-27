@@ -187,6 +187,22 @@ export function newJob(fileName: string, type: SourceType, mode: Mode): Job {
   return { fileName, type, mode, steps: ids.map((id) => ({ id, status: 'pending' })) }
 }
 
+/** 本次只分析画面。任务里不安排取声或转写，重试时也不会因配置变化而补做。 */
+export function newFrameJob(fileName: string, mode: FrameMode): Job {
+  return {
+    fileName,
+    type: '视频',
+    mode,
+    steps: [{ id: 'organize', status: 'pending' }],
+    transcript: '',
+    frameTimes: [],
+  }
+}
+
+export function isFrameJob(job: Job) {
+  return job.type === '视频' && job.steps.length === 1 && job.steps[0].id === 'organize'
+}
+
 /** MD / TXT（F07）、PDF / Word（F15、F16，type 为“文档”）：放入时已经解出文字，只剩整理一步；文字放在 transcript，确认页的原文对照照常用 */
 export function newTextJob(fileName: string, text: string, mode: NoteMode, type: SourceType = '文字'): Job {
   return { fileName, type, mode, steps: [{ id: 'organize', status: 'pending' }], transcript: text }
@@ -424,7 +440,8 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
 
   async transcribe(job, ctx, step) {
     const chunks = job.wavChunks!
-    if ((isVisualVideo(job) || frameReader(job, ctx)) && chunks.length && !isServiceConfigured(ctx.config.services.asr))
+    // 草稿续做或失败重试时，用户可能已经移除密钥。
+    if (chunks.length > (job.transcribedChunks?.length ?? 0) && !isServiceConfigured(ctx.config.services.asr))
       throw new AppError('auth', '请先在设置中配置语音转写服务。')
     if (isVisualVideo(job) && !frameReader(job, ctx) && chunks.length && !isServiceConfigured(ctx.config.services.text))
       throw new AppError('auth', '请先在设置中配置文字整理服务。')
@@ -490,6 +507,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
     if (job.mode === '本地收藏') return
     const images = job.images
     const reader = frameReader(job, ctx)
+    if (isFrameJob(job) && !reader) throw new AppError('rejected', '请返回重新选择视频画面。')
     const supplement = mediaSupplement(job)
     if (!images && job.mode !== '导入笔记' && job.mode !== '提取内容') {
       const problem = lengthProblem(job.mode, (job.transcript?.length ?? 0) + supplement.length)
@@ -517,6 +535,8 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
         system = buildSystemPrompt(framePrompts, job.mode, ctx.config.domains, ctx.existingTags) + frameRules
       }
     }
+    if (!frames.length && isFrameJob(job) && !isVisualVideo(job))
+      throw new AppError('no_speech', '未选到可用画面。可返回选择「视觉收藏」，手动截取画面。')
     if (
       !frames.length &&
       (job.type === '视频' || job.type === '音频') &&
@@ -768,6 +788,7 @@ function imageMessage(images: JobImage[], extra: { shareText?: string; request?:
 
 // 只有分段音频才有可靠的粗略时间。标记只给看图服务，原文对照与导出不受影响。
 function videoSpeech(job: Job) {
+  if (isFrameJob(job)) return '本次未转写语音。'
   const text = job.transcript ?? ''
   if (!text) return '无口播'
   const starts = job.transcriptOffsets

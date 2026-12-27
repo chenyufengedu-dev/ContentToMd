@@ -957,6 +957,80 @@ it('重开提取内容笔记时右侧仍显示两张原图，没有识别初稿�
   expect(panel.textContent).not.toContain('没有识别到文字')
 })
 
+it('没有时间戳时仍能手动回听，播放失败后只提示可阅读', async () => {
+  const view = await mount(
+    '节选',
+    false,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '要点提炼',
+    '音频',
+    '录音原话。',
+    undefined,
+    new File(['x'], '例子.mp3'),
+  )
+  const player = view.root.querySelector('audio')!
+  Object.defineProperty(player, 'duration', { value: 30 })
+  player.dispatchEvent(new Event('loadedmetadata'))
+  await view.flush()
+  expect(view.root.querySelector('.transcript-head')?.textContent).toContain(
+    '本次转写没有可用时间戳，可拖动进度条回听。',
+  )
+  expect(view.root.querySelector('[aria-label="音频进度"]')).not.toBeNull()
+  expect(view.root.querySelector('.follow')).toBeNull()
+  player.dispatchEvent(new Event('error'))
+  await view.flush()
+  expect(view.root.querySelector('.transcript-head')?.textContent).toContain('无法播放原文件，仍可阅读转写稿。')
+  expect(view.root.querySelector('.transcript-scroll')?.textContent).toContain('录音原话。')
+})
+
+it.each([true, false])('有转写但没有原媒体时说明不能回听，保留对照内容（重开 %s）', async (editing) => {
+  const { root } = await mount('节选', editing, undefined, undefined, undefined, '', '要点提炼', '音频', '录音原话。')
+  expect(root.querySelector('.panel .hint')?.textContent).toContain('没有原文件，无法回听。')
+  expect(root.querySelector('.panel .text')?.textContent).toContain('录音原话。')
+})
+
+it('重开笔记保留了原视频时，不误报原文件缺失', async () => {
+  const { root } = await mount(
+    '节选',
+    true,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '要点提炼',
+    '视频',
+    '录像原话。',
+    undefined,
+    undefined,
+    '附件/原视频.mp4',
+  )
+  expect(root.querySelector('.panel .hint')?.textContent).not.toContain('没有原文件')
+})
+
+it('仅有视频画面时说明未生成转写稿，不显示回听按钮', async () => {
+  const { root } = await mount(
+    '介绍界面',
+    false,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '要点提炼',
+    '视频',
+    '',
+    undefined,
+    new File(['x'], '演示.mp4'),
+    undefined,
+    undefined,
+    [2],
+  )
+  expect(root.querySelector('.video-status')?.textContent).toContain('本次仅分析视频画面，未生成转写稿。')
+  expect(root.querySelector('.follow')).toBeNull()
+})
+
 it.each(['视频', '音频'] as const)('%s确认页按句跟随，点击词回放，属性暂停而切换画面不断播', async (type) => {
   const file = new File(['x'], '样例', { type: type === '视频' ? 'video/mp4' : 'audio/mpeg' })
   const view = await mount(
@@ -996,6 +1070,7 @@ it.each(['视频', '音频'] as const)('%s确认页按句跟随，点击词回�
   const tab = (name: string) =>
     [...root.querySelectorAll<HTMLButtonElement>('.tab')].find((b) => b.textContent?.trim() === name)!
   expect(tab('转写稿').getAttribute('aria-selected')).toBe('true')
+  expect(root.querySelector('.transcript-head')?.textContent).not.toContain('没有可用时间戳')
   const player = root.querySelector<HTMLMediaElement>(type === '视频' ? 'video' : 'audio')!
   const play = vi.spyOn(player, 'play').mockResolvedValue()
   const pause = vi.spyOn(player, 'pause').mockImplementation(() => {})

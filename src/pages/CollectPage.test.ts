@@ -10,7 +10,7 @@ import { readDocx, readPdf } from '../core/docText'
 import * as audioProbe from '../core/audio'
 import * as videoFrames from '../core/videoFrames'
 import { toDraft } from '../core/draft'
-import { newJob, newTextJob, runJob } from '../core/pipeline'
+import { newFrameJob, newJob, newTextJob, runJob } from '../core/pipeline'
 import {
   clearDraft,
   saveDraft,
@@ -443,7 +443,7 @@ it('隐藏页有未处理内容时，先请求App显示新增页，再显示关�
 it.each([
   ['测试.txt', '尚未配置文字整理服务，请先完成配置。', ['text']],
   ['测试.png', '尚未配置看图理解服务，请先完成配置。', ['vision']],
-  ['测试.mp3', '尚未配置语音转写服务，请先完成配置。', ['asr', 'text']],
+  ['测试.mp3', '未配置语音转写，无法生成转写稿。', ['asr', 'text']],
 ] as const)('缺少服务时%s显示设置主按钮，点击跳转而快捷键不触发', async (fileName, message, missing) => {
   const { root, pick, config, goSettings } = await mount()
   config.services.text.apiKey = ''
@@ -1593,6 +1593,146 @@ it('视频画面默认关闭，只在支持的方式下出现，换文件后重�
   expect(toggle()?.checked).toBe(false)
 })
 
+it('视频缺转写时可以只选画面，选择和撤销都不启动处理，之后补配转写也不改变本次范围', async () => {
+  const { root, pick, config } = await mount()
+  config.services.vision.apiKey = 'test'
+  config.services.text.apiKey = ''
+  pick('示范.mp4')
+  await flush()
+  const video = root.querySelector('video')!
+  Object.defineProperty(video, 'duration', { value: 168 })
+  video.dispatchEvent(new Event('loadedmetadata'))
+  expect(root.querySelector('.service-hint')?.textContent).toContain('未配置语音转写，无法生成转写稿。')
+  clickButton(root, '仅分析画面')
+  await flush()
+  expect(startButton(root).textContent).toContain('开始处理')
+  expect(root.querySelector<HTMLInputElement>('.frame-option input')!.checked).toBe(true)
+  clickButton(root, '撤销')
+  await flush()
+  expect(startButton(root).textContent).toContain('去配置服务')
+  expect(root.querySelector<HTMLInputElement>('.frame-option input')!.checked).toBe(false)
+  clickButton(root, '仅分析画面')
+  config.services.asr.apiKey = 'test'
+  await flush()
+  expect(runJob).not.toHaveBeenCalled()
+  startButton(root).click()
+  await flush()
+  const [job, context] = vi.mocked(runJob).mock.calls[0]
+  expect(job.steps.map((s) => s.id)).toEqual(['organize'])
+  expect(job.duration).toBe(168)
+  expect(context.readVideoFrames).toBeTypeOf('function')
+})
+
+it('仅按语音整理关闭画面，撤销还原开关，处理时不提供取帧入口', async () => {
+  const { root, pick, config } = await mount()
+  config.services.asr.apiKey = 'test'
+  pick('访谈.mp4')
+  await flush()
+  const toggle = root.querySelector<HTMLInputElement>('.frame-option input')!
+  toggle.click()
+  await flush()
+  clickButton(root, '仅按语音整理')
+  await flush()
+  expect(toggle.checked).toBe(false)
+  clickButton(root, '撤销')
+  await flush()
+  expect(toggle.checked).toBe(true)
+  clickButton(root, '仅按语音整理')
+  await flush()
+  expect(runJob).not.toHaveBeenCalled()
+  startButton(root).click()
+  await flush()
+  const [job, context] = vi.mocked(runJob).mock.calls[0]
+  expect(job.steps.map((s) => s.id)).toEqual(['extract', 'transcribe', 'organize'])
+  expect(context.readVideoFrames).toBeUndefined()
+})
+
+it('切换模式、换文件或关闭 AI 后不沿用本次仅画面选择，音频不提供画面入口', async () => {
+  const { root, pick, config } = await mount()
+  config.services.vision.apiKey = 'test'
+  pick('视频.mp4')
+  await flush()
+  clickButton(root, '仅分析画面')
+  await flush()
+  clickButton(root, '原文精修')
+  await flush()
+  expect(root.querySelector('.actions')?.textContent).not.toContain('仅分析画面')
+  clickButton(root, '要点提炼')
+  await flush()
+  clickButton(root, '仅分析画面')
+  await flush()
+  aiSwitch(root).click()
+  await flush()
+  aiSwitch(root).click()
+  await flush()
+  expect(startButton(root).textContent).toContain('去配置服务')
+  clickButton(root, '仅分析画面')
+  await flush()
+  root.querySelector<HTMLButtonElement>('[aria-label="移除文件"]')!.click()
+  await flush()
+  pick('录音.mp3')
+  await flush()
+  expect(root.querySelector('.actions')?.textContent).not.toContain('仅分析画面')
+  expect(startButton(root).textContent).toContain('去配置服务')
+})
+
+it('仅分析画面的草稿重新导入后等待确认，重新开始也不处理声音', async () => {
+  const old = newFrameJob('演示.mp4', '要点提炼')
+  vi.mocked(loadDraft).mockResolvedValueOnce({ data: toDraft(old).data, files: {} })
+  const { root, pick, config } = await mount()
+  config.services.vision.apiKey = 'test'
+  config.services.asr.apiKey = 'test'
+  clickButton(root, '继续')
+  await flush()
+  pick('演示.mp4')
+  await flush()
+  expect(runJob).not.toHaveBeenCalled()
+  expect(root.querySelector('.actions')?.textContent).toContain('不转写语音')
+  startButton(root).click()
+  await flush()
+  expect(vi.mocked(runJob).mock.calls[0][0].steps.map((s) => s.id)).toEqual(['organize'])
+})
+
+it('恢复仅画面草稿时切换到原文精修，延迟返回的标签不能覆盖新选择或绕过缺转写检查', async () => {
+  const old = newFrameJob('演示.mp4', '要点提炼')
+  vi.mocked(loadDraft).mockResolvedValueOnce({ data: toDraft(old).data, files: {} })
+  const { root, pick, config } = await mount()
+  config.services.vision.apiKey = 'test'
+  const pending = deferred<string[]>()
+  vi.mocked(listVaultTags).mockReturnValueOnce(pending.promise)
+  clickButton(root, '继续')
+  await flush()
+  pick('演示.mp4')
+  await flush()
+  clickButton(root, '原文精修')
+  pending.resolve([])
+  await flush()
+  expect(root.querySelector('.actions')?.textContent).toContain('未配置语音转写')
+  startButton(root).click()
+  await flush()
+  expect(runJob).not.toHaveBeenCalled()
+})
+
+it('已部分转写的原视频续做时缺密钥先配置，不丢进度，也不允许改成仅画面', async () => {
+  const old = newJob('分享.mp4', '视频', '要点提炼')
+  old.transcribedChunks = ['第一段原文。']
+  vi.mocked(loadDraft).mockResolvedValueOnce({ data: toDraft(old).data, files: {} })
+  const { root, pick, config } = await mount()
+  config.services.vision.apiKey = 'test'
+  clickButton(root, '继续')
+  await flush()
+  pick('分享.mp4')
+  await flush()
+  expect(runJob).not.toHaveBeenCalled()
+  expect(startButton(root).textContent).toContain('去配置服务')
+  expect(root.querySelector('.actions')?.textContent).not.toContain('仅分析画面')
+  config.services.asr.apiKey = 'test'
+  await flush()
+  startButton(root).click()
+  await flush()
+  expect(vi.mocked(runJob).mock.calls[0][0].transcribedChunks).toEqual(['第一段原文。'])
+})
+
 it('恢复视频后不自动发送画面，重新勾选可复用转写', async () => {
   const old = newJob('演示.mp4', '视频', '要点提炼')
   old.frameTimes = [1.11]
@@ -1684,7 +1824,7 @@ it.each(['已经完成的教程转写，返回修改整理方式后也不应再�
     await flush()
     pick('其他.mp4')
     await flush()
-    expect(root.textContent).toContain('尚未配置语音转写服务')
+    expect(root.textContent).toContain('未配置语音转写，无法生成转写稿。')
   },
 )
 

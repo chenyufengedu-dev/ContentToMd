@@ -6,6 +6,7 @@ import { AppError } from './errors'
 import {
   canUseOriginal,
   mediaSource,
+  newFrameJob,
   newImageJob,
   newJob,
   newTextJob,
@@ -67,8 +68,10 @@ function jobAfterExtract(): Job {
 }
 
 function ctx(fetch: Fetch): RunContext {
+  const config = defaultConfig()
+  config.services.asr.apiKey = 'test'
   return {
-    config: defaultConfig(),
+    config,
     prompts: DEFAULT_PROMPTS,
     existingTags: [],
     fetch,
@@ -873,9 +876,25 @@ it('非教程的标题只去重，保留实质问答和分歧', async () => {
 })
 
 describe('视频画面', () => {
+  it('重试未完成的转写时若密钥已移除，不发声音，保留已转写片段', async () => {
+    const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
+    const context = ctx(fetch)
+    context.config.services.asr.apiKey = ''
+    const job = jobAfterExtract()
+    job.transcribedChunks = ['已整理的片段。']
+    await expect(runJob(job, context)).rejects.toMatchObject({ code: 'auth' })
+    expect(calls.asr).toBe(0)
+    expect(job.transcribedChunks).toEqual(['已整理的片段。'])
+    context.config.services.asr.apiKey = 'test'
+    await runJob(job, context)
+    expect(calls.asr).toBe(1)
+    expect(job.transcript).toBe('已整理的片段。\n' + CLEANED)
+  })
+
   it('纯静音视频无需转写配置就能按画面提炼，有声音时仍要求配置', async () => {
     const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
     const context = ctx(fetch)
+    context.config.services.asr.apiKey = ''
     context.config.services.vision.apiKey = 'test'
     context.readVideoFrames = async () => [{ time: 1, url: 'data:image/jpeg;base64,TEST' }]
     const { toWav } = await import('./audio')
@@ -912,6 +931,39 @@ describe('视频画面', () => {
     expect(JSON.stringify(calls.bodies)).not.toContain('[!info]- 图片中的文字')
     expect(JSON.stringify(calls.bodies)).toContain('融入对应主题')
     expect(JSON.stringify(calls.bodies)).toContain('只写可见状态')
+  })
+
+  it.each(['要点提炼', '视觉收藏'] as const)(
+    '仅分析画面的%s跳过取声和转写，补配密钥后也只发截图与补充文字',
+    async (mode) => {
+      const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
+      const context = ctx(fetch)
+      context.config.services.vision.apiKey = 'test'
+      context.config.services.asr.apiKey = 'test'
+      context.readFile = vi.fn()
+      context.readVideoFrames = async () => [{ time: 3, url: 'data:image/jpeg;base64,TEST' }]
+      const job = newFrameJob('示范.mp4', mode)
+      job.supplement = '这是步骤三'
+      await runJob(job, context)
+      expect(context.readFile).not.toHaveBeenCalled()
+      expect(calls.asr).toBe(0)
+      expect(calls.chat).toBe(1)
+      const body = JSON.stringify(calls.bodies[0])
+      expect(body).toContain('这是步骤三')
+      expect(body).toContain('data:image/jpeg;base64,TEST')
+      expect(body).not.toContain('无口播')
+      expect(job.transcript).toBe('')
+      expect(mediaSource(job)).toBe('视频画面与补充文字')
+    },
+  )
+
+  it('仅分析画面没有取得截图时不能偷偷改用声音或发送空请求', async () => {
+    const { fetch, calls } = fakeServices([])
+    const context = ctx(fetch)
+    context.config.services.vision.apiKey = 'test'
+    context.readVideoFrames = async () => []
+    await expect(runJob(newFrameJob('课件.mp4', '要点提炼'), context)).rejects.toThrow(/^未选到可用画面/)
+    expect(calls).toMatchObject({ chat: 0, asr: 0 })
   })
 
   it('一次发送时间、画面和口播，任务只保留时间', async () => {

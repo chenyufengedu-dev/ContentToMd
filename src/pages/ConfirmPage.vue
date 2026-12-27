@@ -2590,6 +2590,13 @@ onBeforeUnmount(() => {
                       <p v-if="job.frameTimes?.length === 0" class="video-status">
                         未选到可用画面。{{ job.transcript ? '已按语音整理。' : '可手动截取画面。' }}
                       </p>
+                      <p v-else-if="!edit && job.frameTimes?.length && !transcript" class="video-status">
+                        {{
+                          job.supplement?.trim()
+                            ? '本次分析了视频画面和补充文字，未生成转写稿。'
+                            : '本次仅分析视频画面，未生成转写稿。'
+                        }}
+                      </p>
                       <p v-else-if="videoWithoutText && videoFile && !edit" class="video-status">
                         可以截取喜欢的画面，也可以保留原视频。
                       </p>
@@ -2768,6 +2775,7 @@ onBeforeUnmount(() => {
                     :current="current"
                     :active="activeMatch"
                     :failed="playbackFailed"
+                    :ready="playDuration > 0"
                     @seek="replay"
                     @scroll="updateLink"
                   />
@@ -2976,6 +2984,7 @@ onBeforeUnmount(() => {
             :inert="!comparing || videoPanel"
             class="side-main"
             :area="originalArea(job.type)"
+            :missing-media="originalArea(job.type) === '转写稿' && !audioFile && !videoFile && !savedVideo"
             :original="edit ? transcript : undefined"
             :sentences="coverage.sentences"
             :unused="coverage.unused"

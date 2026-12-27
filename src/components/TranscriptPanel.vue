@@ -10,6 +10,7 @@ const props = defineProps<{
   current?: number
   visible: boolean
   failed: boolean
+  ready: boolean
   active: { from: number; to: number } | 'none' | null
 }>()
 const emit = defineEmits<{ seek: [seconds: number]; scroll: [] }>()
@@ -18,7 +19,8 @@ const following = ref(true)
 const timed = computed(() => props.rows.some((row) => row.cue))
 const hint = computed(() => {
   if (props.failed) return '无法播放原文件，仍可阅读转写稿。'
-  if (!timed.value) return '暂无可用时间码，可拖动进度条回听。'
+  if (!props.ready) return ''
+  if (!timed.value) return '本次转写没有可用时间戳，可拖动进度条回听。'
   return props.rows.every((row) => row.cue) ? '点击文字回听' : '有时间标记的内容可点击回听'
 })
 

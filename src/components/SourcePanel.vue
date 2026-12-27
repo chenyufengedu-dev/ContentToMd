@@ -7,6 +7,7 @@ import type { Sentence } from '../core/sourceMatch'
 const props = defineProps<{
   area?: '原文' | '转写稿'
   original?: string
+  missingMedia?: boolean
   sentences: Sentence[]
   unused: boolean[]
   /** 正文点中的段落对应的句子范围；null 表示没点，'none' 表示点了但原文里没找到 */
@@ -50,7 +51,10 @@ defineExpose({ activeRect, viewportRect })
 
 <template>
   <aside class="panel" :aria-label="original && area === '转写稿' ? '转写稿' : '原文对照'">
-    <p class="hint">点击正文段落可查看对应原文；浅色的 {{ unusedCount }} 句未被笔记采用。</p>
+    <p class="hint">
+      <template v-if="missingMedia">没有原文件，无法回听。</template>点击正文段落可查看对应原文；浅色的
+      {{ unusedCount }} 句未被笔记采用。
+    </p>
     <p v-if="active === 'none'" class="not-found">未找到对应原文，可能经过较多改写或补充。</p>
     <div ref="textEl" class="text" :data-note-field="area" @scroll="emit('scroll')">
       <span

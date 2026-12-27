@@ -28,8 +28,10 @@ import {
 import { resolvePrompts } from '../core/defaultPrompts'
 import {
   COST_MISSED,
+  isFrameJob,
   type Job,
   localCollection,
+  newFrameJob,
   newImageJob,
   newJob,
   newTextJob,
@@ -206,11 +208,24 @@ const REQUEST_MAX = 500
 const errors = ref<string[]>([])
 const mode = ref<Mode>('要点提炼')
 const includeFrames = ref(false)
+type VideoChoice = 'frames' | 'speech'
+const videoChoice = ref<VideoChoice>()
 const supportsFrames = computed(() => supportsVideoFrames(fileType.value, mode.value))
-const useFrames = computed(() => supportsFrames.value && includeFrames.value)
+// 暂时覆盖开关，撤销时回到用户原先的选择。直接操作开关时以新选择为准。
+const useFrames = computed({
+  get: () => supportsFrames.value && (videoChoice.value ? videoChoice.value === 'frames' : includeFrames.value),
+  set: (checked: boolean) => {
+    videoChoice.value = undefined
+    includeFrames.value = checked
+  },
+})
+watch(aiEnabled, (on) => {
+  if (!on) videoChoice.value = undefined
+})
 const manualMode = ref<Mode>()
 function chooseMode(m: Mode) {
   if (m !== mode.value) {
+    videoChoice.value = undefined
     includeFrames.value = false
     selectedFrames = undefined
   }
@@ -720,6 +735,7 @@ function removeFile(keepDraftFile = false) {
 }
 function clearFile() {
   selectedFrames = undefined
+  videoChoice.value = undefined
   mediaText.value = ''
   includeFrames.value = false
   if (fileUrl.value) URL.revokeObjectURL(fileUrl.value)
@@ -962,6 +978,7 @@ const visualVideo = computed(() => kind.value === '视频' && mode.value === '�
 const needsProbe = computed(() => {
   if (
     !aiEnabled.value ||
+    videoChoice.value === 'frames' ||
     !props.active ||
     phase.value !== 'drop' ||
     transcribed.value ||
@@ -992,6 +1009,7 @@ watch([needsProbe, file], ([needed, current], _, cleanup) => {
   })
 })
 const requiredServices = computed<ServiceKind[]>(() => {
+  if (videoChoice.value === 'frames') return ['vision']
   if (useFrames.value || visualVideo.value) {
     const required: ServiceKind[] = useFrames.value ? ['vision'] : []
     const audible = job.value?.wavChunks?.length ?? (file.value && soundFile.value === file.value)
@@ -1009,6 +1027,30 @@ const missingServices = computed(() =>
   requiredServices.value.filter((k) => !isServiceConfigured(props.config.services[k])),
 )
 const missingService = computed(() => (aiEnabled.value ? (missingServices.value[0] ?? null) : null))
+const alternative = computed<VideoChoice | undefined>(() => {
+  if (!file.value || !supportsFrames.value || videoChoice.value) return undefined
+  const { asr, text, vision } = props.config.services
+  // 不能丢掉已付费的转写段。只在完全没有转写进度时允许改成仅画面。
+  if (missingService.value === 'asr' && isServiceConfigured(vision) && !hasTranscriptProgress.value) return 'frames'
+  if (
+    missingService.value === 'vision' &&
+    isServiceConfigured(text) &&
+    (transcribed.value ? !!job.value?.transcript : isServiceConfigured(asr))
+  )
+    return 'speech'
+  return undefined
+})
+const serviceHint = computed(() => {
+  const missing = missingService.value
+  if (missing === 'asr') return '未配置语音转写，无法生成转写稿。'
+  if (missing === 'vision' && kind.value === '视频') return '未配置看图理解，无法分析视频画面。'
+  if (missing) return '尚未配置' + SERVICE_LABELS[missing] + '服务，请先完成配置。'
+  if (videoChoice.value === 'frames')
+    return usePost.value ? '分析画面和补充文字，不转写语音。' : '仅分析画面，不转写语音。'
+  if (videoChoice.value === 'speech')
+    return usePost.value ? '整理语音和补充文字，不分析画面。' : '仅按语音整理，不分析画面。'
+  return ''
+})
 const blockedMedia = computed(() => !aiEnabled.value && (kind.value === '音频' || kind.value === '视频'))
 
 // ---------------- 处理 ----------------
@@ -1170,7 +1212,11 @@ async function start(localConfirmed = false) {
     return
   }
   // 取消后再开始：同样的内容、同一种整理方式时沿用已完成的步骤
-  const same = job.value && (importChosen.value ? job.value.mode === '导入笔记' : job.value.mode === mode.value)
+  const framesOnly = videoChoice.value === 'frames'
+  const same =
+    job.value &&
+    isFrameJob(job.value) === framesOnly &&
+    (importChosen.value ? job.value.mode === '导入笔记' : job.value.mode === mode.value)
   if (!same && importChosen.value && textFile.value) {
     const current = textFile.value
     const note = await prepareMarkdown(current, false)
@@ -1178,6 +1224,9 @@ async function start(localConfirmed = false) {
     const imported = newTextJob(current.name, note.body, '导入笔记')
     Object.assign(imported, { imported: note.facts, author: note.author })
     job.value = reactive(imported) as Job
+  } else if (!same && framesOnly) {
+    if (!file.value || !supportsVideoFrames(fileType.value, mode.value) || hasTranscriptProgress.value) return
+    job.value = newFrameJob(file.value.name, mode.value)
   } else if (!same && !hasTranscriptProgress.value) {
     job.value = reactive(
       images.value.length
@@ -1191,6 +1240,7 @@ async function start(localConfirmed = false) {
     ) as Job
   }
   const current = job.value!
+  if (framesOnly && duration.value && Number.isFinite(duration.value)) current.duration = duration.value
   if (file.value) current.mediaIdentity = { size: file.value.size, lastModified: file.value.lastModified }
   if (current.images || file.value) current.postDraft = hiddenPost()
   const input = {
@@ -1233,6 +1283,11 @@ const customPromptFailed = ref(false)
 
 async function run(useDefault = false) {
   if (!aiEnabled.value || !job.value || job.value.mode === '本地收藏' || phase.value === 'processing') return
+  // 续做与重试可能绕过新增页的开始按钮，保留原文件和已完成的转写。
+  if (file.value && missingService.value) {
+    phase.value = 'drop'
+    return
+  }
   const mode = job.value.mode
   const prompts = useDefault ? props.prompts : resolvePrompts(props.prompts, props.config)
   const custom = mode !== '导入笔记' && prompts[mode] !== props.prompts[mode]
@@ -1451,12 +1506,15 @@ async function resumeDraft(media?: File) {
   j.collection ??= j.draft ? { root: '', domains: [] } : collectionSnapshot(props.config)
   const restored = job.value
   phase.value = organized ? 'confirm' : 'drop'
+  // 在等待标签前还原选择，避免覆盖等待期间的模式切换。恢复后仍需手动开始。
+  if (!organized && isFrameJob(j)) videoChoice.value = 'frames'
   starting.value = true
   await refreshTags()
   starting.value = false
   if (job.value !== restored || disposed) return
   // 已有转写却仍需原视频时，先让用户选择画面或其他模式。
-  if (phase.value === 'drop' && j.frameTimes === undefined && !(needsFile && transcribed.value)) await run()
+  if (phase.value !== 'drop' || isFrameJob(j)) return
+  if (j.frameTimes === undefined && !(needsFile && transcribed.value)) await run()
 }
 function discardDraft() {
   if (!confirmingDrop.value) {
@@ -2005,7 +2063,7 @@ onBeforeUnmount(() => {
                 class="frame-option"
                 title="自动选取视频中的关键画面，帮助 AI 理解视频内容，补充语音中没有提到的信息。"
               >
-                <input v-model="includeFrames" type="checkbox" role="switch" :disabled="starting" />
+                <input v-model="useFrames" type="checkbox" role="switch" :disabled="starting" />
                 结合视频画面整理
               </label>
             </div>
@@ -2030,8 +2088,17 @@ onBeforeUnmount(() => {
           <Clock :size="15" aria-hidden="true" /><span>{{ waitNotice }}</span>
         </p>
         <div class="actions">
-          <p v-if="missingService && hasContent" class="service-hint">
-            尚未配置{{ SERVICE_LABELS[missingService] }}服务，请先完成配置。
+          <p v-if="serviceHint && hasContent" class="service-hint" :class="{ missing: missingService }" role="status">
+            {{ serviceHint }}
+            <button
+              v-if="alternative || videoChoice"
+              v-press
+              class="link"
+              :disabled="starting"
+              @click="videoChoice = alternative"
+            >
+              {{ videoChoice ? '撤销' : alternative === 'frames' ? '仅分析画面' : '仅按语音整理' }}
+            </button>
           </p>
           <button
             v-press="'tactile'"
@@ -2766,7 +2833,13 @@ video.thumb {
 }
 .service-hint {
   margin: 0 auto 0 0;
-  color: var(--warn);
+  color: var(--service-hint-color, var(--muted));
+}
+.service-hint.missing {
+  --service-hint-color: var(--warn);
+}
+.service-hint .link {
+  margin-left: var(--sp-2);
 }
 .muted-on-primary {
   margin-left: var(--sp-3);
