@@ -115,7 +115,7 @@ async function mount(
   recoveryMedia?: RecoveryMedia,
   frameTimes?: number[],
   searchTarget?: SearchTarget,
-  media?: Pick<Job, 'timing' | 'waveform' | 'frameLinks' | 'draftMedia' | 'edits'>,
+  media?: Pick<Job, 'timing' | 'waveform' | 'frameLinks' | 'draftMedia' | 'edits' | 'mediaRange'>,
 ) {
   const config = reactive(defaultConfig())
   config.domains.unshift({ id: 1, name: '为人处世' })
@@ -2314,7 +2314,7 @@ it('第二张图失败，恢复草稿后只补第二张，并核对原笔记版�
 })
 
 const frameBody = '### 准备\n\n清点展品数量。\n\n### 布展\n\n调整**展台**高度。\n\n核对展签编号。'
-async function linkedVideo(body = frameBody, text = '', restored?: Job) {
+async function linkedVideo(body = frameBody, text = '', restored?: Job, mediaRange?: Job['mediaRange']) {
   const view = await mount(
     body,
     false,
@@ -2332,6 +2332,7 @@ async function linkedVideo(body = frameBody, text = '', restored?: Job) {
     [1.112345, 6.01, 11.25],
     undefined,
     {
+      mediaRange,
       frameLinks: [
         { frame: 1, seconds: 1.11, quote: '清点展品数量', evidence: '展品数量清单' },
         { frame: 2, seconds: 6.01, quote: '调整展台高度', evidence: '展台高度标记' },
@@ -2350,6 +2351,16 @@ async function linkedVideo(body = frameBody, text = '', restored?: Job) {
   const buttons = (selector: string) => [...view.root.querySelectorAll<HTMLButtonElement>(selector)]
   return { ...view, player, pause, buttons }
 }
+
+it('选段从原片起点开始回听，仍可查看区间之外的画面', async () => {
+  const v = await linkedVideo(frameBody, '有声内容', undefined, { start: 5, end: 12 })
+  expect(v.player.currentTime).toBe(5)
+  expect(v.root.textContent).toContain('00:05 至 00:12')
+  v.player.currentTime = 1
+  v.player.dispatchEvent(new Event('timeupdate'))
+  await v.flush()
+  expect(v.player.currentTime).toBe(1)
+})
 
 it('视觉收藏重选原视频恢复草稿，仍能从插图返回且不会再插同一张图', async () => {
   const v = await linkedVideo()

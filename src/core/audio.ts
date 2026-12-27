@@ -43,6 +43,7 @@ export function testAudio() {
 export const CHUNK_SECONDS = 600
 
 import { AppError } from './errors'
+import { z } from 'zod'
 
 export function readAudioInput(file: Blob, signal: AbortSignal): Promise<ArrayBuffer> {
   return new Promise((resolve, reject) => {
@@ -78,6 +79,14 @@ export function playbackTime(value: number) {
 }
 
 export const cueTime = (seconds: number) => playbackTime(seconds).padStart(5, '0')
+
+export const rangeLabel = ({ start, end }: MediaRange) => `${cueTime(start)} 至 ${cueTime(Math.ceil(end))}`
+
+export function spanLabel(seconds: number) {
+  const length = Math.ceil(seconds)
+  if (length < 60) return `${length} 秒`
+  return `${Math.floor(length / 60)} 分钟${length % 60 ? ' ' + (length % 60) + ' 秒' : ''}`
+}
 
 /** 网页内核遇到大的 m4a 会提前结束而不报错，所以解出的声音要和文件自己标的时长核对 */
 export function checkComplete(duration: number, expected: number | undefined) {
@@ -215,6 +224,62 @@ const CUT_SEARCH = 30 * SAMPLE_RATE
 const PAUSE = 0.4 * SAMPLE_RATE
 
 const sampleCount = (samples: Samples | Blob) => (samples instanceof Blob ? samples.size / 2 : samples.length)
+
+/** 原片秒数，含起点、不含终点。未指定时沿用整段。 */
+const MediaRangeSchema = z
+  .object({ start: z.number().nonnegative(), end: z.number() })
+  .refine(({ start, end }) => end > start)
+export type MediaRange = z.infer<typeof MediaRangeSchema>
+
+export function validRange(range?: MediaRange) {
+  return range === undefined || MediaRangeSchema.safeParse(range).success
+}
+
+export function sameRange(a?: MediaRange, b?: MediaRange) {
+  return a?.start === b?.start && a?.end === b?.end
+}
+
+export function selectedAudio(samples: Samples | Blob, range?: MediaRange) {
+  if (!range) return samples
+  const start = Math.ceil(range.start * SAMPLE_RATE)
+  const end = Math.min(sampleCount(samples), Math.floor(range.end * SAMPLE_RATE))
+  if (start >= end) throw new AppError('decode', '所选片段没有可读取的声音。')
+  return samples instanceof Blob ? samples.slice(start * 2, end * 2) : samples.subarray(start, end)
+}
+
+/** 每格依次记录正峰、负峰绝对值和均方根。只保留轮廓，不缓存解码出的整段录音。 */
+export async function waveformEnvelope(samples: Samples | Blob, signal: AbortSignal, bins = 4800) {
+  const count = sampleCount(samples)
+  const size = Math.min(count, bins)
+  const envelope = new Float32Array(size * 3)
+  let peak = 0
+  const block = 512 * 1024
+  for (let offset = 0; offset < count; offset += block) {
+    signal.throwIfAborted()
+    const data =
+      samples instanceof Blob
+        ? new Int16Array(await samples.slice(2 * offset, 2 * (offset + block)).arrayBuffer())
+        : samples.subarray(offset, offset + block)
+    for (let j = 0; j < data.length; j++) {
+      const i = Math.floor(((offset + j) * size) / count) * 3
+      const value = data[j]
+      envelope[i] = Math.max(envelope[i], value)
+      envelope[i + 1] = Math.max(envelope[i + 1], -value)
+      envelope[i + 2] += value * value
+      peak = Math.max(peak, Math.abs(value))
+    }
+    if (offset + block < count) await new Promise((resolve) => setTimeout(resolve, 0))
+  }
+  signal.throwIfAborted()
+  if (peak)
+    for (let i = 0; i < size; i++) {
+      const n = Math.ceil(((i + 1) * count) / size) - Math.ceil((i * count) / size)
+      envelope[i * 3] /= peak
+      envelope[i * 3 + 1] /= peak
+      envelope[i * 3 + 2] = Math.sqrt(envelope[i * 3 + 2] / n) / peak
+    }
+  return envelope
+}
 
 /** 复用转写前的单声道，每格只取一小段。系统转换的长录音也不整份读回内存。 */
 export async function audioWaveform(samples: Samples | Blob, cancel: AbortSignal) {

@@ -3,6 +3,7 @@ import { SAMPLE_RATE, toWav } from './audio'
 import { defaultConfig, OTHER_DOMAIN_ID, parseConfig } from './config'
 import { DEFAULT_PROMPTS, resolvePrompts } from './defaultPrompts'
 import { AppError } from './errors'
+import { fromDraft, toDraft } from './draft'
 import {
   canUseOriginal,
   mediaSource,
@@ -86,6 +87,79 @@ function ctx(fetch: Fetch): RunContext {
 }
 
 describe('runJob', () => {
+  it.each([true, false])('只发选段内的采样，转写时间回到原片（分块读取 %s）', async (blob) => {
+    const job = newJob('会谈.wav', '音频', '提取内容')
+    job.mediaRange = { start: 1, end: 3 }
+    const wav = toWav(new Int16Array(5 * SAMPLE_RATE).fill(23000).fill(8123, SAMPLE_RATE, 3 * SAMPLE_RATE))
+    const { fetch } = fakeServices([chatOk(AI_RESULT)])
+    const sent: Int16Array[] = []
+    const context = ctx(async (url, init) => {
+      if (!url.endsWith('/audio/transcriptions')) return fetch(url, init)
+      const file = (init?.body as FormData).get('file') as Blob
+      sent.push(new Int16Array(await file.arrayBuffer(), 44))
+      return Response.json({ text: '再见。', segments: [{ start: 0.25, end: 1.5, text: '再见。' }] })
+    })
+    context.readFile = () => wav.arrayBuffer()
+    if (blob) context.systemAudio = { preferred: true, read: async () => wav }
+    const usage: UsageRecord[] = []
+    await runJob(job, { ...context, onUsage: (r) => usage.push(r) })
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toHaveLength(SAMPLE_RATE * 2)
+    expect(sent[0].every((s) => s === 8123)).toBe(true)
+    expect(job.timing).toMatchObject([{ start: 1.25, end: 2.5 }])
+    expect(usage[0]).toMatchObject({ seconds: 2 })
+  })
+
+  it('仅分析画面也按选段读取，排除两端之外的图片', async () => {
+    const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
+    const context = ctx(fetch)
+    context.config.services.vision.apiKey = 'test'
+    const job = newFrameJob('课程.mp4', '要点提炼')
+    job.mediaRange = { start: 10, end: 15 }
+    context.readVideoFrames = vi.fn(async () => [9, 10, 14.9, 15].map((time) => ({ time, url: 'frame-' + time })))
+    await runJob(job, context)
+    expect(context.readVideoFrames).toHaveBeenCalledWith(context.cancel, job.mode, job.mediaRange)
+    expect(job.frameTimes).toEqual([10, 14.9])
+    expect(JSON.stringify(calls.bodies)).not.toMatch(/frame-(9|15)/)
+    expect(calls.asr).toBe(0)
+  })
+
+  it('范围损坏的草稿不退回整段处理', async () => {
+    const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
+    const job = jobAfterExtract()
+    job.mediaRange = { start: 12, end: 10 }
+    await expect(runJob(job, ctx(fetch))).rejects.toMatchObject({ code: 'rejected' })
+    expect(calls.asr).toBe(0)
+  })
+
+  it('选段从草稿续做只发未完成段，原片偏移和分段偏移各加一次', async () => {
+    const job = newJob('演讲.wav', '音频', '提取内容')
+    job.mediaRange = { start: 2, end: 7 }
+    job.steps[0].status = 'done'
+    job.chunkStarts = [0, 2.5 * SAMPLE_RATE]
+    job.transcribedChunks = ['开头。']
+    job.timing = [{ from: 0, to: 3, start: 2.3, end: 4 }]
+    const restored = fromDraft(JSON.parse(JSON.stringify(toDraft(job).data)), {})
+    expect(restored.needsFile).toBe(true)
+    const { fetch } = fakeServices([chatOk(AI_RESULT)])
+    const sent: number[] = []
+    const context = ctx(async (url, init) => {
+      if (!url.endsWith('/audio/transcriptions')) return fetch(url, init)
+      const wav = (init?.body as FormData).get('file') as Blob
+      const pcm = new Int16Array(await wav.arrayBuffer(), 44)
+      sent.push(pcm.length, pcm[0], pcm[pcm.length - 1])
+      return Response.json({ text: '继续。', segments: [{ start: 0.2, end: 2, text: '继续。' }] })
+    })
+    context.readFile = () =>
+      toWav(new Int16Array(9 * SAMPLE_RATE).fill(1111).fill(8200, 4.5 * SAMPLE_RATE, 7 * SAMPLE_RATE)).arrayBuffer()
+    await runJob(restored.job, context)
+    expect(sent).toEqual([2.5 * SAMPLE_RATE, 8200, 8200])
+    expect(restored.job.timing).toMatchObject([
+      { start: 2.3, end: 4 },
+      { start: 4.7, end: 6.5 },
+    ])
+  })
+
   it.each([undefined, {}])(
     '续做时按实际静音切点叠加时间，只发未转写的一段，不改变原文（旧时间数据 %j）',
     async (timing) => {

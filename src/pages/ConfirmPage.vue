@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { vPress } from '../components/pressFeedback'
-import { formatDuration, playbackTime, cueTime } from '../core/audio'
+import { formatDuration, playbackTime, cueTime, rangeLabel } from '../core/audio'
 import { currentRow, transcriptRows } from '../core/transcript'
 import { captureReference, frameSeconds, previewVideoFrames } from '../core/videoFrames'
 import { FRAME_LINKS, verifiedFrameLinks } from '../core/frameLinks'
@@ -412,6 +412,8 @@ function changeVolume(event: Event) {
 }
 const playTime = ref(0)
 const playDuration = ref(0)
+// 选段时末尾不足一秒也能选中。总时长沿用新增页的刻度，跳转仍按原始秒数。
+const clockDuration = computed(() => (props.job.mediaRange ? Math.ceil(playDuration.value) : playDuration.value))
 const rows = computed(() =>
   mediaPreview ? transcriptRows(transcript, props.job.timing, playbackFailed.value ? 0 : playDuration.value) : [],
 )
@@ -469,8 +471,10 @@ function jumpToMark(time?: number) {
 function loadMetadata() {
   const player = playerEl.value
   if (!player) return
-  playTime.value = player.currentTime
   playDuration.value = Number.isFinite(player.duration) ? player.duration : 0
+  const start = props.job.mediaRange?.start
+  if (start && start < playDuration.value) player.currentTime = start
+  playTime.value = player.currentTime
   playbackFailed.value = false
   if (player instanceof HTMLVideoElement && player.videoHeight > 0)
     videoAspect.value = player.videoWidth / player.videoHeight
@@ -1440,6 +1444,7 @@ function flushDraft() {
 watch([form, videoFrames, removedDraftPictures], rememberEdits, { deep: true })
 
 const duration = computed(() => {
+  if (props.job.mediaRange) return rangeLabel(props.job.mediaRange)
   const seconds = props.job.duration ?? 0
   return seconds >= 0.5 ? formatDuration(seconds) : ''
 })
@@ -2684,7 +2689,7 @@ onBeforeUnmount(() => {
                   ref="videoPlayer"
                   :playbackRate.prop="speed"
                   playsinline
-                  :src="hasAssociations ? videoUrl : `${videoUrl}#t=0.1`"
+                  :src="hasAssociations || job.mediaRange ? videoUrl : `${videoUrl}#t=0.1`"
                   :muted="muted"
                   :volume.prop="volume"
                   preload="metadata"
@@ -2722,10 +2727,10 @@ onBeforeUnmount(() => {
                     />
                   </div>
                   <span v-if="mediaPreview" class="video-clock"
-                    ><span>{{ cueTime(playTime) }}</span> / {{ cueTime(playDuration) }}</span
+                    ><span>{{ cueTime(playTime) }}</span> / {{ cueTime(clockDuration) }}</span
                   >
                   <span v-else class="video-clock"
-                    >{{ playbackTime(playTime) }} / {{ playbackTime(playDuration) }}</span
+                    >{{ playbackTime(playTime) }} / {{ playbackTime(clockDuration) }}</span
                   >
                   <label v-if="mediaPreview" class="playback-rate">
                     {{ speed }}×
@@ -3117,7 +3122,7 @@ onBeforeUnmount(() => {
                   <dd class="file" data-note-field="作者">{{ edit.meta.author }}</dd>
                 </div>
                 <div v-if="duration" class="fact">
-                  <dt><Clock :size="16" />时长</dt>
+                  <dt><Clock :size="16" />{{ job.mediaRange ? '所选片段' : '时长' }}</dt>
                   <dd>{{ duration }}</dd>
                 </div>
                 <div v-if="!edit?.meta.presentKeys || edit.meta.presentKeys.includes('mode')" class="fact">
@@ -3402,7 +3407,7 @@ onBeforeUnmount(() => {
       <p>已截取的画面会随笔记保存。保留原视频后，重开笔记可继续截取。</p>
       <label class="keep-video-option">
         <input v-model="keepVideo" type="checkbox" />
-        <span>保留原视频</span>
+        <span>{{ job.mediaRange ? '保留完整原视频' : '保留原视频' }}</span>
         <span class="video-size">（{{ (videoFile.size / 1024 / 1024).toFixed(1) }} MB）</span>
       </label>
     </NoticeDialog>

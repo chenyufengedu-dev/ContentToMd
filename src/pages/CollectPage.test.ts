@@ -992,6 +992,167 @@ it('先写文字再放入音频，移除音频后保留输入', async () => {
   expect(root.querySelector('.mode.on')?.textContent?.trim()).toBe('原文精修')
 })
 
+async function openClip(root: HTMLElement, pick: (name: string) => void, ext = 'mp4') {
+  pick('访谈.' + ext)
+  await flush()
+  const player = root.querySelector('video, audio')!
+  Object.defineProperty(player, 'duration', { value: 65 })
+  player.dispatchEvent(new Event('loadedmetadata'))
+  await flush()
+  clickButton(root, '选择片段')
+  await flush()
+}
+async function enterTime(root: HTMLElement, label: string, value: string, blur = true) {
+  const input = root.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!
+  input.value = value
+  input.dispatchEvent(new Event('input'))
+  if (blur) input.dispatchEvent(new Event('blur'))
+  await flush()
+  return input
+}
+it('时间框没有收到失焦事件时，直接开始也要按输入的范围处理', async () => {
+  const { root, config, pick } = await mount()
+  config.services.asr.apiKey = 'test'
+  await openClip(root, pick, 'mp3')
+  await enterTime(root, '开始时间', '15', false)
+  startButton(root).click()
+  await flush()
+  expect(vi.mocked(runJob).mock.calls[0][0].mediaRange).toEqual({ start: 15, end: 65 })
+})
+
+it('未离开时间框就点胶片或按方向键，沿用刚填的起点', async () => {
+  const { root, pick } = await mount()
+  const preview = vi.spyOn(videoFrames, 'previewVideoFrames').mockResolvedValue(undefined)
+  try {
+    await openClip(root, pick)
+    const input = await enterTime(root, '开始时间', '15', false)
+    const band = root.querySelector<HTMLElement>('.band')!
+    Object.defineProperty(band, 'setPointerCapture', { value: vi.fn() })
+    vi.spyOn(band, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 650, 56))
+    const event = (name: string) =>
+      Object.assign(new MouseEvent(name, { clientX: 320, bubbles: true }), { isPrimary: true, pointerId: 7 })
+    band.dispatchEvent(event('pointerdown'))
+    await flush()
+    band.dispatchEvent(event('pointerup'))
+    await flush()
+    expect(input.value).toBe('00:15')
+    await enterTime(root, '开始时间', '18', false)
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp' }))
+    await flush()
+    expect(input.value).toBe('00:19')
+    await enterTime(root, '开始时间', '90', false)
+    band.dispatchEvent(event('pointerdown'))
+    await flush()
+    expect(startButton(root).disabled).toBe(true)
+    expect(input.value).toBe('90')
+  } finally {
+    preview.mockRestore()
+  }
+})
+
+it('选段不沿用整段开头的有声检测结果，恢复全部后仍提示缺少服务', async () => {
+  const { root, pick, config } = await mount()
+  const preview = vi.spyOn(videoFrames, 'previewVideoFrames').mockResolvedValue(undefined)
+  const probe = vi.spyOn(audioProbe, 'probeVideoSound').mockResolvedValue(true)
+  try {
+    config.services.vision.apiKey = 'test'
+    await openClip(root, pick)
+    clickButton(root, '视觉收藏')
+    await flush()
+    expect(startButton(root).textContent).toContain('去配置服务')
+    await enterTime(root, '开始时间', '15')
+    expect(startButton(root).textContent).toContain('开始处理')
+    clickButton(root, '恢复全部')
+    await flush()
+    expect(startButton(root).textContent).toContain('去配置服务')
+  } finally {
+    preview.mockRestore()
+    probe.mockRestore()
+  }
+})
+
+it('仅分析画面后调回曾转写的选段，仍只发画面，不带上旧转写', async () => {
+  const old = newJob('访谈.mp4', '视频', '要点提炼')
+  old.mediaRange = { start: 10, end: 40 }
+  old.transcript = '旧内容'
+  old.steps[0].status = old.steps[1].status = 'done'
+  old.frameTimes = []
+  vi.mocked(loadDraft).mockResolvedValueOnce({ data: toDraft(old).data, files: {} })
+  const { root, config, pick } = await mount()
+  config.services.vision.apiKey = 'test'
+  const preview = vi.spyOn(videoFrames, 'previewVideoFrames').mockResolvedValue(undefined)
+  try {
+    clickButton(root, '继续')
+    await flush()
+    pick('访谈.mp4')
+    await flush()
+    const video = root.querySelector('video')!
+    Object.defineProperty(video, 'duration', { value: 65 })
+    video.dispatchEvent(new Event('loadedmetadata'))
+    await flush()
+    clickButton(root, '调整片段')
+    await flush()
+    await enterTime(root, '开始时间', '20')
+    clickButton(root, '仅分析画面')
+    await flush()
+    await enterTime(root, '开始时间', '10')
+    startButton(root).click()
+    await flush()
+    expect(runJob).toHaveBeenCalledOnce()
+    const [job] = vi.mocked(runJob).mock.calls[0]
+    expect(job.mediaRange).toEqual(old.mediaRange)
+    expect(job.steps.map((s) => s.id)).toEqual(['organize'])
+    expect(job.transcript).toBeFalsy()
+  } finally {
+    preview.mockRestore()
+  }
+})
+
+it.each(['mp4', 'mp3'])('选择片段、收起、返回后改选不复用旧转写（%s）', async (ext) => {
+  const { root, pick, config } = await mount()
+  config.services.asr.apiKey = 'test'
+  const preview = vi.spyOn(videoFrames, 'previewVideoFrames').mockResolvedValue(undefined)
+  try {
+    await openClip(root, pick, ext)
+    const enter = (label: string, value: string) => enterTime(root, label, value)
+    await enter('开始时间', '00:12')
+    await enter('结束时间', '00:10')
+    expect(startButton(root).disabled).toBe(true)
+    await enter('结束时间', '00:42')
+    clickButton(root, '收起')
+    await flush()
+    expect(root.textContent).toContain('已选择 00:12 至 00:42，共 30 秒')
+    const fail = async () => {
+      vi.mocked(runJob).mockImplementationOnce(async (job) => {
+        job.steps[0].status = job.steps[1].status = 'done'
+        job.transcript = '原片段'
+        throw new Error('整理失败')
+      })
+      startButton(root).click()
+      await vi.waitFor(() => expect(root.textContent).toContain('返回修改'))
+      clickButton(root, '返回修改')
+      await flush()
+      return vi.mocked(runJob).mock.calls.at(-1)![0]
+    }
+    const first = await fail()
+    expect(toDraft(first).data.job.mediaRange).toEqual({ start: 12, end: 42 })
+    expect(await fail()).toBe(first)
+    clickButton(root, '调整片段')
+    await flush()
+    await enter('开始时间', '00:25')
+    const second = await fail()
+    expect(second).not.toBe(first)
+    expect(second.mediaRange).toEqual({ start: 25, end: 42 })
+    clickButton(root, '调整片段')
+    await flush()
+    clickButton(root, '恢复全部')
+    await flush()
+    expect((await fail()).mediaRange).toBeUndefined()
+  } finally {
+    preview.mockRestore()
+  }
+})
+
 it('视频补充文字改动后保留转写和已选画面，提取内容排除补充文字', async () => {
   const { root, pick, config } = await mount()
   config.services.vision.apiKey = 'test'

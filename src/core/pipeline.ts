@@ -25,6 +25,9 @@ import {
   hasSound,
   wavSeconds,
   audioWaveform,
+  selectedAudio,
+  validRange,
+  type MediaRange,
 } from './audio'
 import { transcribeTiming, type Cue } from './transcript'
 import { transcribe, chatJson, type Fetch } from './services'
@@ -135,6 +138,7 @@ export interface Job {
   /** 仅用于确认页核对，不进入笔记正文或属性。 */
   frameLinks?: FrameLink[]
   duration?: number
+  mediaRange?: MediaRange
   transcript?: string
   /** 音视频的补充材料。原文对照、转写时间和转写附件始终只用 transcript。 */
   supplement?: string
@@ -237,7 +241,7 @@ export interface RunContext {
   /** 录音文件自己标的时长，用来核对声音有没有读完整；读不到时为 undefined */
   audioSeconds?: Promise<number | undefined>
   /** 仅本次主动启用时传入，恢复草稿不能凭时间标记授权上传。 */
-  readVideoFrames?: (cancel: AbortSignal, mode: FrameMode) => Promise<VideoFrame[]>
+  readVideoFrames?: (cancel: AbortSignal, mode: FrameMode, range?: MediaRange) => Promise<VideoFrame[]>
   videoHasPicture?: Promise<boolean>
   /** 图片压缩成发给看图服务的 data URL（可只取一个识别范围）、读出像素：要用 WebView 的画布，由界面注入（见 image.ts） */
   toAiUrls: typeof toAiDataUrls
@@ -321,6 +325,7 @@ function call<T>(
 export async function runJob(job: Job, ctx: RunContext): Promise<void> {
   // 即使从旧的续做入口误入，也不能把本地收藏的材料发给服务。
   if (job.mode === '本地收藏') return
+  if (!validRange(job.mediaRange)) throw new AppError('rejected', '片段时间无效，请重新选择。')
   // 未取得可用画面时使用口播规则。自定义指令仍由用户决定。
   const prompts =
     isVisualVideo(job) && usesDefaultPrompt(ctx.prompts, '视觉收藏')
@@ -371,7 +376,7 @@ export async function runJob(job: Job, ctx: RunContext): Promise<void> {
 /** Mac 的网页内核读声音数据超过约 32 MB 的 m4a 会提前结束，留一点余量 */
 const SAFE_DECODE_BYTES = 30 * 1024 ** 2
 
-async function decodeAudio(ctx: RunContext) {
+export async function decodeAudio(ctx: Pick<RunContext, 'readFile' | 'systemAudio' | 'audioSeconds' | 'cancel'>) {
   const whole = async <T extends { duration: number }>(audio: T) => {
     checkComplete(audio.duration, await ctx.audioSeconds)
     return audio
@@ -412,8 +417,9 @@ async function decodeAudio(ctx: RunContext) {
 const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system: string) => Promise<void>> = {
   async extract(job, ctx, step) {
     try {
-      const { samples, duration } = await decodeAudio(ctx)
+      const { samples: original, duration } = await decodeAudio(ctx)
       if (ctx.cancel.aborted) throw new AppError('cancelled', '已取消')
+      const samples = selectedAudio(original, job.mediaRange)
       const chunks: Blob[] = []
       let audible = false
       job.chunkStarts = job.transcribedChunks?.length
@@ -430,7 +436,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
       if (!audible) step.note = '音轨静音'
       job.wavChunks = audible ? chunks : []
       job.duration = duration
-      if (job.type === '音频' && audible) job.waveform = await audioWaveform(samples, ctx.cancel)
+      if (job.type === '音频' && audible) job.waveform = await audioWaveform(original, ctx.cancel)
     } catch (error) {
       if (
         (!isVisualVideo(job) && !frameReader(job, ctx)) ||
@@ -469,7 +475,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
       const seconds = wavSeconds(chunks[i])
       const start = job.chunkStarts?.[i] ?? (i === 0 ? 0 : undefined)
       if (start !== undefined) {
-        const cues = transcribeTiming(part, raw, seconds, offset, start / SAMPLE_RATE)
+        const cues = transcribeTiming(part, raw, seconds, offset, (job.mediaRange?.start ?? 0) + start / SAMPLE_RATE)
         if (cues.length) job.timing = (job.timing ?? []).concat(cues)
       }
       texts.push(part)
@@ -524,7 +530,9 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
       step.note = '正在选取关键画面'
       ctx.onUpdate()
       try {
-        frames = await reader(ctx.cancel, job.mode)
+        const range = job.mediaRange
+        frames = await reader(ctx.cancel, job.mode, range)
+        if (range) frames = frames.filter((frame) => frame.time >= range.start && frame.time < range.end)
       } finally {
         step.note = undefined
       }
@@ -800,8 +808,10 @@ function videoSpeech(job: Job) {
   const text = job.transcript ?? ''
   if (!text) return '无口播'
   const starts = job.transcriptOffsets
-  if (!starts) return modelText(text)
-  const seconds = (i: number) => (job.chunkStarts ? Math.round(job.chunkStarts[i] / SAMPLE_RATE) : i * CHUNK_SECONDS)
+  const origin = job.mediaRange?.start ?? 0
+  if (!starts) return origin ? `[音频段，第 ${origin} 秒起]\n${modelText(text)}` : modelText(text)
+  const seconds = (i: number) =>
+    origin + (job.chunkStarts ? Math.round(job.chunkStarts[i] / SAMPLE_RATE) : i * CHUNK_SECONDS)
   return starts
     .map((start, i) => {
       const part = text.slice(start, starts[i + 1]).trim()

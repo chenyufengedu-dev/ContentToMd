@@ -28,6 +28,7 @@ import {
 import { resolvePrompts } from '../core/defaultPrompts'
 import {
   COST_MISSED,
+  decodeAudio,
   isFrameJob,
   type Job,
   localCollection,
@@ -40,7 +41,18 @@ import {
   useOriginal,
 } from '../core/pipeline'
 import { parseShareText, type ShareInfo } from '../core/shareText'
-import { formatDuration, probeVideoSound, readAudioInput } from '../core/audio'
+import {
+  formatDuration,
+  probeVideoSound,
+  readAudioInput,
+  sameRange,
+  validRange,
+  rangeLabel,
+  spanLabel,
+  waveformEnvelope,
+  type MediaRange,
+} from '../core/audio'
+import MediaRangeEditor from '../components/MediaRangeEditor.vue'
 import { decodeText } from '../core/textFile'
 import { m4aAudioSeconds } from '../core/m4aDuration'
 import FileTypeIcon from '../components/FileTypeIcon.vue'
@@ -76,6 +88,8 @@ import ConfirmPage, { type SavedNote } from './ConfirmPage.vue'
 import SavedView from '../components/SavedView.vue'
 import ProcessingView from '../components/ProcessingView.vue'
 import {
+  ChevronDown,
+  Expand,
   CircleAlert,
   Clock,
   FilePlus2,
@@ -172,6 +186,20 @@ const fileType = ref<SourceType | null>(null)
 /** 音视频的本地地址（缩略图取第一帧）和时长 */
 const fileUrl = ref('')
 const duration = ref<number | null>(null)
+const rangePlayer = shallowRef<HTMLMediaElement>()
+const rangeEditor = ref<InstanceType<typeof MediaRangeEditor>>()
+const mediaRange = ref<MediaRange>()
+const rangeInvalid = ref(false)
+const rangePanel = ref<'closed' | 'open' | 'large'>('closed')
+const rangeOpen = computed(() => rangePanel.value !== 'closed')
+function mediaReady(event: Event) {
+  const player = event.target as HTMLMediaElement
+  if (Number.isFinite(player.duration) && player.duration > 0) duration.value = player.duration
+}
+function toggleRange() {
+  if (rangeOpen.value && !rangeEditor.value?.commit()) return
+  rangePanel.value = rangeOpen.value ? 'closed' : 'open'
+}
 let videoHasPicture: Promise<boolean> | undefined
 const isM4a = (f: File) => f.name.toLowerCase().endsWith('.m4a')
 /** 放入的 MD / TXT / PDF / Word：放入时就解出文字（F07、F15、F16），认不出的不加入 */
@@ -189,11 +217,12 @@ const postTrigger = ref<HTMLButtonElement>()
 const modeGroup = ref<HTMLElement>()
 const mediaText = ref('')
 // 仅本次同一文件、同一模式失败或取消后复用。成功后立即释放，不写入草稿。
-let selectedFrames: { file: File; mode: FrameMode; frames: VideoFrame[] } | undefined
-async function framesFor(f: File, signal: AbortSignal, mode: FrameMode) {
-  if (selectedFrames?.file === f && selectedFrames.mode === mode) return selectedFrames.frames
-  const frames = await readVideoFrames(f, signal, mode)
-  if (!signal.aborted && file.value === f && frames.length) selectedFrames = { file: f, mode, frames }
+let selectedFrames: { file: File; mode: FrameMode; range?: MediaRange; frames: VideoFrame[] } | undefined
+async function framesFor(f: File, signal: AbortSignal, mode: FrameMode, range?: MediaRange) {
+  if (selectedFrames?.file === f && selectedFrames.mode === mode && sameRange(selectedFrames.range, range))
+    return selectedFrames.frames
+  const frames = await readVideoFrames(f, signal, mode, range)
+  if (!signal.aborted && file.value === f && frames.length) selectedFrames = { file: f, mode, range, frames }
   return frames
 }
 const postOpen = ref(false)
@@ -734,6 +763,9 @@ function removeFile(keepDraftFile = false) {
   if (text.trim()) postBody.value = text
 }
 function clearFile() {
+  mediaRange.value = undefined
+  rangePanel.value = 'closed'
+  rangeInvalid.value = false
   selectedFrames = undefined
   videoChoice.value = undefined
   mediaText.value = ''
@@ -957,18 +989,23 @@ const itemInfo = computed(() =>
         textFile.value.encoding && `${textFile.value.encoding} 编码`,
       ].filter((x): x is string => !!x)
     : [
-        duration.value ? formatDuration(duration.value) : '',
-        file.value ? `${(file.value.size / 1048576).toFixed(0)} MB` : '',
+        duration.value ? formatDuration(Math.ceil(duration.value)) : '',
+        file.value
+          ? file.value.size < 1024 ** 2
+            ? `${Math.ceil(file.value.size / 1024)} KB`
+            : `${(file.value.size / 1048576).toFixed(0)} MB`
+          : '',
       ].filter(Boolean),
 )
 
 const job = ref<Job | null>(null)
-// 换文件会清空任务。转写能否用于本次整理，由整理步骤按当前方式判断。
+// 调整范围时先保留上一次已付费的结果，直到真正开始处理新的选段。
+const matchingJob = computed(() => (sameRange(job.value?.mediaRange, mediaRange.value) ? job.value : null))
 const transcribed = computed(
-  () => !!file.value && job.value?.steps.some((s) => s.id === 'transcribe' && s.status === 'done'),
+  () => !!file.value && matchingJob.value?.steps.some((s) => s.id === 'transcribe' && s.status === 'done'),
 )
 const hasTranscriptProgress = computed(
-  () => transcribed.value || (!!file.value && !!job.value?.transcribedChunks?.length),
+  () => transcribed.value || (!!file.value && !!matchingJob.value?.transcribedChunks?.length),
 )
 
 // 开始前检查需要的服务（方案第 8 节“没有配置所需服务”）
@@ -976,7 +1013,9 @@ const soundFile = shallowRef<File>()
 let soundCheck: Promise<void> | undefined
 const visualVideo = computed(() => kind.value === '视频' && mode.value === '视觉收藏')
 const needsProbe = computed(() => {
+  // 预检只读视频开头。选段以本地解码后的实际声音为准，不用片头推断。
   if (
+    mediaRange.value ||
     !aiEnabled.value ||
     videoChoice.value === 'frames' ||
     !props.active ||
@@ -997,8 +1036,8 @@ watch(
   },
   { flush: 'sync' },
 )
-watch([needsProbe, file], ([needed, current], _, cleanup) => {
-  if (!needed || !current || soundFile.value === current || !fileUrl.value || job.value?.wavChunks) return
+watch([needsProbe, file, matchingJob], ([needed, current], _, cleanup) => {
+  if (!needed || !current || soundFile.value === current || !fileUrl.value || matchingJob.value?.wavChunks) return
   const controller = new AbortController()
   cleanup(() => {
     controller.abort()
@@ -1012,7 +1051,8 @@ const requiredServices = computed<ServiceKind[]>(() => {
   if (videoChoice.value === 'frames') return ['vision']
   if (useFrames.value || visualVideo.value) {
     const required: ServiceKind[] = useFrames.value ? ['vision'] : []
-    const audible = job.value?.wavChunks?.length ?? (file.value && soundFile.value === file.value)
+    const audible =
+      matchingJob.value?.wavChunks?.length ?? (!mediaRange.value && file.value && soundFile.value === file.value)
     if (!transcribed.value && audible) required.push('asr')
     if (!useFrames.value && (transcribed.value ? job.value?.transcript : audible)) required.push('text')
     return required
@@ -1166,6 +1206,7 @@ function confirmLocal(note?: Awaited<ReturnType<typeof prepareImportNote>>) {
 }
 
 async function start(localConfirmed = false) {
+  if (rangeOpen.value && !rangeEditor.value?.commit()) return
   if (
     loadingDraft.value ||
     draftReadError.value ||
@@ -1174,6 +1215,7 @@ async function start(localConfirmed = false) {
     readingPost.value ||
     !hasContent.value ||
     blockedMedia.value ||
+    rangeInvalid.value ||
     askLocal.value ||
     askImportImages.value ||
     askLong.value ||
@@ -1214,6 +1256,7 @@ async function start(localConfirmed = false) {
   // 取消后再开始：同样的内容、同一种整理方式时沿用已完成的步骤
   const framesOnly = videoChoice.value === 'frames'
   const same =
+    matchingJob.value &&
     job.value &&
     isFrameJob(job.value) === framesOnly &&
     (importChosen.value ? job.value.mode === '导入笔记' : job.value.mode === mode.value)
@@ -1225,7 +1268,8 @@ async function start(localConfirmed = false) {
     Object.assign(imported, { imported: note.facts, author: note.author })
     job.value = reactive(imported) as Job
   } else if (!same && framesOnly) {
-    if (!file.value || !supportsVideoFrames(fileType.value, mode.value) || hasTranscriptProgress.value) return
+    // 选了仅画面再调回已转写的范围，按这次授权重新建任务，不能把旧转写附上。
+    if (!file.value || !supportsVideoFrames(fileType.value, mode.value)) return
     job.value = newFrameJob(file.value.name, mode.value)
   } else if (!same && !hasTranscriptProgress.value) {
     job.value = reactive(
@@ -1240,6 +1284,7 @@ async function start(localConfirmed = false) {
     ) as Job
   }
   const current = job.value!
+  if (file.value) current.mediaRange = mediaRange.value ? { ...mediaRange.value } : undefined
   if (framesOnly && duration.value && Number.isFinite(duration.value)) current.duration = duration.value
   if (file.value) current.mediaIdentity = { size: file.value.size, lastModified: file.value.lastModified }
   if (current.images || file.value) current.postDraft = hiddenPost()
@@ -1269,6 +1314,7 @@ async function start(localConfirmed = false) {
   current.collection ??= collectionSnapshot(props.config)
   pendingDraft.value = null
   keepDraft(true)
+  rangePanel.value = 'closed'
   starting.value = true
   const startedJob = job.value
   try {
@@ -1280,6 +1326,34 @@ async function start(localConfirmed = false) {
 }
 
 const customPromptFailed = ref(false)
+
+// 波形只在用户展开时本地读取，沿用处理时对长录音、系统解码和时长的检查。
+function audioInput(f: File | null, type: SourceType, cancel: AbortSignal) {
+  const longVideo = type === '视频' && (isMac || isWindows) && (duration.value ?? 0) >= (isMac ? 5 : 2) * 60
+  const recording = type === '音频' && !!f && isM4a(f)
+  const systemFirst = longVideo || (isMac && recording)
+  return {
+    readFile: () => readAudioInput(f!, cancel),
+    systemAudio:
+      isTauri() && f && (systemFirst || (isMac && f.name.toLowerCase().endsWith('.mov')))
+        ? {
+            preferred: systemFirst,
+            read: () => {
+              const task = readMovieAudio(f, cancel).finally(() => {
+                if (movieRead === task) movieRead = undefined
+              })
+              movieRead = task
+              return task
+            },
+          }
+        : undefined,
+    audioSeconds: recording ? m4aAudioSeconds(f) : undefined,
+  }
+}
+async function readWave(signal: AbortSignal) {
+  const { samples } = await decodeAudio({ ...audioInput(file.value, '音频', signal), cancel: signal })
+  return waveformEnvelope(samples, signal)
+}
 
 async function run(useDefault = false) {
   if (!aiEnabled.value || !job.value || job.value.mode === '本地收藏' || phase.value === 'processing') return
@@ -1325,31 +1399,14 @@ async function run(useDefault = false) {
       ])
       if (cancel.aborted) throw new AppError('cancelled', '已取消')
     }
-    // 长视频先按块送入系统转换器，避免同时持有整个视频和解码缓冲区。
-    // 两端按各自的桌面实测选择分界（见进度中的取声对照）。
-    const longVideo = job.value.type === '视频' && (isMac || isWindows) && (duration.value ?? 0) >= (isMac ? 5 : 2) * 60
-    // Mac 的网页内核读不完整声音数据超过约 32 MB 的 m4a。mp3 不走系统转换：它会照着文件里可能写错的总时长提前停。
-    const macRecording = isMac && job.value.type === '音频' && !!f && isM4a(f)
-    const systemFirst = longVideo || macRecording
     await runJob(job.value, {
       config: props.config,
       prompts,
       existingTags: existingTags.value,
       fetch: httpFetch,
-      readFile: () => readAudioInput(f!, cancel),
-      systemAudio:
-        isTauri() && f && (systemFirst || (isMac && f.name.toLowerCase().endsWith('.mov')))
-          ? {
-              preferred: systemFirst,
-              read: () =>
-                (movieRead = readMovieAudio(f, cancel).finally(() => {
-                  movieRead = undefined
-                })),
-            }
-          : undefined,
-      readVideoFrames: useFrames.value && f ? (signal, mode) => framesFor(f, signal, mode) : undefined,
+      ...audioInput(f, job.value.type, cancel),
+      readVideoFrames: useFrames.value && f ? (signal, mode, range) => framesFor(f, signal, mode, range) : undefined,
       videoHasPicture: job.value.type === '视频' ? videoHasPicture : undefined,
-      audioSeconds: job.value.type === '音频' && f && isM4a(f) ? m4aAudioSeconds(f) : undefined,
       toAiUrls: toAiDataUrls,
       readPixels,
       cancel,
@@ -1442,6 +1499,10 @@ const draftLabel = computed(() => {
 async function resumeDraft(media?: File) {
   if (!restoredDraft.value || draftNeedsAi.value) return
   const { job: j, needsFile, organized } = restoredDraft.value
+  if (!validRange(j.mediaRange)) {
+    errors.value = ['草稿中的片段时间无效，请重新导入原文件。']
+    return
+  }
   confirmingDrop.value = false
   if (j.partial) {
     if (j.partial.root !== notesRoot(props.config)) {
@@ -1471,6 +1532,7 @@ async function resumeDraft(media?: File) {
   waitingForMedia.value = false
   pendingDraft.value = null
   clearContent(true)
+  mediaRange.value = j.mediaRange
   if (j.mode === '导入笔记') chooseImport()
   else if (j.mode !== '本地收藏') chooseMode(j.mode)
   source.value = j.source ?? ''
@@ -1483,7 +1545,7 @@ async function resumeDraft(media?: File) {
     file.value = media
     fileType.value = j.type
     fileUrl.value = URL.createObjectURL(media)
-    if (!j.draft && j.type === '视频') {
+    if (!j.draft && (j.type === '视频' || j.type === '音频')) {
       importController = new AbortController()
       probeMedia(media, j.type, importController.signal)
     }
@@ -1759,7 +1821,7 @@ onBeforeUnmount(() => {
             继续
           </button>
         </div>
-        <div v-import-size="`${kind}:${images.length}:${postOpen}`">
+        <div v-import-size="`${kind}:${images.length}:${postOpen}:${rangePanel}`">
           <template v-if="images.length">
             <div class="thumbs" :class="{ sorting: !!sorting }">
               <TransitionGroup name="reorder" :css="false">
@@ -1829,16 +1891,24 @@ onBeforeUnmount(() => {
             </div>
           </template>
 
-          <div v-else-if="file || (textFile && !postOpen)" class="item">
-            <video
+          <div
+            v-else-if="file || (textFile && !postOpen)"
+            class="item"
+            :class="{ 'large-preview': rangePanel === 'large' }"
+          >
+            <button
               v-if="fileType === '视频'"
-              class="thumb"
-              :src="`${fileUrl}#t=0.1`"
-              muted
-              preload="auto"
-              @loadedmetadata="duration = ($event.target as HTMLVideoElement).duration"
-            />
+              class="thumb video-thumb"
+              :class="{ previewing: rangeOpen }"
+              :aria-label="!rangeOpen ? '选择片段' : rangePanel === 'large' ? '缩小视频' : '放大视频'"
+              :disabled="!duration || starting"
+              @click="rangePanel = rangePanel === 'open' ? 'large' : 'open'"
+            >
+              <video ref="rangePlayer" :src="fileUrl" playsinline preload="auto" @loadedmetadata="mediaReady" />
+              <span v-if="rangeOpen"><component :is="rangePanel === 'large' ? X : Expand" :size="16" /></span>
+            </button>
             <span v-else class="thumb thumb-icon">
+              <audio v-if="file" ref="rangePlayer" :src="fileUrl" preload="metadata" @loadedmetadata="mediaReady" />
               <FileTypeIcon :kind="textFile ? kindOfName(textFile.name) : 'audio'" :size="32" />
             </span>
             <span class="item-text">
@@ -1846,7 +1916,20 @@ onBeforeUnmount(() => {
               <span class="item-info"
                 ><span v-for="part in itemInfo" :key="part">{{ part }}</span></span
               >
+              <span v-if="mediaRange && !rangeOpen" class="range-summary"
+                >已选择 {{ rangeLabel(mediaRange) }}，共 {{ spanLabel(mediaRange.end - mediaRange.start) }}</span
+              >
             </span>
+            <button
+              v-if="file && duration"
+              v-press
+              class="link range-toggle"
+              :aria-expanded="rangeOpen"
+              :disabled="starting"
+              @click="toggleRange"
+            >
+              {{ rangeOpen ? '收起' : mediaRange ? '调整片段' : '选择片段' }}<ChevronDown :size="14" />
+            </button>
             <button
               v-if="textFile?.type === '文字' && !(aiEnabled && importChosen && importManual)"
               v-press
@@ -1882,6 +1965,19 @@ onBeforeUnmount(() => {
               </span>
             </span>
           </div>
+          <MediaRangeEditor
+            v-if="file && duration && rangePlayer"
+            ref="rangeEditor"
+            :key="fileUrl"
+            v-model="mediaRange"
+            :duration="duration"
+            :player="rangePlayer"
+            :open="rangeOpen"
+            :active="active && !starting && !closing"
+            :url="fileUrl"
+            :read-wave="readWave"
+            @invalid="rangeInvalid = $event"
+          />
           <div v-if="hasMaterial && (images.length || !postOpen)" class="material-tools">
             <p v-if="images.length" class="hint">
               <template v-if="aiEnabled">{{
@@ -2111,6 +2207,7 @@ onBeforeUnmount(() => {
               readingPost ||
               !hasContent ||
               blockedMedia ||
+              rangeInvalid ||
               (!missingService && !!lengthNotice)
             "
             @click="missingService ? emit('goSettings', missingServices) : start()"
@@ -2383,6 +2480,10 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: var(--sp-4);
 }
+.item.large-preview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
 .thumb {
   position: relative;
   flex: none;
@@ -2398,6 +2499,66 @@ onBeforeUnmount(() => {
   display: grid;
   place-items: center;
   background: var(--card-muted);
+}
+.video-thumb {
+  color-scheme: light dark;
+  padding: 0;
+  border: 0;
+}
+.video-thumb.previewing {
+  width: min(30%, calc(6 * var(--h-sm)));
+  height: auto;
+  aspect-ratio: 16/9;
+}
+.large-preview .video-thumb {
+  grid-column: 1/-1;
+  grid-row: 2;
+  width: min(100%, calc(12 * var(--h-md) + var(--h-sm)));
+  margin-inline: auto;
+}
+.video-thumb video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.video-thumb.previewing video {
+  object-fit: contain;
+}
+.video-thumb span {
+  position: absolute;
+  bottom: var(--sp-1);
+  right: var(--sp-1);
+  display: grid;
+  place-items: center;
+  width: var(--sp-6);
+  height: var(--sp-6);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, light-dark(var(--fg-strong), var(--bg)) 60%, transparent);
+  color: light-dark(var(--card), var(--fg-strong));
+}
+.range-toggle.link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  flex: none;
+  min-height: var(--h-dialog);
+  font-weight: var(--fw-label);
+}
+.range-toggle svg {
+  transition: transform var(--ease);
+}
+.range-toggle[aria-expanded='true'] {
+  color: var(--muted);
+}
+.range-toggle[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.range-summary {
+  color: var(--accent);
+  font-size: var(--fs-md);
+  font-variant-numeric: tabular-nums;
 }
 .kinds {
   display: flex;
@@ -2512,7 +2673,7 @@ button.thumb-region {
 }
 /* 白底截图和白卡片分得开 */
 .thumb-region,
-video.thumb {
+.video-thumb {
   box-shadow: 0 0 0 1px var(--line-strong);
 }
 .thumb-item:not(:only-of-type) .thumb-region {

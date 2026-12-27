@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   audioWaveform,
+  waveformEnvelope,
   checkComplete,
   formatDuration,
   windowsPcm,
@@ -13,6 +14,20 @@ import {
   toWav,
   wavSeconds,
 } from './audio'
+
+it('选段波形保留正负峰值和能量，长录音分块读取也一致', async () => {
+  const controller = new AbortController()
+  const raw = new Int16Array([8, -4, 0, 0, -2, 2, -2, 2])
+  for (const samples of [raw, new Blob([raw]), Float32Array.from(raw, (v) => v / 8)]) {
+    const peaks = await waveformEnvelope(samples, controller.signal, 2)
+    expect(peaks[0]).toBe(1)
+    expect(peaks[1]).toBe(0.5)
+    expect(peaks[2]).toBeCloseTo(Math.sqrt(20) / 8)
+    expect([...peaks.slice(3)]).toEqual([0.25, 0.25, 0.25])
+  }
+  controller.abort()
+  await expect(waveformEnvelope(raw, controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+})
 
 it('波形兼容系统和网页解码，复用采样并响应取消', async () => {
   const ctrl = new AbortController()

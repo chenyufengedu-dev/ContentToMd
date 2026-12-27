@@ -1,5 +1,6 @@
 import { AI_LONG_EDGE, encodeAiImage } from './image'
 import { AppError } from './errors'
+import type { MediaRange } from './audio'
 
 export type FrameMode = '要点提炼' | '视觉收藏'
 
@@ -213,12 +214,19 @@ export async function previewVideoFrames(
 }
 
 /** 只保留最多 160 张灰度小图（960 KiB），选定时间后逐帧压缩。无法解码时返回空数组。 */
-export async function readVideoFrames(file: File, cancel: AbortSignal, mode: FrameMode): Promise<VideoFrame[]> {
+export async function readVideoFrames(
+  file: File,
+  cancel: AbortSignal,
+  mode: FrameMode,
+  range?: MediaRange,
+): Promise<VideoFrame[]> {
   check(cancel)
   const url = URL.createObjectURL(file)
   try {
     return await withVideo(url, cancel, async (video, seek) => {
-      const d = video.duration
+      // 按选段长度分配采样点，场景覆盖率仍使用段内相对时间。
+      const origin = range?.start ?? 0
+      const d = (range ? Math.min(range.end, video.duration) : video.duration) - origin
       if (!Number.isFinite(d) || d <= 0 || !video.videoWidth || !video.videoHeight) return []
       const n = Math.min(160, Math.ceil(d / (d < 40 ? 0.45 : d < 180 ? 1.3 : 2)))
       const canvas = new OffscreenCanvas(W, H)
@@ -227,15 +235,19 @@ export async function readVideoFrames(file: File, cancel: AbortSignal, mode: Fra
       const samples: Sample[] = []
       for (let i = 0; i < n; i++) {
         const t = ((i + 0.5) * d) / n
-        await seek(t)
+        await seek(origin + t)
+        if (range && !(video.currentTime >= origin && video.currentTime < range.end)) continue
         g.drawImage(video, 0, 0, W, H)
         samples.push(feature(t, g.getImageData(0, 0, W, H).data))
       }
+      if (!samples.length) return []
       const times = selectFrameTimes(samples, d, mode)
       const result: VideoFrame[] = []
       let remaining = MAX_URL_BYTES
-      for (const time of times) {
+      for (const relative of times) {
+        const time = origin + relative
         if (video.currentTime !== time) await seek(time)
+        if (range && !(video.currentTime >= origin && video.currentTime < range.end)) continue
         for (const edge of [AI_LONG_EDGE, Math.floor(AI_LONG_EDGE / 2)]) {
           check(cancel)
           const data = await encodeAiImage(video, video.videoWidth, video.videoHeight, edge)
