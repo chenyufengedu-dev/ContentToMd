@@ -10,6 +10,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowR
 import {
   type Config,
   collectionSnapshot,
+  SERVICE_KINDS,
+  sameConnection,
   SERVICE_LABELS,
   isServiceConfigured,
   notesRoot,
@@ -1205,6 +1207,12 @@ function confirmLocal(note?: Awaited<ReturnType<typeof prepareImportNote>>) {
   void refreshTags()
 }
 
+// 只比较连接本身。准备期间更换模型或密钥要重新开始，保存外观设置不打断处理。
+function trackConnections() {
+  const before = SERVICE_KINDS.map((kind) => ({ ...props.config.services[kind] }))
+  return () => SERVICE_KINDS.some((kind, i) => !sameConnection(before[i], props.config.services[kind]))
+}
+
 async function start(localConfirmed = false) {
   if (rangeOpen.value && !rangeEditor.value?.commit()) return
   if (
@@ -1237,13 +1245,22 @@ async function start(localConfirmed = false) {
     } else confirmLocal()
     return
   }
+  const connectionChanged = trackConnections()
   // 用户刚打开画面分析就点开始时，复用正在进行的短检测，避免抢先进入整段解码。
   if (soundCheck) {
     const check = soundCheck
     starting.value = true
     try {
       await check
-      if (disposed || !props.active || soundCheck !== check || missingService.value || phase.value !== 'drop') return
+      if (
+        disposed ||
+        !props.active ||
+        soundCheck !== check ||
+        connectionChanged() ||
+        missingService.value ||
+        phase.value !== 'drop'
+      )
+        return
     } finally {
       starting.value = false
     }
@@ -1263,7 +1280,7 @@ async function start(localConfirmed = false) {
   if (!same && importChosen.value && textFile.value) {
     const current = textFile.value
     const note = await prepareMarkdown(current, false)
-    if (!note) return
+    if (!note || connectionChanged()) return
     const imported = newTextJob(current.name, note.body, '导入笔记')
     Object.assign(imported, { imported: note.facts, author: note.author })
     job.value = reactive(imported) as Job
@@ -1315,11 +1332,23 @@ async function start(localConfirmed = false) {
   pendingDraft.value = null
   keepDraft(true)
   rangePanel.value = 'closed'
+  await startAfterTags(current)
+}
+
+// 开始和续做都只运行点下按钮时的任务。标签读取期间控件锁定，换文件或页面卸载后丢弃旧结果。
+async function startAfterTags(current: Job) {
+  const frames = useFrames.value
+  const connectionChanged = trackConnections()
   starting.value = true
-  const startedJob = job.value
   try {
     await refreshTags()
-    if (job.value === startedJob && phase.value === 'drop') await run()
+    if (disposed || phase.value !== 'drop' || matchingJob.value !== current) return
+    if (modeLabel.value !== current.mode || useFrames.value !== frames || connectionChanged()) {
+      // 留待用户重新开始，无原文件的续做仍显示草稿入口。
+      if (!hasContent.value) backToEdit()
+      return
+    }
+    await run()
   } finally {
     starting.value = false
   }
@@ -1363,6 +1392,7 @@ async function run(useDefault = false) {
     return
   }
   const mode = job.value.mode
+  const connectionChanged = trackConnections()
   const prompts = useDefault ? props.prompts : resolvePrompts(props.prompts, props.config)
   const custom = mode !== '导入笔记' && prompts[mode] !== props.prompts[mode]
   customPromptFailed.value = false
@@ -1397,7 +1427,7 @@ async function run(useDefault = false) {
         videoHasPicture,
         new Promise<void>((resolve) => cancel.addEventListener('abort', () => resolve(), { once: true })),
       ])
-      if (cancel.aborted) throw new AppError('cancelled', '已取消')
+      if (cancel.aborted || connectionChanged()) throw new AppError('cancelled', '已取消')
     }
     await runJob(job.value, {
       config: props.config,
@@ -1457,9 +1487,9 @@ function saveOriginal() {
   keepDraft()
 }
 
-/** 返回修改时保留已完成的转写，避免重新上传音视频。 */
+/** 同一选段重试保留已完成的转写和首段失败时可能漏计的费用。 */
 function backToEdit() {
-  if (hasTranscriptProgress.value) {
+  if (hasTranscriptProgress.value || (file.value && matchingJob.value?.costMissed)) {
     phase.value = 'drop'
     return
   }
@@ -1497,7 +1527,7 @@ const draftLabel = computed(() => {
 
 /** 继续：整理完的回确认页；没整理完的接着处理（已完成的步骤不重做）；音视频没转写完要重新放入原文件 */
 async function resumeDraft(media?: File) {
-  if (!restoredDraft.value || draftNeedsAi.value) return
+  if (starting.value || !restoredDraft.value || draftNeedsAi.value) return
   const { job: j, needsFile, organized } = restoredDraft.value
   if (!validRange(j.mediaRange)) {
     errors.value = ['草稿中的片段时间无效，请重新导入原文件。']
@@ -1566,17 +1596,14 @@ async function resumeDraft(media?: File) {
   job.value = reactive(j) as Job
   // 老版本的完成稿没有原库记录，首次保存前需手动选择。
   j.collection ??= j.draft ? { root: '', domains: [] } : collectionSnapshot(props.config)
-  const restored = job.value
   phase.value = organized ? 'confirm' : 'drop'
-  // 在等待标签前还原选择，避免覆盖等待期间的模式切换。恢复后仍需手动开始。
   if (!organized && isFrameJob(j)) videoChoice.value = 'frames'
-  starting.value = true
-  await refreshTags()
-  starting.value = false
-  if (job.value !== restored || disposed) return
-  // 已有转写却仍需原视频时，先让用户选择画面或其他模式。
-  if (phase.value !== 'drop' || isFrameJob(j)) return
-  if (j.frameTimes === undefined && !(needsFile && transcribed.value)) await run()
+  // 已有转写却仍需原视频时，先让用户选择画面或其他模式，不自动发送材料。
+  if (organized || isFrameJob(j) || j.frameTimes !== undefined || (needsFile && transcribed.value)) {
+    void refreshTags()
+    return
+  }
+  await startAfterTags(job.value)
 }
 function discardDraft() {
   if (!confirmingDrop.value) {
@@ -1765,7 +1792,7 @@ onBeforeUnmount(() => {
 
     <main v-else-if="phase === 'saved' && saved" class="proc-page" @dragover.prevent @drop.prevent="onDrop">
       <SavedView
-        :cost="job?.costUnknown ? undefined : job?.cost"
+        :cost="job?.costUnknown || job?.costMissed ? undefined : job?.cost"
         :cost-missed="job?.costMissed"
         :note="saved"
         :retrying="retrying"
@@ -1804,7 +1831,7 @@ onBeforeUnmount(() => {
       @dragleave.self="dragging = false"
       @drop.prevent="onDrop"
     >
-      <div class="form-scroll">
+      <div class="form-scroll" :inert="starting">
         <p v-if="draftReadError" class="notice">无法读取草稿。为避免覆盖原有内容，请检查文件权限后重新打开软件。</p>
         <div v-if="pendingDraft" class="draft-line">
           <Clock :size="16" aria-hidden="true" />
@@ -2091,6 +2118,7 @@ onBeforeUnmount(() => {
             <Link2 v-if="!source" :size="16" aria-hidden="true" />
             <input
               v-model="source"
+              :disabled="starting"
               placeholder="粘贴来源链接或分享文字"
               spellcheck="false"
               autocorrect="off"
@@ -2134,6 +2162,7 @@ onBeforeUnmount(() => {
                 :key="m"
                 v-press
                 class="mode"
+                :disabled="starting"
                 :class="{ on: mode === m && !importChosen }"
                 :aria-pressed="mode === m && !importChosen"
                 :title="modeHelp(m)"
@@ -2145,6 +2174,7 @@ onBeforeUnmount(() => {
                 v-if="isMarkdown"
                 v-press
                 class="mode"
+                :disabled="starting"
                 :class="{ on: importChosen }"
                 :aria-pressed="importChosen"
                 title="导入你写好的笔记：正文不改，只补标签和摘要"
@@ -2170,7 +2200,13 @@ onBeforeUnmount(() => {
               >{{ transcriptOnly ? '标题与分段要求' : '本次要求' }}<span class="optional"> 选填</span></span
             >
             <span class="input textarea">
-              <textarea v-model="request" rows="2" :maxlength="REQUEST_MAX" :placeholder="requestHint" />
+              <textarea
+                v-model="request"
+                :disabled="starting"
+                rows="2"
+                :maxlength="REQUEST_MAX"
+                :placeholder="requestHint"
+              />
               <span class="count">{{ request.length }}/{{ REQUEST_MAX }}</span>
             </span>
           </label>

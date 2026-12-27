@@ -2664,6 +2664,24 @@ it('修改正文一个字后，未动过的双链、嵌入、公式、脚注、�
   expect(savedBody).toBe('新' + body)
 })
 
+it('两处正文相同，先后点击仍各自定位到原句', async () => {
+  const line = '盖上锅盖小火焖煮十分钟。'
+  const view = await mount(line + '\n\n' + line, false, undefined, undefined, undefined, '', '原文精修', '文字', line)
+  const tabs = [...view.root.querySelectorAll<HTMLButtonElement>('.tab')]
+  tabs.find((tab) => tab.textContent?.includes('原文对照'))!.click()
+  await view.flush()
+  const scroll = vi.fn()
+  const row = view.root.querySelector<HTMLElement>('.panel [data-i="0"]')!
+  row.scrollIntoView = scroll
+  const blocks = view.root.querySelectorAll<HTMLElement>('.tiptap > p')
+  blocks[0].click()
+  await view.flush()
+  expect(scroll).toHaveBeenCalledTimes(1)
+  blocks[1].click()
+  await view.flush()
+  expect(scroll).toHaveBeenCalledTimes(2)
+})
+
 it('切到原文对照时，标题下多出一行，滚动跟着补上，正文留在原来的高度', async () => {
   const view = await mount('图文合并', false, undefined, undefined, undefined, '', '原文精修', '文字', '帖子正文')
   const paper = view.root.querySelector<HTMLElement>('.paper')!

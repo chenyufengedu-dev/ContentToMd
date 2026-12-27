@@ -8,6 +8,7 @@ import {
   PROVIDER_MODELS,
   SERVICE_KINDS,
   SERVICE_LABELS,
+  sameConnection,
   servicePreset,
   TENCENT_ENGINES,
   validAppId,
@@ -53,16 +54,6 @@ function initial(k: ServiceKind, s: ServiceConfig) {
     retest: false,
     timing: s.timing,
   }
-}
-
-function sameConnection(a: ServiceConfig, b: ServiceConfig) {
-  return (
-    a.baseUrl === b.baseUrl &&
-    a.model === b.model &&
-    a.apiKey === b.apiKey &&
-    a.secretId === b.secretId &&
-    a.appId === b.appId
-  )
 }
 
 export function useModelServices(
@@ -182,7 +173,9 @@ export function useModelServices(
     if (v.provider === p) return
     peers(k, true)
     invalidate(k)
-    profiles.set(k + ':' + v.provider, draft.services[k])
+    // 复用的密钥只从当前来源读取，隐藏配置不能保留清空前的副本。
+    const current = draft.services[k]
+    profiles.set(k + ':' + v.provider, current.keySource ? { ...current, apiKey: '' } : current)
     const next = profiles.get(k + ':' + p) ?? { ...servicePreset(k, p), apiKey: '' }
     const parent = next.keySource
     if (parent) {

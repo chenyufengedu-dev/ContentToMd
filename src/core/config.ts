@@ -232,6 +232,16 @@ export function checkBaseUrl(url: string): string | null {
   return '请填写不含账号、密码或查询参数的接口地址。'
 }
 
+export function sameConnection(a: ServiceConfig, b: ServiceConfig) {
+  return (
+    a.baseUrl === b.baseUrl &&
+    a.model === b.model &&
+    a.apiKey === b.apiKey &&
+    a.secretId === b.secretId &&
+    a.appId === b.appId
+  )
+}
+
 export const validAppId = (value?: string) => /^\d{5,12}$/.test(value ?? '')
 export function isTencent(s: ServiceConfig) {
   return providerOf(s.baseUrl) === 'tencent'

@@ -16,8 +16,10 @@ const AI_RESULT = {
 }
 
 function ctx(fetch: Fetch): RunContext {
+  const config = defaultConfig()
+  config.services.text.apiKey = 'test'
   return {
-    config: defaultConfig(),
+    config,
     prompts: DEFAULT_PROMPTS,
     existingTags: [],
     fetch,

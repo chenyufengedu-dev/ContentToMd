@@ -10,6 +10,95 @@ const respond =
   async () =>
     new Response(typeof body === 'string' ? body : JSON.stringify(body), { status })
 
+it.each(['text', 'vision', 'asr'] as const)('%s 密钥或模型为空时实际请求也必须被拦下', async (kind) => {
+  const fetch = vi.fn()
+  for (const field of ['apiKey', 'model']) {
+    const service = { ...(kind === 'asr' ? asr : text), [field]: ' ' }
+    const task =
+      kind === 'asr' ? transcribe(service, new Blob(), fetch) : chatJson(kind, service, '测试', '原文', fetch)
+    await expect(task).rejects.toMatchObject({ code: 'auth' })
+  }
+  expect(fetch).not.toHaveBeenCalled()
+})
+
+it.each(['text', 'vision'] as const)('%s 正常结束却只返回空白，不能通过连接测试', async (kind) => {
+  const reply = (finish_reason: string) => respond(200, { choices: [{ message: { content: '  \n' }, finish_reason }] })
+  await expect(testService(kind, text, reply('stop'))).rejects.toMatchObject({ code: 'bad_response' })
+  await expect(testService(kind, text, reply('length'))).resolves.toBeUndefined()
+})
+
+it('连接测试只接受确实有正文栏位的截断回复', async () => {
+  const reply = (message: unknown) => respond(200, { choices: [{ message, finish_reason: 'length' }] })
+  for (const message of [{}, 'not-message', { content: [] }]) {
+    await expect(testService('vision', text, reply(message))).rejects.toMatchObject({ code: 'bad_response' })
+  }
+  await expect(testService('vision', text, reply({ content: null }))).resolves.toBeUndefined()
+})
+
+it('流式错误和格式错误都不把密钥带入可复制的详情', async () => {
+  const echo = 'Bearer ' + text.apiKey
+  const error = { code: 401, message: echo }
+  const stream = async () =>
+    new Response('data: ' + JSON.stringify({ error }) + '\n\n', {
+      headers: { 'content-type': 'text/event-stream' },
+    })
+  const malformed = respond(200, { choices: [{ message: { content: echo }, finish_reason: 'stop' }] })
+  await expect(chatJson('text', text, 's', 'u', stream)).rejects.toMatchObject({
+    code: 'auth',
+    detail: expect.not.stringContaining(text.apiKey),
+  })
+  await expect(chatJson('text', text, 's', 'u', malformed)).rejects.toMatchObject({
+    code: 'format',
+    detail: expect.not.stringContaining(text.apiKey),
+  })
+})
+
+it('错误里的密钥被 JSON 转义后仍不可复制', async () => {
+  const service = { ...text, apiKey: 'local-"example' }
+  const error = { code: 401, message: 'Bearer ' + service.apiKey }
+  const stream = async () =>
+    new Response('data: ' + JSON.stringify({ error }) + '\n\n', { headers: { 'content-type': 'text/event-stream' } })
+  for (const fetch of [stream, respond(401, { error })]) {
+    await expect(chatJson('text', service, 's', 'u', fetch)).rejects.toMatchObject({
+      code: 'auth',
+      detail: expect.not.stringContaining('local-'),
+    })
+  }
+})
+
+it.each([true, false])('只保留约定的数字用量，服务商附加字段不进账本（流式 %s）', async (stream) => {
+  const usage = {
+    prompt_tokens: 13,
+    completion_tokens: 5,
+    prompt_tokens_details: { cached_tokens: 3, debug: 'extra' },
+    extra: 'private',
+  }
+  const choices = [{ message: { content: '{}' }, delta: { content: '{}' }, finish_reason: 'stop' }]
+  const fetch = async () =>
+    stream
+      ? new Response('data: ' + JSON.stringify({ choices, usage }) + '\n\ndata: [DONE]\n\n', {
+          headers: { 'content-type': 'text/event-stream' },
+        })
+      : Response.json({ choices, usage })
+  const record = vi.fn()
+  await chatJson('vision', text, 's', 'u', fetch, undefined, undefined, record)
+  expect(record).toHaveBeenCalledExactlyOnceWith({
+    prompt_tokens: 13,
+    completion_tokens: 5,
+    prompt_tokens_details: { cached_tokens: 3 },
+  })
+})
+
+it('用量里的无效数值不写入账本，不影响正文', async () => {
+  const record = vi.fn()
+  const fetch = respond(200, {
+    choices: [{ message: { content: '{}' } }],
+    usage: { prompt_tokens: text.apiKey, completion_tokens: -2 },
+  })
+  await expect(chatJson('text', text, 's', 'u', fetch, undefined, undefined, record)).resolves.toEqual({})
+  expect(record).not.toHaveBeenCalled()
+})
+
 async function codeOf(p: Promise<unknown>): Promise<ErrorCode | 'no-error'> {
   try {
     await p

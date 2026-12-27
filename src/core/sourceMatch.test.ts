@@ -1,8 +1,25 @@
 import { describe, expect, it } from 'vitest'
-import { matchToSource, splitSentences } from './sourceMatch'
+import { createSourceMatcher, matchToSource, splitSentences } from './sourceMatch'
 import { SAMPLE_JOB } from '../../dev/sample'
 
 const TRANSCRIPT = SAMPLE_JOB.transcript!
+
+it('编辑只重新匹配改过的段落，移动、重复和删除后重新统计未使用的原句', () => {
+  const first = '春季油菜花已经开了。'
+  const second = '当地游客可以乘坐缆车上山。'
+  const source = first + second
+  const rows = splitSentences(source)
+  const match = createSourceMatcher(source, rows)
+  const before = match([first, second])
+  const after = match([second, second, '短句'])
+  expect(before.matches[1]).not.toBeNull()
+  expect(after.matches[0]).toBe(before.matches[1])
+  expect(after.matches[1]).toBe(after.matches[0])
+  expect(after.matches[2]).toBeNull()
+  expect(after.unused).toEqual([true, false])
+  expect(match([first]).unused).toEqual([false, true])
+  expect(match([second]).matches[0]).not.toBe(before.matches[1])
+})
 
 describe('splitSentences', () => {
   it('按句末标点切分，记下每句在原文里的位置', () => {

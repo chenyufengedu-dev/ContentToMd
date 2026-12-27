@@ -56,11 +56,17 @@ export function matchToSource(
   transcript: string,
   replayRows?: Sentence[],
 ): { sentences: Sentence[]; matches: (Match | null)[]; unused: boolean[] } {
+  return createSourceMatcher(transcript, replayRows)(blocks)
+}
+
+/** 一个原稿共用一份字对索引。只记住上轮正文里的段落，删除和改写不会留下历史副本。 */
+export function createSourceMatcher(transcript: string, replayRows?: Sentence[]) {
   const sentences = replayRows ?? splitSentences(transcript)
   const normalized = sentences.map((s) => normalize(s.text))
   // 每个字对只记录出现过的句子编号，不为每段正文反复构造窗口集合。
   const positions = new Map<string, number[]>()
-  if (blocks.length)
+  let indexed = false
+  function indexSentences() {
     normalized.forEach((sentence, i) => {
       for (const gram of bigrams(sentence)) {
         const list = positions.get(gram)
@@ -68,10 +74,10 @@ export function matchToSource(
         else positions.set(gram, [i])
       }
     })
+    indexed = true
+  }
   const hits = new Uint32Array(sentences.length * MAX_WINDOW)
-  const used = new Array<boolean>(sentences.length).fill(false)
-
-  const matches = blocks.map((block): Match | null => {
+  function locate(block: string): Match | null {
     const norm = normalize(block)
     if (norm.length < MIN_BLOCK_CHARS) return null
     const target = bigrams(norm)
@@ -103,10 +109,25 @@ export function matchToSource(
     }
     // 普通原文对照仍取最早的匹配。回听不能猜起点，留给小节的后续段落定位。
     if (!best || best.score < MIN_SCORE || (replayRows && ambiguous)) return null
-    for (let i = best.from; i <= best.to; i++) used[i] = true
     return { from: best.from, to: best.to, score: best.score }
-  })
+  }
 
-  const unused = normalized.map((s, i) => !used[i] && s.length >= MIN_UNUSED_CHARS)
-  return { sentences, matches, unused }
+  let previous = new Map<string, Match | null>()
+  return (blocks: string[]) => {
+    if (blocks.length && !indexed) indexSentences()
+    const current = new Map<string, Match | null>()
+    const unused = normalized.map((s) => s.length >= MIN_UNUSED_CHARS)
+    const matches = blocks.map((block) => {
+      let match = current.get(block)
+      if (match === undefined) {
+        match = previous.get(block)
+        if (match === undefined) match = locate(block)
+        current.set(block, match)
+        if (match) for (let i = match.from; i <= match.to; i++) unused[i] = false
+      }
+      return match
+    })
+    previous = current
+    return { sentences, matches, unused }
+  }
 }

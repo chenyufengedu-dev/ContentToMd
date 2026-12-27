@@ -6,7 +6,7 @@ import { captureReference, frameSeconds, previewVideoFrames } from '../core/vide
 import { FRAME_LINKS, verifiedFrameLinks } from '../core/frameLinks'
 import { compatibleTime, groupFrames, locateFrames, type LocatedFrame } from '../editor/frameLinks'
 import { closeHistory } from '@tiptap/pm/history'
-import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import { useEditor, EditorContent } from '@tiptap/vue-3'
 import {
   CircleAlert,
@@ -65,7 +65,7 @@ import {
 import { checkImages, cropForSave, type Rect } from '../core/image'
 import { imageFilePath, readImageHtml, rebaseImageHtml } from '../core/imageMarkup'
 import { saveFailure, type SaveFailure } from '../core/saveFailure'
-import { matchToSource } from '../core/sourceMatch'
+import { createSourceMatcher, matchToSource } from '../core/sourceMatch'
 import { HeadingReplay, showHeadingTimes } from '../editor/headingReplay'
 import {
   clearEditRecovery,
@@ -1488,7 +1488,7 @@ function setComparing(on: boolean) {
     void nextTick(() => (paper.scrollTop += body.getBoundingClientRect().top - top))
   activeImage.value = null
   if (!on) clearLink()
-  else if (textCompare.value) refreshCoverage()
+  else if (textCompare.value && !mediaPreview) refreshCoverage(bodyBlocks())
 }
 
 /** 正文里参与比对的段落：段落、列表项、引用里的段落，按出现顺序 */
@@ -1500,16 +1500,16 @@ function bodyBlocks(): HTMLElement[] {
   ]
 }
 
-const coverage = ref(matchToSource([], transcript))
+const matcher = computed(() => createSourceMatcher(transcript, mediaPreview ? rows.value : undefined))
+// 没有播放器时，笔记内查找在打开对照之前也需要原句。
+const coverage = shallowRef(mediaPreview ? matchToSource([], '') : matcher.value([]))
 let matchedTick = -1
-function refreshCoverage() {
-  if (matchedTick === bodyTick.value) return
+let lastMatcher: typeof matcher.value | undefined
+function refreshCoverage(blocks: HTMLElement[]) {
+  if (matchedTick === bodyTick.value && lastMatcher === matcher.value) return
   matchedTick = bodyTick.value
-  coverage.value = matchToSource(
-    bodyBlocks().map((el) => el.textContent ?? ''),
-    transcript,
-    mediaPreview ? rows.value : undefined,
-  )
+  lastMatcher = matcher.value
+  coverage.value = lastMatcher(blocks.map((el) => el.textContent ?? ''))
 }
 
 const activeMatch = ref<{ from: number; to: number } | 'none' | null>(null)
@@ -1619,9 +1619,9 @@ function updateHeadingTimes() {
   const instance = editor.value
   if (!instance || instance.isDestroyed) return
   const headings = new Map<HTMLElement, number>()
-  if (timed.value.length) {
-    refreshCoverage()
+  if (timed.value.length && instance.view.dom.querySelector(':scope > h3')) {
     const blocks = bodyBlocks()
+    refreshCoverage(blocks)
     let heading: HTMLElement | null = null
     let index = 0
     for (const child of instance.view.dom.children) {
@@ -1712,10 +1712,12 @@ function onBodyClick(e: MouseEvent) {
     clearLink()
     return
   }
-  refreshCoverage() // 正文可能刚改过
+  refreshCoverage(blocks) // 正文可能刚改过
   // 段落或列表项在编辑器里的起点：元素内部的位置减一
   markBlock(editor.value.view.posAtDOM(blocks[idx], 0) - 1)
-  activeMatch.value = coverage.value.matches[idx] ?? 'none'
+  // 同文段落复用匹配结果，但每次点击都要让右栏重新定位。
+  const hit = coverage.value.matches[idx]
+  activeMatch.value = hit ? { from: hit.from, to: hit.to } : 'none'
   void nextTick(() => setTimeout(updateLink, 350)) // 等原文滚动到位
 }
 

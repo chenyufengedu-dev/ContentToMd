@@ -824,6 +824,77 @@ it('开始处理后丢弃尚未完成的导入，不替换正在处理的内容'
   expect(root.textContent).not.toContain('待完成.txt')
   expect(vi.mocked(runJob).mock.calls[0][0].fileName).toBe('当前.txt')
 })
+it('读取标签时锁定本次方式和输入，等待结束仍用原来选中的画面和服务', async () => {
+  const { root, pick, config } = await mount()
+  config.services.text.apiKey = ''
+  config.services.vision.apiKey = 'test'
+  config.services.asr.apiKey = 'test'
+  pick('教程.mp4')
+  await flush()
+  root.querySelector<HTMLInputElement>('.frame-option input')!.click()
+  await flush()
+  const tags = deferred<string[]>()
+  vi.mocked(listVaultTags).mockReturnValueOnce(tags.promise)
+  startButton(root).click()
+  await flush()
+  expect(listVaultTags).toHaveBeenCalledOnce()
+  clickButton(root, '提取内容')
+  await flush()
+  expect(root.querySelector('.mode.on')?.textContent).toContain('要点提炼')
+  expect(root.querySelector<HTMLInputElement>('.link-input input')!.disabled).toBe(true)
+  expect(root.querySelector<HTMLTextAreaElement>('.input textarea[rows="2"]')!.disabled).toBe(true)
+  tags.resolve([])
+  await flush()
+  expect(runJob).toHaveBeenCalledTimes(1)
+  expect(vi.mocked(runJob).mock.calls[0][1].readVideoFrames).toBeTypeOf('function')
+})
+
+it.each([false, true])('等待标签时保存了新服务，不自动改发新地址，保留输入或转写草稿（续做 %s）', async (resume) => {
+  const old = newJob('采访.m4a', '音频', '要点提炼')
+  old.transcript = '采访中的原话。'
+  old.steps[0].status = old.steps[1].status = 'done'
+  if (resume) vi.mocked(loadDraft).mockResolvedValueOnce({ data: toDraft(old).data, files: {} })
+  const { root, pick, config } = await mount()
+  if (!resume) {
+    pick('内容.txt')
+    await flush()
+  }
+  const pending = deferred<string[]>()
+  vi.mocked(listVaultTags).mockReturnValueOnce(pending.promise)
+  if (resume) clickButton(root, '继续')
+  else startButton(root).click()
+  await flush()
+  expect(listVaultTags).toHaveBeenCalledOnce()
+  config.services = { ...config.services, text: { ...config.services.text, baseUrl: 'https://other.invalid/v1' } }
+  pending.resolve([])
+  await flush()
+  expect(runJob).not.toHaveBeenCalled()
+  expect(root.textContent).toContain(resume ? old.fileName : '内容.txt')
+  if (resume) clickButton(root, '继续')
+  else startButton(root).click()
+  await flush()
+  expect(runJob).toHaveBeenCalledOnce()
+  if (resume) expect(vi.mocked(runJob).mock.calls[0][0].transcript).toBe(old.transcript)
+})
+
+it.each([false, true])(
+  '等待标签时对照实际连接，原地换模型会拦截，保存相同服务不打断（换模型 %s）',
+  async (changeModel) => {
+    const { root, pick, config } = await mount()
+    pick('内容.txt')
+    await flush()
+    const tags = deferred<string[]>()
+    vi.mocked(listVaultTags).mockReturnValueOnce(tags.promise)
+    startButton(root).click()
+    await flush()
+    if (changeModel) config.services.text.model = 'other-model'
+    else config.services = { ...config.services, text: { ...config.services.text } }
+    tags.resolve([])
+    await flush()
+    expect(runJob).toHaveBeenCalledTimes(changeModel ? 0 : 1)
+  },
+)
+
 it('读取收藏库标签期间连续开始只运行一次', async () => {
   const { pick } = await mount()
   pick('当前.txt')
@@ -1917,6 +1988,38 @@ it('恢复视频后不自动发送画面，重新勾选可复用转写', async (
   const [job, context] = vi.mocked(runJob).mock.calls[0]
   expect(job.transcript).toBe(old.transcript)
   expect(context.readVideoFrames).toBeTypeOf('function')
+})
+
+it('首段转写响应损坏后返回修改，原片重试保留漏计标记，更换文件时清除', async () => {
+  const { root, pick, config } = await mount()
+  config.services.asr.apiKey = 'test'
+  pick('会谈.m4a')
+  await flush()
+  vi.mocked(runJob).mockImplementationOnce(async (job) => {
+    job.steps[0].status = 'done'
+    job.steps[1].status = 'failed'
+    job.wavChunks = [new Blob(['first'])]
+    job.costMissed = job.costUnknown = true
+    throw new Error('转写响应损坏')
+  })
+  startButton(root).click()
+  await flush()
+  clickButton(root, '返回修改')
+  await flush()
+  startButton(root).click()
+  await flush()
+  const retry = vi.mocked(runJob).mock.calls[1][0]
+  expect(retry.costMissed).toBe(true)
+  expect(retry.costUnknown).toBe(true)
+  clickButton(root, '返回修改')
+  await flush()
+  root.querySelector<HTMLButtonElement>('[aria-label=移除文件]')!.click()
+  await flush()
+  pick('另一场.m4a')
+  await flush()
+  startButton(root).click()
+  await flush()
+  expect(vi.mocked(runJob).mock.calls[2][0].costMissed).toBeUndefined()
 })
 
 it('分段转写中断后返回修改并切换模式，保留已付款的段', async () => {

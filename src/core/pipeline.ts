@@ -262,14 +262,19 @@ function frameReader(job: Job, ctx: RunContext) {
   return supportsVideoFrames(job.type, job.mode) ? ctx.readVideoFrames : undefined
 }
 
+// 只有默认转写在没有指定单价时沿用免填价格的规则。
+function mayCharge(kind: ServiceKind, config: Config) {
+  const asr = config.services.asr
+  return kind !== 'asr' || !isDefaultAsr(asr) || asr.price?.perHour !== undefined
+}
+
 /** 记一笔费用：加到这一条的花费上，再交给界面存起来 */
 async function recordUsage(job: Job, ctx: RunContext, kind: ServiceKind, usage?: Usage, seconds?: number) {
   const s = ctx.config.services[kind]
   const at = new Date()
   const cost = kind === 'asr' ? estimateAsrCost(s.price, seconds) : estimateCost(s.price, usage)
-  // 只有默认转写沿用免填价格的规则，其他服务不能用部分费用代替总价。
   if (cost !== null) job.cost = (job.cost ?? 0) + cost
-  else if (kind !== 'asr' || !isDefaultAsr(s)) job.costUnknown = true
+  else if (mayCharge(kind, ctx.config)) job.costUnknown = true
   ctx.onUsage?.({
     time: at.toISOString(),
     service: kind,
@@ -303,9 +308,13 @@ function call<T>(
         if (waited) step.note = before
         return r
       } catch (e) {
-        const asr = ctx.config.services.asr
-        const billed = kind !== 'asr' || !isDefaultAsr(asr) || asr.price?.perHour !== undefined
-        if (sent && billed && (isAppError(e, 'cancelled') || isAppError(e, 'timeout'))) job.costMissed = true
+        const billed = sent && mayCharge(kind, ctx.config)
+        // 付费转写已返回损坏的结果，无法确认是否扣费，不能把重试金额当作总价。
+        if (billed && kind === 'asr' && isAppError(e, 'bad_response')) {
+          await recordUsage(job, ctx, kind)
+          job.costMissed = true
+        }
+        if (billed && (isAppError(e, 'cancelled') || isAppError(e, 'timeout'))) job.costMissed = true
         throw e
       }
     },
@@ -625,7 +634,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
     // 上次因为输出被截断改成了分块，重试时接着做，不再整段发一次
     const target = job.chunkPlan?.target
     if (byText && (target || (mode === '原文精修' && job.transcript!.length > REFINE_SINGLE_MAX)))
-      return organizeInChunks(job, ctx, step, system, extra, onText, target ?? REFINE_CHUNK)
+      return organizeInChunks(job, ctx, step, kind, system, extra, onText, target ?? REFINE_CHUNK)
     const reference = modelText(supplement)
     const user = frames.length
       ? [
@@ -678,7 +687,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
         return
       } catch (e) {
         if (byText && isAppError(e, 'truncated') && job.transcript!.length >= SPLIT_MIN)
-          return organizeInChunks(job, ctx, step, system, extra, onText, Math.ceil(job.transcript!.length / 2))
+          return organizeInChunks(job, ctx, step, kind, system, extra, onText, Math.ceil(job.transcript!.length / 2))
         if (reader || !isAppError(e, 'format') || attempt >= 1) throw e
       }
     }
@@ -825,8 +834,6 @@ function videoSpeech(job: Job) {
 const sourceDesc = (job: Job) =>
   job.type === '文字' ? '文字文件' : job.type === '文档' ? `文档（${job.fileName}）` : `${job.type}（语音转写）`
 
-/** 调一次整理服务并校验结果。服务回了话就记一笔费用（没带用量时金额记为不知道），连不上、超时这些没花钱的不记；
- * 返回格式不对要重试时，这次也已经花了钱，照样记 */
 /** 只补信息：一次 AI 调用拿标题、领域、标签、关键词、摘要；音视频的转写另按 AI 给的位置分段 */
 async function fillMeta(job: Job, ctx: RunContext, step: StepState, text: string) {
   const spoken = job.type === '视频' || job.type === '音频'
@@ -898,22 +905,29 @@ async function askJson(
     kind,
     async (fetch) => {
       let used: Usage | undefined
-      let answered = false
+      let received = false
+      let completed = false
       try {
         const raw = await chatJson(
           kind,
           ctx.config.services[kind],
           system,
           user,
-          fetch,
+          async (url, init) => {
+            const response = await fetch(url, init)
+            received = response.ok
+            return response
+          },
           ctx.cancel,
           onText,
           (u) => (used = u),
         )
-        answered = true
+        completed = true
         return raw
       } finally {
-        if (used || answered) await recordUsage(job, ctx, kind, used)
+        // 成功响应即使无法解析也可能计费。逐次记录，不能让下一次成功掩盖缺失用量。
+        if (received && !completed && used?.completion_tokens === undefined) job.costMissed = true
+        if (received) await recordUsage(job, ctx, kind, used)
       }
     },
     ctx,
@@ -941,6 +955,7 @@ async function organizeInChunks(
   job: Job,
   ctx: RunContext,
   step: StepState,
+  kind: 'text' | 'vision',
   system: string,
   extra: { shareText?: string; request?: string },
   onText: (soFar: string) => void,
@@ -1001,7 +1016,7 @@ async function organizeInChunks(
     )
     for (let attempt = 0; ; attempt++) {
       try {
-        const raw = await askJson(job, ctx, step, 'text', instruction, user, preview)
+        const raw = await askJson(job, ctx, step, kind, instruction, user, preview)
         if (ctx.cancel.aborted) throw new AppError('cancelled', '已取消')
         if (request && raw && typeof raw === 'object' && 'skip' in raw && raw.skip === true) return 'skip'
         const { draft, domainFallback } = requireDraft(raw, ctx)
@@ -1043,7 +1058,7 @@ async function organizeInChunks(
       job,
       ctx,
       step,
-      'text',
+      kind,
       '依据已整理的正文，按用户要求只返回一个 JSON 对象。先写 summary（概括全部保留内容，最多两句），再写 title（不超过 30 字）。不改写正文，不提省略了什么。\n' +
         wording.trim(),
       buildUserMessage('保留的分段正文', body, { request }),
@@ -1061,7 +1076,7 @@ async function organizeInChunks(
       throw new AppError('format', '未能生成长文标题和摘要，请重试。')
     head = { ...head, title: raw.title.trim(), summary: raw.summary.trim() }
   } else if (parts.length > 1) {
-    const merged = await mergeMeta(job, ctx, step, drafts)
+    const merged = await mergeMeta(job, ctx, step, kind, drafts)
     if (merged) {
       domainFallback = merged.domainFallback
       head = {
@@ -1083,7 +1098,7 @@ async function organizeInChunks(
 }
 
 /** 用各块的标题和摘要写出全文的标题、摘要、领域和标签。正文已经整理好了，这一步失败时改用第一块的，不让整条失败 */
-async function mergeMeta(job: Job, ctx: RunContext, step: StepState, drafts: NoteDraft[]) {
+async function mergeMeta(job: Job, ctx: RunContext, step: StepState, kind: 'text' | 'vision', drafts: NoteDraft[]) {
   const outline = drafts
     .map((d, i) => `第 ${i + 1} 段\n标题：${d.title}\n摘要：${d.summary}\n关键词：${d.keywords.join('、')}`)
     .join('\n\n')
@@ -1092,7 +1107,7 @@ async function mergeMeta(job: Job, ctx: RunContext, step: StepState, drafts: Not
       job,
       ctx,
       step,
-      'text',
+      kind,
       buildMetaPrompt(ctx.prompts, ctx.config.domains, ctx.existingTags, false),
       buildUserMessage('同一篇长文各段的标题和摘要，请为全文写标题和摘要', outline, { shareText: job.shareText }),
     )

@@ -50,6 +50,86 @@ const chatRaw = (content: string) => () =>
 const chatOk = (content: unknown) => chatRaw(JSON.stringify(content))
 const chatStatus = (status: number) => () => new Response('', { status })
 
+it('已转写的草稿无需原文件，缺文字服务时保留原话且零请求，补齐后只整理', async () => {
+  const job = jobAfterExtract()
+  job.steps[1].status = 'done'
+  job.transcript = CLEANED
+  const resumed = fromDraft(toDraft(job).data, {})
+  expect(resumed.needsFile).toBe(false)
+  const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
+  const context = ctx(fetch)
+  context.config.services.text = { baseUrl: 'https://example.invalid/v1', model: 'example', apiKey: '  ' }
+  await expect(runJob(resumed.job, context)).rejects.toMatchObject({ code: 'auth' })
+  expect(calls.urls).toEqual([])
+  expect(resumed.job.transcript).toBe(CLEANED)
+  context.config.services.text.apiKey = 'test'
+  await runJob(resumed.job, context)
+  expect(calls.chat).toBe(1)
+  expect(calls.asr).toBe(0)
+})
+
+it('未取到画面且看图回复被截断，分段和合并摘要仍只用本次选择的看图服务', async () => {
+  const job = jobAfterExtract()
+  job.steps[1].status = 'done'
+  job.transcript = '制图前先确认地图比例和坐标。'.repeat(90)
+  const { fetch, calls } = fakeServices([
+    () => Response.json({ choices: [{ message: { content: '' }, finish_reason: 'length' }] }),
+    chatOk(AI_RESULT),
+  ])
+  const context = ctx(fetch)
+  context.config.services.text = { baseUrl: 'https://example.invalid/v1', model: 'example', apiKey: '' }
+  context.config.services.vision.apiKey = 'test'
+  context.readVideoFrames = async () => []
+  await runJob(job, context)
+  expect(calls.asr).toBe(0)
+  expect(calls.urls.length).toBeGreaterThanOrEqual(4)
+  expect(new Set(calls.urls)).toEqual(new Set([context.config.services.vision.baseUrl + '/chat/completions']))
+})
+
+it('付费转写收到损坏的响应，手动重试成功后仍保留漏计提示', async () => {
+  const job = jobAfterExtract()
+  job.mode = '提取内容'
+  job.wavChunks = [toWav(new Int16Array(SAMPLE_RATE))]
+  const fetch = vi
+    .fn<Fetch>()
+    .mockResolvedValueOnce(Response.json({ text: null }))
+    .mockResolvedValueOnce(Response.json({ text: '会谈内容。' }))
+  const c = ctx(fetch)
+  c.config.services.text.apiKey = ''
+  c.config.services.asr.price = { perHour: 3.6 }
+  const records: UsageRecord[] = []
+  c.onUsage = (r) => records.push(r)
+  await expect(runJob(job, c)).rejects.toMatchObject({ code: 'bad_response' })
+  await runJob(job, c)
+  expect(fetch).toHaveBeenCalledTimes(2)
+  expect(records.map((r) => r.cost)).toEqual([null, 0.001])
+  expect(job.costMissed).toBe(true)
+  expect(job.costUnknown).toBe(true)
+  expect(job.draft?.body).toBe('会谈内容。')
+})
+
+it('首次成功响应格式错误、缺用量，自动重试成功也不能只展示第二次的费用', async () => {
+  const job = newTextJob('会议.txt', '下周一开会。', '要点提炼')
+  const { fetch, calls } = fakeServices([
+    chatRaw('无法解析'),
+    () =>
+      Response.json({
+        choices: [{ message: { content: JSON.stringify(AI_RESULT) }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 1000, completion_tokens: 2000 },
+      }),
+  ])
+  const c = ctx(fetch)
+  c.config.services.text.apiKey = 'test'
+  c.config.services.text.price = { input: 2, output: 4 }
+  const records: UsageRecord[] = []
+  await runJob(job, { ...c, onUsage: (r) => records.push(r) })
+  expect(calls.chat).toBe(2)
+  expect(records.map((r) => r.cost)).toEqual([null, 0.01])
+  expect(job.costUnknown).toBe(true)
+  expect(job.costMissed).toBe(true)
+  expect(job.draft?.title).toBe(AI_RESULT.title)
+})
+
 it('误把本地收藏的草稿交给续做流程时也不会请求服务', async () => {
   const job = newTextJob('会议纪要.txt', '尚未公布的议程', '本地收藏')
   const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
@@ -70,6 +150,8 @@ function jobAfterExtract(): Job {
 
 function ctx(fetch: Fetch): RunContext {
   const config = defaultConfig()
+  config.services.text.apiKey = 'test'
+  config.services.vision.apiKey = 'test'
   config.services.asr.apiKey = 'test'
   return {
     config,
@@ -274,6 +356,7 @@ describe('runJob', () => {
       appId: '1250000068',
     }
     context.config.services.text.price = { input: 1, output: 2 }
+    context.config.services.text.apiKey = ''
     job.mode = '提取内容'
     await runJob(job, context)
     expect(replies).toHaveBeenCalledTimes(2)
@@ -723,7 +806,9 @@ describe('runJob：图片', () => {
     const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
     const job = jobAfterExtract()
     job.mode = '提取内容'
-    await runJob(job, ctx(fetch))
+    const context = ctx(fetch)
+    context.config.services.text.apiKey = ''
+    await runJob(job, context)
     expect(calls.chat).toBe(0)
     expect(job.draft).toMatchObject({ body: `${CLEANED}\n${CLEANED}`, summary: '', tags: [], keywords: [] })
   })
@@ -985,7 +1070,7 @@ describe('视频画面', () => {
   it('手动截图视频有声音但没配文字整理时，在请求转写前停止', async () => {
     const { fetch, calls } = fakeServices([])
     const context = ctx(fetch)
-    context.config.services.asr.apiKey = 'test'
+    context.config.services.text.apiKey = ''
     const job = jobAfterExtract()
     job.mode = '视觉收藏'
     await expect(runJob(job, context)).rejects.toThrow('请先在设置中配置文字整理服务')

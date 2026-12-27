@@ -27,6 +27,15 @@ describe('estimateCost：用量 × 用户填的单价（元 / 百万 tokens）',
     expect(estimateCost({ input: 1 }, usage)).toBeNull()
     expect(estimateCost({ input: 1, output: 4 }, undefined)).toBeNull()
   })
+  it('输入输出缺项或缓存计数矛盾时不把未知部分按零估算', () => {
+    const price = { input: 1, output: 4 }
+    expect(estimateCost(price, { prompt_tokens: 10 })).toBeNull()
+    expect(estimateCost(price, { completion_tokens: 5 })).toBeNull()
+    expect(estimateCost(price, { ...usage, prompt_cache_miss_tokens: 500 })).toBeNull()
+    expect(estimateCost(price, { ...usage, prompt_tokens: 0 })).toBeNull()
+    expect(estimateCost(price, { ...usage, prompt_tokens_details: { cached_tokens: 0 } })).toBeNull()
+    expect(estimateCost(price, { ...usage, prompt_tokens: undefined })).toBeCloseTo(0.007, 8)
+  })
   it('价格填 0（免费模型）：0 元', () => {
     expect(estimateCost({ input: 0, output: 0 }, usage)).toBe(0)
     expect(hasPrice({ input: 0, output: 0 })).toBe(true)

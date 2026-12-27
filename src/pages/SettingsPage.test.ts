@@ -899,6 +899,34 @@ it('腾讯云保存时自动获取 AppID，获取失败允许手填，不发送�
     model: '16k_zh',
   })
 })
+it.each([
+  ['清空', '', true, ''],
+  ['替换', 'replacement', true, 'replacement'],
+  ['独立填写', '', false, 'standalone'],
+] as const)('切回看图服务时检查隐藏配置的密钥来源（%s）', async (_label, next, shared, expected) => {
+  const { root, vm } = await mount(undefined, (c) => {
+    c.services.text.apiKey = 'previous'
+    c.services.vision.apiKey = shared ? 'previous' : 'standalone'
+    if (shared) c.services.vision.keySource = 'text'
+  })
+  await choose(root, '看图理解服务商', 'OpenAI')
+  if (next) await enter(root, '[data-service=text] [data-field=key]', next)
+  else root.querySelector<HTMLButtonElement>('[data-service=text] .clear-secret')!.click()
+  await nextTick()
+  vi.mocked(listModels).mockClear()
+  await choose(root, '看图理解服务商', 'DeepSeek')
+  expect(
+    vi
+      .mocked(listModels)
+      .mock.calls.filter(([k]) => k === 'vision')
+      .map(([, service]) => service.apiKey),
+  ).toEqual(expected ? [expected] : [])
+  expect(await vm.save()).toBe(true)
+  const saved = vi.mocked(saveConfig).mock.lastCall![0].services.vision
+  expect(saved.apiKey).toBe(expected)
+  expect(saved.keySource).toBe(shared && next ? 'text' : undefined)
+})
+
 it('复用同一服务商的密钥，切换来源后不把新密钥带给旧服务商', async () => {
   const { root, vm } = await mount()
   await choose(root, '文字整理服务商', '通义千问')

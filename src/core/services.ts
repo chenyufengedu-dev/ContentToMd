@@ -1,12 +1,20 @@
 // 服务接入层：OpenAI 兼容接口。fetch 由外壳注入，这里不依赖 Tauri（方案第 11、12.1 节）
 
 import type { ServiceConfig, ServiceKind } from './config'
-import { SERVICE_LABELS, checkBaseUrl, hasTencentFields, isTencent, providerOf, PROVIDERS } from './config'
+import {
+  SERVICE_LABELS,
+  checkBaseUrl,
+  hasTencentFields,
+  isServiceConfigured,
+  isTencent,
+  providerOf,
+  PROVIDERS,
+} from './config'
 import { appIdRequest, flashRequest, flashResult, readAppId } from './tencentAsr'
 import { toWav, cleanTranscript, hasSpeech, testAudio, wavSeconds } from './audio'
 import { transcribeTiming } from './transcript'
 import { AppError, isAppError } from './errors'
-import type { Usage } from './cost'
+import { usageSchema, type Usage } from './cost'
 import { z } from 'zod'
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>
@@ -32,7 +40,10 @@ async function request(
     if (tencent) return ''
     const headers = init.headers
     const token = headers && 'Authorization' in headers ? headers.Authorization.replace(/^Bearer /, '') : ''
-    return token ? text.replaceAll(token, '****') : text
+    if (!token) return text
+    const escaped = JSON.stringify(token).slice(1, -1)
+    const masked = escaped === token ? text : text.replaceAll(escaped, '****')
+    return masked.replaceAll(token, '****')
   }
   const insecure = checkBaseUrl(tencent ? url.split('?')[0] : url)
   if (insecure) throw new AppError('insecure_url', insecure)
@@ -71,9 +82,9 @@ async function request(
     }
     // 流式输出接管计时，普通响应和错误正文共用从发送开始的期限。
     if (responseType === 'stream' && res.body && /event-stream/i.test(res.headers.get('Content-Type') ?? ''))
-      return { stream: res.body }
+      return { stream: res.body, diagnostic }
     const data = await Promise.race([res.json(), stopped])
-    return { data }
+    return { data, diagnostic }
   } catch (e) {
     if (e instanceof AppError) throw e // 上面的取消、超时
     if (cancel?.aborted) throw new AppError('cancelled', '已取消')
@@ -118,6 +129,14 @@ function responseError(kind: ServiceKind, status: number, body: string) {
   if (status === 404 || (status === 400 && /model/i.test(body)))
     return new AppError('not_found', `${name}接口或模型不存在，请检查地址和模型名。`, detail)
   return new AppError('rejected', `${name}不接受此请求，请检查接口地址和模型名。`, detail)
+}
+
+// 续做、分段和重试也要检查实际接收材料的服务。获取模型列表时允许尚未选择模型。
+function requireService(kind: ServiceKind, s: ServiceConfig) {
+  if (isServiceConfigured(s)) return
+  const insecure = checkBaseUrl(s.baseUrl)
+  if (insecure) throw new AppError('insecure_url', insecure)
+  throw new AppError('auth', '请先在设置中配置' + SERVICE_LABELS[kind] + '服务。')
 }
 
 function bearer(s: ServiceConfig) {
@@ -191,12 +210,14 @@ export async function testService(
     const wav = detected ? testAudio() : toWav(new Float32Array(8000))
     const result = await transcribe(s, wav, fetch, cancel, TEST_TIMEOUT_MS).catch(failed)
     const text = cleanTranscript(result.text)
-    if (detected && hasSpeech(text)) {
+    if (detected) {
+      if (!hasSpeech(text)) throw new AppError('bad_response', '语音转写结果异常，请重试。')
       const cues = transcribeTiming(text, result, wavSeconds(wav), 0, 0)
       detected(cues.some((c) => c.words?.length) ? 'word' : cues.length ? 'sentence' : 'text')
     }
     return
   }
+  requireService(kind, s)
   const content =
     kind === 'vision'
       ? [
@@ -222,12 +243,13 @@ export async function testService(
   ).catch(failed)
   const choice = data?.choices?.[0]
   checkFinish(kind, choice?.finish_reason)
-  if (
-    !choice?.message ||
-    data.error ||
-    choice.error ||
-    (choice.finish_reason !== 'length' && typeof choice.message.content !== 'string')
-  )
+  // 测试只允许少量输出。额度用完可没有可见文字，但仍要有合法的回复结构。
+  const answer = choice?.message?.content
+  const valid =
+    typeof answer === 'string'
+      ? answer.trim() !== '' || choice.finish_reason === 'length'
+      : answer === null && choice?.finish_reason === 'length'
+  if (!valid || data.error || choice.error)
     throw new AppError('bad_response', '服务返回内容异常，请检查接口地址和模型名。')
 }
 
@@ -241,6 +263,7 @@ export async function transcribe(
   cancel?: AbortSignal,
   timeout = TIMEOUT_MS.asr,
 ) {
+  requireService('asr', s)
   if (isTencent(s)) {
     const { url, init } = await flashRequest(s, wav)
     const { data } = await request('asr', fetch, url, init, timeout, cancel)
@@ -308,6 +331,7 @@ export async function chatJson(
   /** 这次调用用了多少 tokens（F14 费用记录）；服务没返回用量时不调用 */
   onUsage?: (u: Usage) => void,
 ): Promise<unknown> {
+  requireService(kind, s)
   const res = await request(
     kind,
     fetch,
@@ -333,27 +357,32 @@ export async function chatJson(
   let content: unknown
   let finish: unknown
   let complete = true
+  function recordUsage(raw: unknown) {
+    if (!onUsage) return
+    const parsed = usageSchema.safeParse(raw)
+    if (parsed.success) onUsage(parsed.data)
+  }
   if (res.stream) {
-    ;({ content, finish, complete } = await readStream(kind, res.stream, onText, cancel, onUsage))
+    ;({ content, finish, complete } = await readStream(kind, res.stream, res.diagnostic, onText, cancel, recordUsage))
   } else {
     const data = res.data
     if (cancel?.aborted) throw new AppError('cancelled', '已取消')
     content = data?.choices?.[0]?.message?.content
     finish = data?.choices?.[0]?.finish_reason
-    if (data?.usage) onUsage?.(data.usage)
+    if (data?.usage) recordUsage(data.usage)
   }
   checkFinish(kind, finish)
   // 先于空白判断：思考用完输出额度时正文也是空的，原样重发只会再花一次钱
   if (finish === 'length') throw new AppError('truncated', '整理结果被截断，请减少内容后重试。', 'finish_reason=length')
   // 写完了却只有空白：JSON 模式偶尔会这样，再试一次就好。没写完的是连接断了
   if (typeof content === 'string' && !content.trim() && complete)
-    throw new AppError('empty_reply', '服务返回内容异常，请重试。', `finish_reason=${String(finish)}`)
+    throw new AppError('empty_reply', '服务返回内容异常，请重试。', `finish_reason=${res.diagnostic(String(finish))}`)
   if (typeof content !== 'string' || !content.trim()) throw new AppError('bad_response', '服务返回内容异常，请重试。')
   try {
     return parseJson(content)
   } catch {
     if (!complete) throw new AppError('network', '连接已中断，请检查网络后重试。')
-    throw new AppError('format', '整理结果格式异常，请重试。', content.slice(0, 500))
+    throw new AppError('format', '整理结果格式异常，请重试。', res.diagnostic(content).slice(0, 500))
   }
 }
 
@@ -361,16 +390,17 @@ export async function chatJson(
 async function readStream(
   kind: ServiceKind,
   body: ReadableStream<Uint8Array>,
+  diagnostic: (text: string) => string,
   onText?: (soFar: string) => void,
   cancel?: AbortSignal,
-  onUsage?: (usage: Usage) => void,
+  onUsage?: (usage: unknown) => void,
 ): Promise<{ content: string; finish: unknown; complete: boolean }> {
   const reader = body.getReader()
   const decoder = new TextDecoder()
   let buf = ''
   let content = ''
   let finish: unknown
-  let usage: Usage | undefined
+  let usage: unknown
   let ended = false
   let timedOut = false
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -397,7 +427,7 @@ async function readStream(
         throw responseError(
           kind,
           typeof chunk.error.code === 'number' ? chunk.error.code : 500,
-          JSON.stringify(chunk.error),
+          diagnostic(JSON.stringify(chunk.error)),
         )
       const choice = chunk?.choices?.[0]
       if (typeof choice?.delta?.content === 'string') content += choice.delta.content
@@ -428,8 +458,8 @@ async function readStream(
   } catch (e) {
     if (cancel?.aborted) throw new AppError('cancelled', '已取消')
     if (e instanceof AppError) throw e
-    if (e instanceof SyntaxError) throw new AppError('bad_response', '服务返回内容异常，请重试。', String(e))
-    throw new AppError('network', '连接已中断，请检查网络后重试。', String(e))
+    if (e instanceof SyntaxError) throw new AppError('bad_response', '服务返回内容异常，请重试。')
+    throw new AppError('network', '连接已中断，请检查网络后重试。', diagnostic(String(e)))
   } finally {
     clearTimeout(timer)
     cancel?.removeEventListener('abort', stop)

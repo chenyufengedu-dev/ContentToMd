@@ -158,7 +158,10 @@ it('转写接口返回网页或错误对象不能通过测试，空文字不猜�
       code: 'bad_response',
     })
   const detected = vi.fn()
-  await testService('asr', asr, async () => Response.json({ text: '' }), undefined, detected)
+  // 引导页发的是静音，设置页发的示例语音应当能转写出文字。
+  const empty = async () => Response.json({ text: '' })
+  await expect(testService('asr', asr, empty)).resolves.toBeUndefined()
+  await expect(testService('asr', asr, empty, undefined, detected)).rejects.toMatchObject({ code: 'bad_response' })
   expect(detected).not.toHaveBeenCalled()
   await testService(
     'asr',

@@ -3,16 +3,19 @@
 // 价格会变，软件不内置价格：用户在设置里给每项服务填（选填），填了才算钱，没填只记用量和次数。
 // 金额 = 服务返回的用量 × 用户填的单价，是估算，以服务商账单为准
 
+import { z } from 'zod'
 import type { ServiceKind } from './config'
 
-/** 服务返回的用量（OpenAI 兼容格式）。命中缓存的输入：DeepSeek 给 prompt_cache_hit_tokens，OpenAI 风格给 prompt_tokens_details.cached_tokens */
-export interface Usage {
-  prompt_tokens?: number
-  completion_tokens?: number
-  prompt_cache_hit_tokens?: number
-  prompt_cache_miss_tokens?: number
-  prompt_tokens_details?: { cached_tokens?: number }
-}
+// 费用记录只接收约定的非负整数。服务返回的附加字段可能含有原文或凭据。
+const count = z.number().int().nonnegative().optional()
+export const usageSchema = z.object({
+  prompt_tokens: count,
+  completion_tokens: count,
+  prompt_cache_hit_tokens: count,
+  prompt_cache_miss_tokens: count,
+  prompt_tokens_details: z.object({ cached_tokens: count }).optional(),
+})
+export type Usage = z.infer<typeof usageSchema>
 
 /**
  * 用户填的单价。整理、看图：元 / 百万 tokens，cachedInput 不填时命中缓存的输入也按 input 算；
@@ -46,11 +49,22 @@ export const hasPrice = (p?: Price): p is Price & { input: number; output: numbe
 
 /** 没填价格或服务没返回用量时返回 null（不知道花了多少） */
 export function estimateCost(price: Price | undefined, usage: Usage | undefined): number | null {
-  if (!hasPrice(price) || !usage) return null
-  const hit = usage.prompt_cache_hit_tokens ?? usage.prompt_tokens_details?.cached_tokens ?? 0
-  const miss = usage.prompt_cache_miss_tokens ?? Math.max(0, (usage.prompt_tokens ?? 0) - hit)
+  if (!hasPrice(price) || usage?.completion_tokens === undefined) return null
+  if (
+    usage.prompt_cache_hit_tokens !== undefined &&
+    usage.prompt_tokens_details?.cached_tokens !== undefined &&
+    usage.prompt_cache_hit_tokens !== usage.prompt_tokens_details.cached_tokens
+  )
+    return null
+  const hits = usage.prompt_cache_hit_tokens ?? usage.prompt_tokens_details?.cached_tokens
+  const misses = usage.prompt_cache_miss_tokens
+  const total = usage.prompt_tokens ?? (hits !== undefined && misses !== undefined ? hits + misses : undefined)
+  if (total === undefined) return null
+  const hit = hits ?? (misses === undefined ? 0 : total - misses)
+  const miss = misses ?? total - hit
+  if (hit < 0 || miss < 0 || hit + miss !== total) return null
   const cached = price.cachedInput ?? price.input
-  return (hit * cached + miss * price.input + (usage.completion_tokens ?? 0) * price.output) / 1e6
+  return (hit * cached + miss * price.input + usage.completion_tokens * price.output) / 1e6
 }
 
 /**
