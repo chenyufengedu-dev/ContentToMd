@@ -17,7 +17,9 @@ import {
   hasSpeech,
   hasSound,
   wavSeconds,
+  audioWaveform,
 } from './audio'
+import { transcribeTiming, type Cue } from './transcript'
 import { transcribe, chatJson, type Fetch } from './services'
 import { AppError, isAppError } from './errors'
 import { retryTransient } from './retry'
@@ -130,6 +132,8 @@ export interface Job {
   postDraft?: { text: string; enabled: boolean }
   /** 各音频段在完整转写中的起始位置，不重复保存原文。 */
   transcriptOffsets?: number[]
+  timing?: Cue[]
+  waveform?: number[]
   transcribedChunks?: string[]
   /** 录音每段从第几个采样开始。接着转写时要按原来的切点切，不然会漏字或重复 */
   chunkStarts?: number[]
@@ -401,6 +405,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
       if (!audible) step.note = '音轨静音'
       job.wavChunks = audible ? chunks : []
       job.duration = duration
+      if (job.type === '音频' && audible) job.waveform = await audioWaveform(samples, ctx.cancel)
     } catch (error) {
       if (
         (!isVisualVideo(job) && !frameReader(job, ctx)) ||
@@ -420,6 +425,8 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
     if (isVisualVideo(job) && !frameReader(job, ctx) && chunks.length && !isServiceConfigured(ctx.config.services.text))
       throw new AppError('auth', '请先在设置中配置文字整理服务。')
     const texts = (job.transcribedChunks ??= [])
+    if (!texts.length) job.timing = undefined
+    let offset = texts.reduce((n, t) => n + t.length + 1, 0)
     for (let i = texts.length; i < chunks.length; i++) {
       if (chunks.length > 1) {
         step.note = `正在转写第 ${i + 1}/${chunks.length} 段`
@@ -432,8 +439,15 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
         job,
         step,
       )
-      texts.push(cleanTranscript(raw))
+      const part = cleanTranscript(raw.text)
       const seconds = wavSeconds(chunks[i])
+      const start = job.chunkStarts?.[i] ?? (i === 0 ? 0 : undefined)
+      if (start !== undefined) {
+        const cues = transcribeTiming(part, raw, seconds, offset, start / SAMPLE_RATE)
+        if (cues.length) job.timing = (job.timing ?? []).concat(cues)
+      }
+      texts.push(part)
+      offset += part.length + 1
       chunks[i] = new Blob()
       await recordUsage(job, ctx, 'asr', undefined, seconds)
     }

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { vPress } from '../components/pressFeedback'
-import { formatDuration } from '../core/audio'
+import { formatDuration, playbackTime, cueTime } from '../core/audio'
+import { currentRow, transcriptRows } from '../core/transcript'
 import { captureReference, previewVideoFrames } from '../core/videoFrames'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useEditor, EditorContent } from '@tiptap/vue-3'
@@ -62,6 +63,7 @@ import { checkImages, cropForSave, type Rect } from '../core/image'
 import { imageFilePath, readImageHtml, rebaseImageHtml } from '../core/imageMarkup'
 import { saveFailure, type SaveFailure } from '../core/saveFailure'
 import { matchToSource } from '../core/sourceMatch'
+import { HeadingReplay, showHeadingTimes } from '../editor/headingReplay'
 import {
   clearEditRecovery,
   ensureSubfolder,
@@ -93,6 +95,7 @@ import NoteFind from '../components/NoteFind.vue'
 import type { NoteMatch } from '../components/noteMatches'
 import NoteProps from '../components/NoteProps.vue'
 import SourcePanel from '../components/SourcePanel.vue'
+import TranscriptPanel from '../components/TranscriptPanel.vue'
 import OriginalImagePanel from '../components/OriginalImagePanel.vue'
 import EditorToolbar from '../components/EditorToolbar.vue'
 import { Camera, Check, Expand, Pause, Play, Plus, Volume, VolumeMute, X } from '../components/icons'
@@ -129,6 +132,7 @@ const props = withDefaults(
     config: Config
     job: Job
     videoFile?: File
+    audioFile?: File
     existingTags: string[]
     edit?: EditInfo
     searchTarget?: SearchTarget
@@ -145,6 +149,7 @@ const props = withDefaults(
     recovery: undefined,
     recoveryMedia: undefined,
     videoFile: undefined,
+    audioFile: undefined,
   },
 )
 /** 保存成功页要用的：笔记相对收藏库的路径、没写进去的图片（比如“第 2 张”），以及左边预览框的文字 */
@@ -271,11 +276,12 @@ async function openSourceLink() {
 }
 
 const transcript = props.job.transcript ?? ''
+const mediaPreview = !!(transcript && !props.edit && (props.videoFile || props.audioFile))
 /** 提取内容：图片显示原图对照；视频只显示口播稿，不出现原图对照 */
 const extracting = computed(() => props.job.mode === '提取内容')
 const imageCompare = computed(() => extracting.value && comparisonImages.value.length > 0)
 const textCompare = computed(
-  () => !extracting.value && props.job.mode !== '导入笔记' && !!transcript && !imageCompare.value,
+  () => mediaPreview || (!extracting.value && props.job.mode !== '导入笔记' && !!transcript && !imageCompare.value),
 )
 const imageTexts = computed(() => props.job.draft?.image_texts ?? [])
 const alignedImages = computed(() => imageTexts.value.length === pics.length)
@@ -293,8 +299,16 @@ const missingImagesText = computed(() => {
 // ---------------- 图片（F29）----------------
 // 图片放在正文前面，按裁剪框显示；悬停时可以调整裁剪或恢复原图
 const videoWithoutText = props.job.type === '视频' && props.job.mode === '视觉收藏' && props.job.transcript === ''
-const videoPanel = ref((videoWithoutText || props.job.frameTimes !== undefined) && !!props.videoFile && !props.edit)
+const videoPanel = ref(
+  !mediaPreview && (videoWithoutText || props.job.frameTimes !== undefined) && !!props.videoFile && !props.edit,
+)
 const videoPlayer = ref<HTMLVideoElement>()
+const audioPlayer = ref<HTMLAudioElement>()
+const playerEl = computed(() => audioPlayer.value ?? videoPlayer.value)
+const audioUrl = mediaPreview && props.audioFile ? URL.createObjectURL(props.audioFile) : ''
+const speed = ref(1)
+const RATES = [0.75, 1, 1.25, 1.5, 2]
+const playbackFailed = ref(false)
 const videoUrl = ref(props.videoFile ? URL.createObjectURL(props.videoFile) : '')
 const videoLoadError = ref(false)
 const videoFrames = ref<RecoveryMedia['frames']>([])
@@ -381,18 +395,29 @@ async function expandVideo() {
 function changeVolume(event: Event) {
   if (!(event.target instanceof HTMLInputElement)) return
   volume.value = event.target.valueAsNumber
-  if (videoPlayer.value) videoPlayer.value.volume = volume.value
+  if (playerEl.value) playerEl.value.volume = volume.value
   if (volume.value > 0) muted.value = false
 }
 const playTime = ref(0)
 const playDuration = ref(0)
+const rows = computed(() =>
+  mediaPreview ? transcriptRows(transcript, props.job.timing, playbackFailed.value ? 0 : playDuration.value) : [],
+)
+const timed = computed(() => rows.value.flatMap((r, index) => (r.cue ? [{ ...r, index }] : [])))
+// 起声前留一点余量，点句首后立即标出目标句。
+const REPLAY_LEAD = 0.06
+const current = computed(() => timed.value[currentRow(timed.value, playTime.value + REPLAY_LEAD)]?.index)
+const playbackPercent = computed(() => (playDuration.value ? (100 * playTime.value) / playDuration.value : 0) + '%')
+const transcription = ref<InstanceType<typeof TranscriptPanel>>()
 const marks = computed(() =>
   (props.job.frameTimes ?? []).filter((t) => Number.isFinite(t) && t >= 0 && t <= playDuration.value),
 )
 const videoAspect = ref(16 / 9)
 const { referencesOpen, leaving, toggleReferences, stop: stopVideoMotion } = useVideoLayout(videoPlayer, videoAspect)
+if (mediaPreview && props.job.frameTimes?.length) referencesOpen.value = true
+const showFrames = computed(() => videoPanel.value || videoExpanded.value)
 const previews = ref<Record<number, string>>({})
-watch([referencesOpen, videoPanel, videoUrl, marks], async ([open, panel, url, times], previous, onCleanup) => {
+watch([referencesOpen, showFrames, videoUrl, marks], async ([open, panel, url, times], previous, onCleanup) => {
   if (url !== previous[2]) previews.value = {}
 
   if (!open || !panel || !url || !times.length || typeof OffscreenCanvas === 'undefined') return
@@ -425,18 +450,16 @@ function jumpToMark(time?: number) {
   }
 }
 
-function loadVideoMetadata() {
-  const player = videoPlayer.value
+function loadMetadata() {
+  const player = playerEl.value
   if (!player) return
   playTime.value = player.currentTime
-  playDuration.value = player.duration
-  if (player.videoHeight > 0) videoAspect.value = player.videoWidth / player.videoHeight
+  playDuration.value = Number.isFinite(player.duration) ? player.duration : 0
+  playbackFailed.value = false
+  if (player instanceof HTMLVideoElement && player.videoHeight > 0)
+    videoAspect.value = player.videoWidth / player.videoHeight
 }
 const playing = ref(false)
-function playbackTime(value: number) {
-  const seconds = Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
-}
 function frameLabel(caption: string) {
   return caption.replace(/^0(?=\d:\d{2}$)/, '')
 }
@@ -448,15 +471,29 @@ function seekFrame(caption: string) {
   }
 }
 function seekFromSlider(event: Event) {
-  if (event.target instanceof HTMLInputElement && videoPlayer.value) {
-    videoPlayer.value.currentTime = event.target.valueAsNumber
-    playTime.value = videoPlayer.value.currentTime
+  if (event.target instanceof HTMLInputElement && playerEl.value) {
+    playerEl.value.currentTime = event.target.valueAsNumber
+    playTime.value = playerEl.value.currentTime
+    clearLink()
   }
 }
+function play(player: HTMLMediaElement) {
+  void player.play().catch((error) => {
+    if (!disposed && error?.name !== 'AbortError') videoToast(`无法播放${props.job.type}。`, true)
+  })
+}
+function replay(time: number) {
+  const player = playerEl.value
+  if (!player || time >= playDuration.value || playbackFailed.value) return
+  clearLink()
+  player.currentTime = Math.max(0, time - REPLAY_LEAD)
+  playTime.value = player.currentTime
+  play(player)
+}
 function togglePlayback() {
-  const player = videoPlayer.value
+  const player = playerEl.value
   if (!player) return
-  if (player.paused) void player.play().catch(() => videoToast('无法播放视频。', true))
+  if (player.paused) play(player)
   else player.pause()
 }
 let disposed = false
@@ -472,7 +509,7 @@ function releaseVideoPlayer() {
 }
 
 function switchFromVideo(compare: boolean) {
-  releaseVideoPlayer()
+  if (!mediaPreview) releaseVideoPlayer()
   videoPanel.value = false
   setComparing(compare)
 }
@@ -572,6 +609,7 @@ onBeforeUnmount(() => {
   disposed = true
   videoLoading.abort()
   releaseVideoPlayer()
+  if (audioUrl) URL.revokeObjectURL(audioUrl)
   if (videoUrl.value) URL.revokeObjectURL(videoUrl.value)
   savedFrameUrls.forEach((url) => URL.revokeObjectURL(url))
 })
@@ -963,6 +1001,7 @@ onBeforeUnmount(hidePasteUndo)
 
 const editor = useEditor({
   extensions: [
+    ...(mediaPreview && props.job.timing?.length ? [HeadingReplay] : []),
     ...editorExtensions(
       loadInlineImage,
       {
@@ -1323,7 +1362,18 @@ const duration = computed(() => {
 // ---------------- 对照原文 ----------------
 // 右栏两个标签页：「属性信息」（默认，所有修改在这里做）和「原文对照」。
 // 对照原文时，标题下多出一行属性（只看不改），点它回到属性信息。
-const comparing = ref(false)
+const comparing = ref(mediaPreview)
+const showPlayer = computed(() => videoPanel.value || (mediaPreview && comparing.value))
+watch(
+  () => props.active && showPlayer.value,
+  (visible) => {
+    if (!visible && !playerEl.value?.paused) playerEl.value?.pause()
+  },
+)
+watch(rows, () => {
+  matchedTick = -1
+  if (activeMatch.value) clearLink()
+})
 const sourceIcon = computed(() =>
   props.job.type === '音频'
     ? AudioLines
@@ -1368,10 +1418,47 @@ function refreshCoverage() {
   coverage.value = matchToSource(
     bodyBlocks().map((el) => el.textContent ?? ''),
     transcript,
+    mediaPreview ? rows.value : undefined,
   )
 }
 
 const activeMatch = ref<{ from: number; to: number } | 'none' | null>(null)
+
+// 用原文对照已有的段落匹配结果。正文改写后只在停笔时重算，未匹配的标题不显示时间。
+function updateHeadingTimes() {
+  const instance = editor.value
+  if (!instance || instance.isDestroyed) return
+  const headings = new Map<HTMLElement, number>()
+  if (timed.value.length) {
+    refreshCoverage()
+    const blocks = bodyBlocks()
+    let heading: HTMLElement | null = null
+    let index = 0
+    for (const child of instance.view.dom.children) {
+      if (child.tagName === 'H3') heading = child.querySelector<HTMLElement>('.heading-text')
+      else if (/^H[1-6]$/.test(child.tagName)) heading = null
+      while (index < blocks.length && child.contains(blocks[index])) {
+        const match = coverage.value.matches[index++]
+        if (!heading || !match) continue
+        const cue = rows.value[match.from]?.cue
+        if (cue) headings.set(heading, cue.start)
+        heading = null
+      }
+    }
+  }
+  showHeadingTimes(instance, headings, (time) => {
+    if (!comparing.value) switchFromVideo(true)
+    replay(time)
+    void nextTick(() => transcription.value?.resume())
+  })
+}
+if (mediaPreview && props.job.timing?.length) {
+  watch([editor, rows], updateHeadingTimes, { flush: 'post' })
+  watch(bodyTick, (_, __, onCleanup) => {
+    const timer = window.setTimeout(updateHeadingTimes, 300)
+    onCleanup(() => window.clearTimeout(timer))
+  })
+}
 
 /** 在编辑器里标出点中的段落（用编辑器的装饰，见 linkedBlock.ts）；pos 为 null 时清除 */
 function markBlock(pos: number | null) {
@@ -1437,8 +1524,9 @@ function updateLink() {
     link.value = null
     return
   }
-  const target = panel.value?.activeRect()
-  const view = panel.value?.viewportRect()
+  const source = transcription.value ?? panel.value
+  const target = source?.activeRect()
+  const view = source?.viewportRect()
   const host = confirmEl.value?.getBoundingClientRect()
   const paper = paperEl.value?.getBoundingClientRect()
   const el = linkedEl()
@@ -1852,10 +1940,7 @@ async function save(videoChoice?: boolean, copy = false, overwrite?: { expected:
     return
   }
   if (!props.edit && props.videoFile && videoChoice === undefined) {
-    paperEl.value
-      ?.closest('main')
-      ?.querySelectorAll('video')
-      .forEach((video) => video.pause())
+    if (!videoPlayer.value?.paused) videoPlayer.value?.pause()
     askKeepVideo.value = true
     return
   }
@@ -2108,7 +2193,7 @@ onBeforeUnmount(() => {
 
         <!-- 对照原文时才出现：右栏属性的只读摘要，点一下回到属性信息去修改 -->
         <button
-          v-if="comparing"
+          v-if="comparing && !mediaPreview"
           v-press
           class="meta-row"
           style="view-transition-name: meta-row"
@@ -2297,7 +2382,7 @@ onBeforeUnmount(() => {
           :aria-selected="comparing"
           @click="switchFromVideo(true)"
         >
-          {{ edit && originalArea(job.type) === '转写稿' ? '转写稿' : '原文对照' }}
+          {{ mediaPreview || (edit && originalArea(job.type) === '转写稿') ? '转写稿' : '原文对照' }}
         </button>
         <button
           v-press
@@ -2322,7 +2407,7 @@ onBeforeUnmount(() => {
 
       <div class="tab-panels">
         <Transition name="sidebar-tab">
-          <div v-if="videoPanel" class="side-main props-area video-panel" :inert="!videoPanel">
+          <div v-if="mediaPreview || videoPanel" v-show="showPlayer" class="side-main video-panel" :inert="!showPlayer">
             <dialog
               id="expanded-note-video"
               ref="expandedVideo"
@@ -2345,21 +2430,67 @@ onBeforeUnmount(() => {
               </header>
             </dialog>
             <Teleport defer to="#expanded-note-video" :disabled="!videoExpanded">
-              <div v-if="videoUrl" class="video-unit" :style="{ '--video-aspect': videoAspect }">
+              <div
+                class="video-unit"
+                :class="{ synced: mediaPreview && !videoExpanded }"
+                :style="{ '--video-aspect': videoAspect }"
+              >
+                <audio
+                  v-if="audioUrl"
+                  ref="audioPlayer"
+                  :src="audioUrl"
+                  :muted="muted"
+                  :volume.prop="volume"
+                  :playbackRate.prop="speed"
+                  preload="metadata"
+                  @loadedmetadata="loadMetadata"
+                  @timeupdate="playTime = audioPlayer?.currentTime ?? 0"
+                  @play="playing = true"
+                  @pause="playing = false"
+                  @ended="playing = false"
+                  @error="playbackFailed = true"
+                />
+                <div v-if="audioUrl" class="audio-preview">
+                  <span class="audio-title"
+                    ><AudioLines :size="16" /><span>{{ job.fileName }}</span></span
+                  >
+                  <div v-if="job.waveform?.length" class="waveform">
+                    <span
+                      v-for="(peak, i) in job.waveform"
+                      :key="i"
+                      :class="{ played: i * playDuration < playTime * job.waveform.length }"
+                      :style="{ height: peak * 100 + '%' }"
+                    ></span>
+                    <input
+                      type="range"
+                      aria-label="音频进度"
+                      min="0"
+                      step="0.01"
+                      :max="playDuration"
+                      :value="playTime"
+                      @input="seekFromSlider"
+                    />
+                  </div>
+                </div>
                 <video
+                  v-if="videoUrl"
                   ref="videoPlayer"
+                  :playbackRate.prop="speed"
+                  playsinline
                   :src="`${videoUrl}#t=0.1`"
                   :muted="muted"
                   :volume.prop="volume"
                   preload="metadata"
                   class="video-player"
-                  @loadedmetadata="loadVideoMetadata"
+                  @click="mediaPreview && togglePlayback()"
+                  @error="playbackFailed = true"
+                  @loadedmetadata="loadMetadata"
                   @timeupdate="playTime = videoPlayer?.currentTime ?? 0"
                   @play="playing = true"
                   @pause="playing = false"
                   @ended="playing = false"
                 />
-                <div class="video-controls">
+                <div v-if="videoUrl || audioUrl" class="video-controls">
                   <button
                     v-press="'icon'"
                     type="button"
@@ -2370,11 +2501,11 @@ onBeforeUnmount(() => {
                   >
                     <component :is="playing ? Pause : Play" :class="{ 'pause-icon': playing }" :size="16" />
                   </button>
-                  <div class="video-track">
+                  <div v-if="!audioUrl || !job.waveform?.length" class="video-track">
                     <input
                       class="video-progress"
-                      :style="{ '--played': (playDuration ? (100 * playTime) / playDuration : 0) + '%' }"
-                      aria-label="视频进度"
+                      :style="{ '--played': playbackPercent }"
+                      :aria-label="audioUrl ? '音频进度' : '视频进度'"
                       type="range"
                       min="0"
                       :max="playDuration"
@@ -2383,7 +2514,18 @@ onBeforeUnmount(() => {
                       @input="seekFromSlider"
                     />
                   </div>
-                  <span class="video-clock">{{ playbackTime(playTime) }} / {{ playbackTime(playDuration) }}</span>
+                  <span v-if="mediaPreview" class="video-clock"
+                    ><span>{{ cueTime(playTime) }}</span> / {{ cueTime(playDuration) }}</span
+                  >
+                  <span v-else class="video-clock"
+                    >{{ playbackTime(playTime) }} / {{ playbackTime(playDuration) }}</span
+                  >
+                  <label v-if="mediaPreview" class="playback-rate">
+                    {{ speed }}×
+                    <select v-model.number="speed" aria-label="播放速度">
+                      <option v-for="rate in RATES" :key="rate" :value="rate">{{ rate }}×</option>
+                    </select>
+                  </label>
                   <div class="video-sound">
                     <button
                       v-press="'icon'"
@@ -2409,7 +2551,7 @@ onBeforeUnmount(() => {
                     </div>
                   </div>
                   <button
-                    v-if="!videoExpanded"
+                    v-if="!audioUrl && !videoExpanded"
                     type="button"
                     class="video-icon"
                     title="放大视频"
@@ -2419,7 +2561,7 @@ onBeforeUnmount(() => {
                     <Expand :size="16" />
                   </button>
                   <button
-                    v-if="!videoExpanded"
+                    v-if="!mediaPreview && !videoExpanded"
                     v-press="'icon'"
                     type="button"
                     class="video-icon video-capture-compact"
@@ -2431,81 +2573,203 @@ onBeforeUnmount(() => {
                     <Camera :size="16" aria-hidden="true" />
                   </button>
                 </div>
-                <div v-if="marks.length" class="frame-navigation">
-                  <button
-                    type="button"
-                    class="reference-toggle"
-                    :aria-expanded="referencesOpen"
-                    title="从视频中自动选取，供 AI 整理内容时参考。"
-                    @click="toggleReferences"
-                  >
-                    <ChevronRight :size="16" aria-hidden="true" />AI 参考画面
-                    <span class="reference-count">{{ marks.length }} 张</span>
-                  </button>
-                  <div
-                    v-if="marks.length > 1 && (referencesOpen || leaving)"
-                    class="reference-actions"
-                    :inert="leaving"
-                  >
-                    <button
-                      v-press="'icon'"
-                      type="button"
-                      class="video-icon"
-                      aria-label="上一个关键画面"
-                      title="上一张参考画面"
-                      :disabled="previousMark === undefined"
-                      @click="jumpToMark(previousMark)"
-                    >
-                      <ChevronRight class="previous-mark" :size="16" />
-                    </button>
+                <Transition name="sidebar-tab">
+                  <div v-if="!audioUrl" v-show="showFrames" class="frame-details" :inert="!showFrames">
+                    <template v-if="!videoExpanded">
+                      <p v-if="!videoUrl" class="video-status">
+                        {{
+                          videoLoadError
+                            ? '无法读取原视频。'
+                            : savedVideo
+                              ? '正在读取原视频。'
+                              : '未保留原视频，只可查看已截取的画面。'
+                        }}
+                      </p>
+                      <p v-if="job.frameTimes?.length === 0" class="video-status">
+                        未选到可用画面。{{ job.transcript ? '已按语音整理。' : '可手动截取画面。' }}
+                      </p>
+                      <p v-else-if="videoWithoutText && videoFile && !edit" class="video-status">
+                        可以截取喜欢的画面，也可以保留原视频。
+                      </p>
+                      <div class="video-heading-row">
+                        <h3 class="video-heading">
+                          已截取画面
+                          <span class="frame-count">{{ frameCount }} 张</span>
+                        </h3>
+                        <button
+                          v-if="videoUrl && !videoExpanded"
+                          v-press
+                          class="btn btn-secondary video-capture-button"
+                          :disabled="capturing || saving"
+                          @click="captureVideoFrame()"
+                        >
+                          <Camera :size="16" aria-hidden="true" />
+                          截取当前画面
+                        </button>
+                      </div>
+                      <div class="video-frames" :style="{ '--video-aspect': videoAspect }">
+                        <template v-for="(frame, i) in savedFrames" :key="frame.path">
+                          <div v-if="!removedFrames.includes(i)" class="video-frame">
+                            <button
+                              type="button"
+                              class="video-thumb zoom-thumb"
+                              :aria-label="'放大 ' + frame.caption"
+                              @click="openPreview(savedFrameUrls.get(frame.path) ?? '', $event)"
+                            >
+                              <img
+                                v-if="savedFrameUrls.get(frame.path)"
+                                :src="savedFrameUrls.get(frame.path)"
+                                :alt="frame.caption"
+                              />
+                            </button>
+                            <button
+                              v-if="videoUrl"
+                              type="button"
+                              class="frame-time"
+                              :aria-label="'跳到 ' + frame.caption"
+                              @click="seekFrame(frame.caption)"
+                            >
+                              {{ frameLabel(frame.caption) }}
+                            </button>
+                            <span v-else class="frame-time">{{ frameLabel(frame.caption) }}</span>
+                            <button
+                              v-press
+                              type="button"
+                              class="frame-remove"
+                              :disabled="saving"
+                              aria-label="移除截图"
+                              title="移除截图"
+                              @click="frameToDelete = { saved: true, index: i }"
+                            >
+                              <X :size="12" aria-hidden="true" data-ai-no-spin />
+                            </button>
+                          </div>
+                        </template>
+                        <div v-for="(frame, i) in videoFrames" :key="frameUrls[i]" class="video-frame">
+                          <button
+                            type="button"
+                            class="video-thumb zoom-thumb"
+                            :aria-label="'放大 ' + frame.caption"
+                            @click="openPreview(frameUrls[i] ?? '', $event)"
+                          >
+                            <img v-if="frameUrls[i]" :src="frameUrls[i]" :alt="frame.caption" />
+                          </button>
+                          <button
+                            v-if="videoUrl"
+                            type="button"
+                            class="frame-time"
+                            :aria-label="'跳到 ' + frame.caption"
+                            @click="seekFrame(frame.caption)"
+                          >
+                            {{ frameLabel(frame.caption) }}
+                          </button>
+                          <span v-else class="frame-time">{{ frameLabel(frame.caption) }}</span>
+                          <button
+                            v-press
+                            type="button"
+                            class="frame-remove"
+                            :disabled="saving"
+                            aria-label="移除截图"
+                            title="移除截图"
+                            @click="frameToDelete = { saved: false, index: i }"
+                          >
+                            <X :size="12" aria-hidden="true" data-ai-no-spin />
+                          </button>
+                        </div>
+                      </div>
+                    </template>
+                    <div v-if="marks.length" class="frame-navigation">
+                      <button
+                        type="button"
+                        class="reference-toggle"
+                        :aria-expanded="referencesOpen"
+                        title="从视频中自动选取，供 AI 整理内容时参考。"
+                        @click="toggleReferences"
+                      >
+                        <ChevronRight :size="16" aria-hidden="true" />AI 参考画面
+                        <span class="reference-count">{{ marks.length }} 张</span>
+                      </button>
+                      <div
+                        v-if="marks.length > 1 && (referencesOpen || leaving)"
+                        class="reference-actions"
+                        :inert="leaving"
+                      >
+                        <button
+                          v-press="'icon'"
+                          type="button"
+                          class="video-icon"
+                          aria-label="上一个关键画面"
+                          title="上一张参考画面"
+                          :disabled="previousMark === undefined"
+                          @click="jumpToMark(previousMark)"
+                        >
+                          <ChevronRight class="previous-mark" :size="16" />
+                        </button>
 
-                    <button
-                      v-press="'icon'"
-                      type="button"
-                      class="video-icon"
-                      aria-label="下一个关键画面"
-                      title="下一张参考画面"
-                      :disabled="nextMark === undefined"
-                      @click="jumpToMark(nextMark)"
+                        <button
+                          v-press="'icon'"
+                          type="button"
+                          class="video-icon"
+                          aria-label="下一个关键画面"
+                          title="下一张参考画面"
+                          :disabled="nextMark === undefined"
+                          @click="jumpToMark(nextMark)"
+                        >
+                          <ChevronRight :size="16" />
+                        </button>
+                      </div>
+                    </div>
+                    <div
+                      v-if="(referencesOpen || leaving) && marks.length"
+                      class="reference-grid"
+                      :class="{ 'strip-leaving': leaving }"
+                      :inert="leaving"
                     >
-                      <ChevronRight :size="16" />
-                    </button>
+                      <div v-for="time in marks" :key="time" class="reference-item">
+                        <button
+                          type="button"
+                          class="reference-frame zoom-thumb"
+                          title="点击跳转到视频中的对应位置。"
+                          :aria-current="Math.abs(time - playTime) < 0.05"
+                          :aria-label="`定位到 ${time} 秒`"
+                          @click="jumpToMark(time)"
+                        >
+                          <img v-if="previews[time]" :src="previews[time]" alt="" />
+                          <span class="frame-time">{{ playbackTime(time) }}</span>
+                        </button>
+                        <button
+                          class="reference-add"
+                          type="button"
+                          :class="{ added: addedTimes.has(time) }"
+                          :aria-disabled="capturing || saving || addedTimes.has(time)"
+                          :aria-label="addedTimes.has(time) ? `${time} 秒的画面已添加到笔记` : `添加 ${time} 秒的画面`"
+                          :title="addedTimes.has(time) ? '已添加到笔记。' : '将软件自动截取的画面保存到笔记。'"
+                          @mousedown.prevent
+                          @click="captureVideoFrame(time)"
+                        >
+                          <Transition name="status-swap"
+                            ><component :is="addedTimes.has(time) ? Check : Plus" :size="16"
+                          /></Transition>
+                        </button>
+                      </div>
+                    </div>
                   </div>
-                </div>
-                <div
-                  v-if="(referencesOpen || leaving) && marks.length"
-                  class="reference-grid"
-                  :class="{ 'strip-leaving': leaving }"
-                  :inert="leaving"
-                >
-                  <div v-for="time in marks" :key="time" class="reference-item">
-                    <button
-                      type="button"
-                      class="reference-frame zoom-thumb"
-                      title="点击跳转到视频中的对应位置。"
-                      :aria-current="Math.abs(time - playTime) < 0.05"
-                      :aria-label="`定位到 ${time} 秒`"
-                      @click="jumpToMark(time)"
-                    >
-                      <img v-if="previews[time]" :src="previews[time]" alt="" />
-                      <span class="frame-time">{{ playbackTime(time) }}</span>
-                    </button>
-                    <button
-                      class="reference-add"
-                      type="button"
-                      :class="{ added: addedTimes.has(time) }"
-                      :aria-disabled="capturing || saving || addedTimes.has(time)"
-                      :aria-label="addedTimes.has(time) ? `${time} 秒的画面已添加到笔记` : `添加 ${time} 秒的画面`"
-                      :title="addedTimes.has(time) ? '已添加到笔记。' : '将软件自动截取的画面保存到笔记。'"
-                      @mousedown.prevent
-                      @click="captureVideoFrame(time)"
-                    >
-                      <Transition name="status-swap"
-                        ><component :is="addedTimes.has(time) ? Check : Plus" :size="16"
-                      /></Transition>
-                    </button>
-                  </div>
-                </div>
+                </Transition>
+                <Transition name="sidebar-tab">
+                  <TranscriptPanel
+                    v-if="mediaPreview"
+                    v-show="comparing && !videoExpanded"
+                    ref="transcription"
+                    :inert="!comparing || videoExpanded"
+                    :visible="comparing && !videoExpanded"
+                    :rows="rows"
+                    :current="current"
+                    :active="activeMatch"
+                    :failed="playbackFailed"
+                    @seek="replay"
+                    @scroll="updateLink"
+                  />
+                </Transition>
                 <div v-if="videoExpanded" class="video-capture">
                   <span class="frame-count">已截取 {{ frameCount }} 张</span>
                   <button
@@ -2520,107 +2784,6 @@ onBeforeUnmount(() => {
                 </div>
               </div>
             </Teleport>
-            <p v-if="!videoUrl" class="video-status">
-              {{
-                videoLoadError
-                  ? '无法读取原视频。'
-                  : savedVideo
-                    ? '正在读取原视频。'
-                    : '未保留原视频，只可查看已截取的画面。'
-              }}
-            </p>
-            <p v-if="job.frameTimes?.length === 0" class="video-status">
-              未选到可用画面。{{ job.transcript ? '已按语音整理。' : '可手动截取画面。' }}
-            </p>
-            <p v-else-if="videoWithoutText && videoFile && !edit" class="video-status">
-              可以截取喜欢的画面，也可以保留原视频。
-            </p>
-            <div class="video-heading-row">
-              <h3 class="video-heading">
-                已截取画面
-                <span class="frame-count">{{ frameCount }} 张</span>
-              </h3>
-              <button
-                v-if="videoUrl && !videoExpanded"
-                v-press
-                class="btn btn-secondary video-capture-button"
-                :disabled="capturing || saving"
-                @click="captureVideoFrame()"
-              >
-                <Camera :size="16" aria-hidden="true" />
-                截取当前画面
-              </button>
-            </div>
-            <div class="video-frames" :style="{ '--video-aspect': videoAspect }">
-              <template v-for="(frame, i) in savedFrames" :key="frame.path">
-                <div v-if="!removedFrames.includes(i)" class="video-frame">
-                  <button
-                    type="button"
-                    class="video-thumb zoom-thumb"
-                    :aria-label="'放大 ' + frame.caption"
-                    @click="openPreview(savedFrameUrls.get(frame.path) ?? '', $event)"
-                  >
-                    <img
-                      v-if="savedFrameUrls.get(frame.path)"
-                      :src="savedFrameUrls.get(frame.path)"
-                      :alt="frame.caption"
-                    />
-                  </button>
-                  <button
-                    v-if="videoUrl"
-                    type="button"
-                    class="frame-time"
-                    :aria-label="'跳到 ' + frame.caption"
-                    @click="seekFrame(frame.caption)"
-                  >
-                    {{ frameLabel(frame.caption) }}
-                  </button>
-                  <span v-else class="frame-time">{{ frameLabel(frame.caption) }}</span>
-                  <button
-                    v-press
-                    type="button"
-                    class="frame-remove"
-                    :disabled="saving"
-                    aria-label="移除截图"
-                    title="移除截图"
-                    @click="frameToDelete = { saved: true, index: i }"
-                  >
-                    <X :size="12" aria-hidden="true" data-ai-no-spin />
-                  </button>
-                </div>
-              </template>
-              <div v-for="(frame, i) in videoFrames" :key="frameUrls[i]" class="video-frame">
-                <button
-                  type="button"
-                  class="video-thumb zoom-thumb"
-                  :aria-label="'放大 ' + frame.caption"
-                  @click="openPreview(frameUrls[i] ?? '', $event)"
-                >
-                  <img v-if="frameUrls[i]" :src="frameUrls[i]" :alt="frame.caption" />
-                </button>
-                <button
-                  v-if="videoUrl"
-                  type="button"
-                  class="frame-time"
-                  :aria-label="'跳到 ' + frame.caption"
-                  @click="seekFrame(frame.caption)"
-                >
-                  {{ frameLabel(frame.caption) }}
-                </button>
-                <span v-else class="frame-time">{{ frameLabel(frame.caption) }}</span>
-                <button
-                  v-press
-                  type="button"
-                  class="frame-remove"
-                  :disabled="saving"
-                  aria-label="移除截图"
-                  title="移除截图"
-                  @click="frameToDelete = { saved: false, index: i }"
-                >
-                  <X :size="12" aria-hidden="true" data-ai-no-spin />
-                </button>
-              </div>
-            </div>
           </div>
         </Transition>
         <Transition name="sidebar-tab">
@@ -2805,7 +2968,7 @@ onBeforeUnmount(() => {
             @preview="openPreview"
           />
           <SourcePanel
-            v-else-if="textCompare"
+            v-else-if="textCompare && !mediaPreview"
             v-show="comparing && !videoPanel"
             ref="panel"
             :inert="!comparing || videoPanel"
@@ -3434,6 +3597,29 @@ onBeforeUnmount(() => {
   flex: 1;
   min-width: 0;
 }
+.body :deep(h3:has(.heading-replay)) {
+  position: relative;
+  padding-right: calc(2 * var(--sp-7));
+}
+.body :deep(.heading-replay) {
+  position: absolute;
+  right: 0;
+  top: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  height: var(--h-dialog);
+  padding: 0 var(--sp-1);
+  border: 0;
+  color: var(--muted);
+  background: transparent;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-label);
+  font-variant-numeric: tabular-nums;
+}
+.body :deep(.heading-replay:hover) {
+  color: var(--accent);
+}
 .body :deep(h3 > .heading-num) {
   flex: none;
   width: 32px;
@@ -3555,19 +3741,122 @@ onBeforeUnmount(() => {
   flex-direction: column;
   overflow: hidden;
 }
-.props-area.video-panel {
+.video-panel:not(:has(.synced)) {
   overflow-y: scroll;
-  overflow-anchor: none;
   scrollbar-gutter: stable;
+  overflow-anchor: none;
+  padding: var(--sp-5);
 }
-.video-panel > *:not(dialog) {
-  flex-shrink: 0;
+.video-panel:has(.synced) {
+  padding: 0;
+  overflow: hidden;
 }
-.video-panel {
-  container: video-sidebar / inline-size;
+.synced {
+  box-sizing: border-box;
+  height: 100%;
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
+  padding-top: var(--px-md);
+}
+.synced > :is(.video-player, .audio-preview, .video-controls) {
+  margin-inline: var(--sp-5);
+}
+.synced > .video-player {
+  cursor: pointer;
+  width: calc(100% - 2 * var(--sp-5));
+  border-radius: var(--radius-md);
+}
+.synced > .video-controls {
+  padding-bottom: var(--sp-1);
+  border-bottom: 1px solid var(--line);
+  column-gap: var(--sp-1);
+}
+.synced > :is(.frame-details, .transcription) {
+  grid-area: 3/1;
+}
+.synced > .frame-details {
+  --frame-columns: 2;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-anchor: none;
+  padding: var(--sp-2) var(--sp-5) var(--sp-5);
+}
+.frame-details {
   display: flex;
   flex-direction: column;
   gap: var(--sp-2);
+}
+.frame-details > * {
+  flex: none;
+}
+.expanded-video .frame-details {
+  display: contents;
+}
+.audio-preview {
+  padding: var(--sp-4) var(--px-md);
+  background: var(--card-muted);
+  border-radius: var(--radius-md);
+}
+.audio-title {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--muted);
+}
+.audio-title svg {
+  flex: none;
+  color: var(--accent);
+}
+.audio-title span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.waveform {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: calc(2 * var(--sp-6));
+  gap: calc(var(--sp-1) / 2);
+  margin-top: var(--sp-2);
+}
+.waveform span {
+  flex: 1;
+  min-height: var(--sp-1);
+  background: color-mix(in srgb, var(--muted) 45%, var(--line));
+  border-radius: var(--radius-pill);
+}
+.waveform .played {
+  background: var(--accent);
+}
+.waveform input,
+.playback-rate select {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.waveform:focus-within,
+.playback-rate:focus-within {
+  outline: calc(var(--sp-1) / 2) solid var(--accent);
+  outline-offset: var(--sp-1);
+}
+.playback-rate {
+  position: relative;
+  min-width: var(--sp-7);
+  min-height: var(--h-xs);
+  display: grid;
+  place-items: center;
+  font-variant-numeric: tabular-nums;
+  color: var(--fg);
+}
+.video-clock span {
+  color: var(--fg-strong);
+  font-weight: var(--fw-label);
 }
 .video-player {
   display: block;
@@ -3694,9 +3983,6 @@ html.mac .expanded-video {
   background: transparent;
 }
 
-.video-unit + .video-heading-row {
-  margin-top: var(--sp-1);
-}
 .video-heading-row {
   display: flex;
   flex-wrap: wrap;
@@ -3710,7 +3996,7 @@ html.mac .expanded-video {
   font-size: var(--fs-sm);
   font-weight: normal;
 }
-.video-heading .frame-count {
+.frame-count {
   margin-inline-start: var(--sp-1);
 }
 .video-heading {
@@ -3726,23 +4012,17 @@ html.mac .expanded-video {
   align-items: center;
   gap: var(--sp-2);
 }
+
 .video-controls .video-capture-compact {
   display: none;
 }
-@container video-sidebar (max-width: 340px) {
-  .video-heading-row .video-capture-button {
+@container (max-width:340px) {
+  .video-unit:not(.synced) .video-heading-row .video-capture-button {
     display: none;
   }
   .video-controls .video-capture-compact {
     display: inline-grid;
-    place-items: center;
   }
-}
-.frame-count {
-  margin-inline-start: var(--sp-1);
-  color: var(--muted);
-  font-size: var(--fs-sm);
-  font-weight: normal;
 }
 
 .keep-video-option {
@@ -3875,7 +4155,6 @@ button.video-thumb {
 }
 .video-panel .video-controls {
   margin-top: var(--sp-1);
-  row-gap: 0;
 }
 .video-panel .video-progress[type='range'] {
   height: 16px;
@@ -3887,11 +4166,11 @@ button.video-thumb {
 .video-frames,
 .reference-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--frame-columns, 3), minmax(0, 1fr));
   gap: var(--sp-2);
   padding: 2px;
 }
-.video-panel > .video-unit .reference-grid {
+.video-panel .reference-grid {
   padding-top: var(--sp-1);
 }
 .video-frame,
@@ -4126,10 +4405,15 @@ button.reference-add:hover:not(:disabled) {
   font-variant-numeric: tabular-nums;
 }
 .video-controls {
-  margin-top: var(--sp-3);
   display: flex;
   align-items: center;
-  gap: var(--sp-2);
+  row-gap: 0;
+}
+.video-unit:not(.synced) .video-controls {
+  column-gap: var(--sp-2);
+}
+.expanded-video .video-controls {
+  margin-top: var(--sp-3);
 }
 .video-controls input {
   flex: 1;

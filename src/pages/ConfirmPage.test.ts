@@ -115,10 +115,12 @@ async function mount(
   recoveryMedia?: RecoveryMedia,
   frameTimes?: number[],
   searchTarget?: SearchTarget,
+  media?: Pick<Job, 'timing' | 'waveform'>,
 ) {
   const config = reactive(defaultConfig())
   config.domains.unshift({ id: 1, name: '为人处世' })
   const job: Job = {
+    ...media,
     frameTimes,
     fileName: '旧标题.md',
     type,
@@ -171,7 +173,8 @@ async function mount(
     config,
     searchTarget,
     job,
-    videoFile,
+    videoFile: type === '视频' ? videoFile : undefined,
+    audioFile: type === '音频' ? videoFile : undefined,
     existingTags: [],
     edit: editMode ? edit : undefined,
     recovery,
@@ -952,6 +955,140 @@ it('重开提取内容笔记时右侧仍显示两张原图，没有识别初稿�
   expect(panel.querySelectorAll('img')).toHaveLength(1)
   expect(panel.textContent).toContain('识别文字以左侧正文为准')
   expect(panel.textContent).not.toContain('没有识别到文字')
+})
+
+it.each(['视频', '音频'] as const)('%s确认页按句跟随，点击词回放，属性暂停而切换画面不断播', async (type) => {
+  const file = new File(['x'], '样例', { type: type === '视频' ? 'video/mp4' : 'audio/mpeg' })
+  const view = await mount(
+    '今天去公园看花。',
+    false,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '要点提炼',
+    type,
+    '出发。去公园。',
+    undefined,
+    file,
+    undefined,
+    undefined,
+    type === '视频' ? [1, 3] : undefined,
+    undefined,
+    {
+      timing: [
+        { from: 0, to: 3, start: 1, end: 2 },
+        {
+          from: 3,
+          to: 7,
+          start: 3,
+          end: 6,
+          words: [
+            { from: 3, to: 4, start: 3, end: 3.5 },
+            { from: 4, to: 6, start: 4, end: 5 },
+          ],
+        },
+      ],
+      waveform: [0.5, 1, 0.3],
+    },
+  )
+  const root = view.root
+  const tab = (name: string) =>
+    [...root.querySelectorAll<HTMLButtonElement>('.tab')].find((b) => b.textContent?.trim() === name)!
+  expect(tab('转写稿').getAttribute('aria-selected')).toBe('true')
+  const player = root.querySelector<HTMLMediaElement>(type === '视频' ? 'video' : 'audio')!
+  const play = vi.spyOn(player, 'play').mockResolvedValue()
+  const pause = vi.spyOn(player, 'pause').mockImplementation(() => {})
+  Object.defineProperty(player, 'paused', { get: () => play.mock.calls.length === 0 })
+  Object.defineProperty(player, 'duration', { value: 8 })
+  player.dispatchEvent(new Event('loadedmetadata'))
+  await view.flush()
+  const words = root.querySelectorAll<HTMLElement>('.cue-word')
+  words[1].click()
+  await view.flush()
+  expect(player.currentTime).toBeCloseTo(3.94)
+  expect(play).toHaveBeenCalledOnce()
+  expect(root.querySelector('.cue[aria-current=true]')?.textContent).toContain('去公园')
+  root.querySelector('.transcript-scroll')!.dispatchEvent(new WheelEvent('wheel', { deltaY: 20 }))
+  await view.flush()
+  expect(root.textContent).toContain('回到当前句')
+  if (type === '视频') {
+    tab('视频画面').click()
+    await view.flush()
+    expect(root.querySelector('video')).toBe(player)
+    tab('转写稿').click()
+    await view.flush()
+    expect(root.querySelector('video')).toBe(player)
+  } else {
+    expect(tab('视频画面')).toBeUndefined()
+    expect(root.querySelector('[aria-label="音频进度"]')).not.toBeNull()
+  }
+  expect(pause).not.toHaveBeenCalled()
+  root.querySelector<HTMLButtonElement>('.cue-time')!.click()
+  expect(player.currentTime).toBeCloseTo(0.94)
+  tab('属性信息').click()
+  await view.flush()
+  expect(pause).toHaveBeenCalledOnce()
+  tab('转写稿').click()
+  await view.flush()
+  expect(player.currentTime).toBeCloseTo(0.94)
+  expect(play).toHaveBeenCalledTimes(2)
+})
+
+it('只为匹配到原稿的正文小节显示回听入口，时间码不写进笔记', async () => {
+  const body = '### 拍摄时机\n\n等整条船进入亮处。\n\n### 新增\n\n无关的内容。'
+  const transcript = '等整条船进入亮处。'
+  const view = await mount(
+    body,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '要点提炼',
+    '音频',
+    transcript,
+    undefined,
+    new File(['x'], 'test.m4a'),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { timing: [{ from: 0, to: transcript.length, start: 12, end: 16 }] },
+  )
+  const player = view.root.querySelector('audio')!
+  vi.spyOn(player, 'play').mockResolvedValue()
+  Object.defineProperty(player, 'duration', { value: 20 })
+  player.dispatchEvent(new Event('loadedmetadata'))
+  await view.flush()
+  const buttons = view.root.querySelectorAll<HTMLButtonElement>('.heading-replay')
+  expect(buttons).toHaveLength(1)
+  buttons[0].click()
+  expect(player.currentTime).toBeCloseTo(11.94)
+  expect(view.editor.getMarkdown()).not.toContain('00:12')
+  view.editor.commands.setContent('<h3>新增</h3><p>无关的内容。</p>')
+  await view.flush()
+  expect(view.root.querySelector('.heading-replay')).toBeNull()
+})
+
+it('只有原文时仍可看稿和手动播放，没有定位和跟随按钮', async () => {
+  const view = await mount(
+    '稿件',
+    false,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '提取内容',
+    '音频',
+    '保留原话。',
+    undefined,
+    new File(['x'], 'test.m4a'),
+  )
+  expect(view.root.querySelector('audio')).not.toBeNull()
+  expect(view.root.querySelector('.transcript-scroll')?.textContent).toContain('保留原话。')
+  expect(view.root.querySelector('.cue-time')).toBeNull()
+  expect(view.root.textContent).not.toContain('自动跟随')
 })
 
 it('提取内容的视频确认页只显示口播稿和属性信息，不再显示原文对照', async () => {

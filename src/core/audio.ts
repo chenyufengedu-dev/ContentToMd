@@ -34,6 +34,13 @@ export function formatDuration(seconds: number): string {
   return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, '0')}`
 }
 
+/** 播放位置按已经过去的整秒显示，避免时间码跳到下一秒。 */
+export function playbackTime(value: number) {
+  return formatDuration(Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0)
+}
+
+export const cueTime = (seconds: number) => playbackTime(seconds).padStart(5, '0')
+
 /** 网页内核遇到大的 m4a 会提前结束而不报错，所以解出的声音要和文件自己标的时长核对 */
 export function checkComplete(duration: number, expected: number | undefined) {
   if (expected !== undefined && duration < expected - DURATION_TOLERANCE)
@@ -170,6 +177,32 @@ const CUT_SEARCH = 30 * SAMPLE_RATE
 const PAUSE = 0.4 * SAMPLE_RATE
 
 const sampleCount = (samples: Samples | Blob) => (samples instanceof Blob ? samples.size / 2 : samples.length)
+
+/** 复用转写前的单声道，每格只取一小段。系统转换的长录音也不整份读回内存。 */
+export async function audioWaveform(samples: Samples | Blob, cancel: AbortSignal) {
+  const count = sampleCount(samples)
+  const bars = Math.min(count, 64)
+  const peaks: number[] = []
+  for (let i = 0; i < bars; i++) {
+    if (cancel.aborted) throw new AppError('cancelled', '已取消')
+    const start = Math.floor((i * count) / bars)
+    const end = Math.min(start + 1024, Math.floor(((i + 1) * count) / bars))
+    let slice: Samples
+    if (samples instanceof Blob) {
+      try {
+        slice = new Int16Array(await samples.slice(start * 2, end * 2).arrayBuffer())
+      } catch {
+        // 波形读取失败时仍可用普通进度条。
+        return undefined
+      }
+    } else slice = samples.subarray(start, end)
+    let peak = 0
+    for (const sample of slice) peak = Math.max(peak, Math.abs(sample))
+    peaks.push(peak)
+  }
+  const max = Math.max(0, ...peaks)
+  return max ? peaks.map((peak) => Math.round(100 * Math.sqrt(peak / max)) / 100) : undefined
+}
 
 /** 一小段里最安静处的中点；一样安静时取靠后的 */
 function quietest(samples: Samples): number {

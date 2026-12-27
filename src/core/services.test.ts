@@ -214,8 +214,26 @@ describe('transcribe', () => {
       url = u
       return new Response(JSON.stringify({ text: '读书笔记的三个重点分享给大家' }))
     }
-    expect(await transcribe(asr, new Blob(['x']), f)).toBe('读书笔记的三个重点分享给大家')
+    expect(await transcribe(asr, new Blob(['x']), f)).toEqual({ text: '读书笔记的三个重点分享给大家' })
     expect(url).toBe('https://api.siliconflow.cn/v1/audio/transcriptions')
+  })
+
+  it('只给已知支持的转写接口请求词和段时间，不对其他服务试探或补发', async () => {
+    const fields: FormData[] = []
+    const f: Fetch = async (_, init) => {
+      if (init?.body instanceof FormData) fields.push(init.body)
+      return Response.json({ text: '你好', words: [{ word: '你好', start: 0, end: 1 }] })
+    }
+    for (const s of [
+      asr,
+      { ...asr, model: 'whisper-1' },
+      { ...asr, model: 'whisper-1', baseUrl: 'https://api.openai.com/v1/' },
+    ]) {
+      expect(await transcribe(s, new Blob(['x']), f)).toMatchObject({ text: '你好', words: [{ word: '你好' }] })
+    }
+    expect(fields).toHaveLength(3)
+    expect(fields.map((field) => field.get('response_format'))).toEqual([null, null, 'verbose_json'])
+    expect(fields[2].getAll('timestamp_granularities[]')).toEqual(['segment', 'word'])
   })
 
   it('返回结构不对 → bad_response', async () => {

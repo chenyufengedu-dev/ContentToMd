@@ -54,8 +54,8 @@ function bigrams(s: string): Set<string> {
 export function matchToSource(
   blocks: string[],
   transcript: string,
+  sentences = splitSentences(transcript),
 ): { sentences: Sentence[]; matches: (Match | null)[]; unused: boolean[] } {
-  const sentences = splitSentences(transcript)
   const normalized = sentences.map((s) => normalize(s.text))
   // 每个字对只记录出现过的句子编号，不为每段正文反复构造窗口集合。
   const positions = new Map<string, number[]>()

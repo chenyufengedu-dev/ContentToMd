@@ -13,6 +13,21 @@ const note = {
 }
 
 describe('草稿（F10）', () => {
+  it('已转写草稿保留字词偏移，不保存音频，旧草稿不补时间', () => {
+    const job = newJob('分享.m4a', '音频', '要点提炼')
+    job.transcript = '这是原文。'
+    job.transcribedChunks = [job.transcript]
+    job.timing = [{ from: 0, to: 5, start: 0, end: 2, words: [{ from: 2, to: 4, start: 0.7, end: 1.7 }] }]
+    job.wavChunks = [new Blob(['声音'])]
+    const { data, files } = toDraft(job)
+    expect(files).toEqual([])
+    expect(data.job).not.toHaveProperty('wavChunks')
+    expect(fromDraft(JSON.parse(JSON.stringify(data)), {}).job.timing).toEqual(job.timing)
+    delete data.job.timing
+    const old = fromDraft(data, {}).job
+    expect(old.timing).toBeUndefined()
+    expect(old.transcript).toBe(job.transcript)
+  })
   it('文字文件整理完：存下结果和确认页的修改，恢复后一模一样', () => {
     const job = newTextJob('会议记录.txt', '原文', '原文精修')
     Object.assign(job, { request: '只要决定', source: 'https://a.com', platform: '抖音', author: '小王' })

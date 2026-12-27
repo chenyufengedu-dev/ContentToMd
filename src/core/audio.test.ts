@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
+  audioWaveform,
   checkComplete,
   formatDuration,
   windowsPcm,
@@ -12,6 +13,16 @@ import {
   toWav,
   wavSeconds,
 } from './audio'
+
+it('波形兼容系统和网页解码，复用采样并响应取消', async () => {
+  const ctrl = new AbortController()
+  const a = new Int16Array([0, 1, -4])
+  for (const samples of [a, new Blob([a]), new Float32Array([0, 0.25, -1])]) {
+    expect(await audioWaveform(samples, ctrl.signal)).toEqual([0, 0.5, 1])
+  }
+  ctrl.abort()
+  await expect(audioWaveform(a, ctrl.signal)).rejects.toMatchObject({ code: 'cancelled' })
+})
 
 describe('toWav', () => {
   it('生成 16kHz 单声道 16 位的 WAV 文件头和数据', async () => {

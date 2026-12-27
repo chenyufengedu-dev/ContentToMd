@@ -5,6 +5,7 @@ import { SERVICE_LABELS, checkBaseUrl } from './config'
 import { toWav } from './audio'
 import { AppError, isAppError } from './errors'
 import type { Usage } from './cost'
+import { z } from 'zod'
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>
 
@@ -169,11 +170,21 @@ export async function testService(
     throw new AppError('bad_response', '服务返回内容异常，请检查接口地址和模型名。', JSON.stringify(data).slice(0, 500))
 }
 
-/** 语音转写：返回原始文字 */
-export async function transcribe(s: ServiceConfig, wav: Blob, fetch: Fetch, cancel?: AbortSignal): Promise<string> {
+// 不保留服务返回的诊断、模型或原始响应。时间字段单独验证，坏时间不能让已付费的文字失效。
+const TRANSCRIPTION = z.object({ text: z.string(), segments: z.unknown().optional(), words: z.unknown().optional() })
+
+export async function transcribe(s: ServiceConfig, wav: Blob, fetch: Fetch, cancel?: AbortSignal) {
   const form = new FormData()
   form.append('model', s.model.trim())
   form.append('file', wav, 'audio.wav')
+  if (
+    s.model.trim() === 'whisper-1' &&
+    join(s.baseUrl, '/audio/transcriptions') === 'https://api.openai.com/v1/audio/transcriptions'
+  ) {
+    form.append('response_format', 'verbose_json')
+    form.append('timestamp_granularities[]', 'segment')
+    form.append('timestamp_granularities[]', 'word')
+  }
   const { data } = await request(
     'asr',
     fetch,
@@ -186,9 +197,10 @@ export async function transcribe(s: ServiceConfig, wav: Blob, fetch: Fetch, canc
     undefined,
     cancel,
   )
-  if (typeof data?.text !== 'string')
+  const result = TRANSCRIPTION.safeParse(data)
+  if (!result.success)
     throw new AppError('bad_response', '语音转写结果异常，请重试。', JSON.stringify(data).slice(0, 500))
-  return data.text
+  return result.data
 }
 
 /** 有的模型会在 JSON 外面包一层代码块、思考过程或说明文字，去掉外层再解析 */

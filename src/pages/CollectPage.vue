@@ -1633,6 +1633,7 @@ onBeforeUnmount(() => {
       :config="config"
       :job="job"
       :video-file="job.type === '视频' ? (file ?? undefined) : undefined"
+      :audio-file="job.type === '音频' ? (file ?? undefined) : undefined"
       :existing-tags="existingTags"
       @saved="onSaved"
       @edited="onEdited"
