@@ -47,7 +47,8 @@ import imageReading from '../prompts/_多图阅读.md?raw'
 import refineRetry from '../prompts/_精修重试.md?raw'
 import wording from '../prompts/_表述规则.md?raw'
 import frameRules from '../prompts/_视频画面.md?raw'
-import type { VideoFrame, FrameMode } from './videoFrames'
+import { frameSeconds, type VideoFrame, type FrameMode } from './videoFrames'
+import { verifiedFrameLinks, type FrameLink } from './frameLinks'
 import visualFrames from '../prompts/_视频视觉收藏.md?raw'
 import visualSpeech from '../prompts/_视频口播.md?raw'
 import { usesDefaultPrompt } from './defaultPrompts'
@@ -131,6 +132,8 @@ export interface Job {
   wavChunks?: Blob[]
   /** 未启用时缺省，空数组表示尚未取得可用画面。 */
   frameTimes?: number[]
+  /** 仅用于确认页核对，不进入笔记正文或属性。 */
+  frameLinks?: FrameLink[]
   duration?: number
   transcript?: string
   /** 音视频的补充材料。原文对照、转写时间和转写附件始终只用 transcript。 */
@@ -341,8 +344,10 @@ export async function runJob(job: Job, ctx: RunContext): Promise<void> {
     job.draft = job.edits = job.preview = job.domainFallback = undefined
   }
   job.organizePrompt = promptKey
-  if (job.steps.some((s) => s.id === 'organize' && s.status !== 'done'))
+  if (job.steps.some((s) => s.id === 'organize' && s.status !== 'done')) {
     job.frameTimes = frameReader(job, ctx) ? [] : undefined
+    job.frameLinks = undefined
+  }
   for (const step of job.steps) {
     if (step.status === 'done') continue
     step.status = 'running'
@@ -617,8 +622,8 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
     const user = frames.length
       ? [
           { type: 'text', text: buildUserMessage('视频', withSupplement(videoSpeech(job), reference), extra) },
-          ...frames.flatMap((f) => [
-            { type: 'text', text: `视频截图，时间 ${f.time} 秒` },
+          ...frames.flatMap((f, index) => [
+            { type: 'text', text: `视频截图 ${index + 1}，时间 ${frameSeconds(f.time)} 秒` },
             { type: 'image_url', image_url: { url: f.url } },
           ]),
         ]
@@ -657,6 +662,9 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
         }
         if (mode === '原文精修' && supplement) parsed.draft.body += '\n\n' + supplementSection(supplement)
         job.draft = parsed.draft
+        if (frames.length && job.frameTimes && parsed.frameLinks.length) {
+          job.frameLinks = verifiedFrameLinks(parsed.frameLinks, job.frameTimes)
+        }
         job.domainFallback = parsed.domainFallback
         if (images) await cropAll(images, parsed.imageRegions, ctx)
         return

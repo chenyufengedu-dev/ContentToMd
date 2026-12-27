@@ -7,6 +7,8 @@ export interface VideoFrame {
   time: number
   url: string
 }
+export const MAX_VIDEO_FRAMES = 9
+export const frameSeconds = (time: number) => Number(time.toFixed(2))
 const W = 96,
   H = 64
 const SIMILAR = 14
@@ -70,7 +72,7 @@ export function selectFrameTimes(samples: Sample[], duration: number, mode: Fram
   const short = duration < 40
   // 静态长视频仍以一张为主，允许明显不同的片段及结尾入选。
   const mostlyStill = !short && still > 0.85
-  const limit = short ? 6 : 9
+  const limit = short ? 6 : MAX_VIDEO_FRAMES
   const changes = samples.map((a, i) => (i === 0 ? 0 : difference(a, samples[i - 1])))
   let choices = samples.flatMap((a, i) => {
     if (a.edge <= 1) return []
@@ -239,7 +241,8 @@ export async function readVideoFrames(file: File, cancel: AbortSignal, mode: Fra
           const data = await encodeAiImage(video, video.videoWidth, video.videoHeight, edge)
           check(cancel)
           if (data.length > remaining) continue
-          result.push({ time: Number(time.toFixed(2)), url: data })
+          // 再次读取原视频时必须用采样时的精度，舍入可能越过切镜点。
+          result.push({ time, url: data })
           remaining -= data.length
           break
         }

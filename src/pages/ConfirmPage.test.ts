@@ -115,7 +115,7 @@ async function mount(
   recoveryMedia?: RecoveryMedia,
   frameTimes?: number[],
   searchTarget?: SearchTarget,
-  media?: Pick<Job, 'timing' | 'waveform'>,
+  media?: Pick<Job, 'timing' | 'waveform' | 'frameLinks' | 'draftMedia' | 'edits'>,
 ) {
   const config = reactive(defaultConfig())
   config.domains.unshift({ id: 1, name: '为人处世' })
@@ -240,6 +240,7 @@ async function mount(
     editor: currentEditor,
     job,
     config,
+    draftMedia: () => controller?.draftMedia(),
     overwriteFile: (text: string, id: string) => controller?.overwriteFile(text, id),
     saveCopy: () => controller?.saveCopy(),
     discardRecovery: () => {
@@ -378,9 +379,10 @@ it('在放大页内反馈截帧成功，关闭后普通视图保留相同的截�
   Object.defineProperties(player, { videoWidth: { value: 640 }, videoHeight: { value: 360 }, readyState: { value: 2 } })
   vi.spyOn(player, 'pause').mockImplementation(() => {})
   const drawImage = vi.fn()
-  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
-    Object.assign(document.createElement('canvas'), { drawImage }) as unknown as CanvasRenderingContext2D,
-  )
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    drawImage,
+    getImageData: () => ({ data: [0, 0, 0, 255] }),
+  } as unknown as CanvasRenderingContext2D)
   vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback) => callback(new Blob(['frame'])))
   const dialog = view.root.querySelector('dialog')!
   dialog.showModal = () => {
@@ -2311,6 +2313,243 @@ it('第二张图失败，恢复草稿后只补第二张，并核对原笔记版�
   expect(content).toMatch(/a\.png[\s\S]*b\.png[\s\S]*保留正文/)
 })
 
+const frameBody = '### 准备\n\n清点展品数量。\n\n### 布展\n\n调整**展台**高度。\n\n核对展签编号。'
+async function linkedVideo(body = frameBody, text = '', restored?: Job) {
+  const view = await mount(
+    body,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    restored?.mode ?? '要点提炼',
+    '视频',
+    text,
+    undefined,
+    new File(['v'], '展览.mp4'),
+    undefined,
+    undefined,
+    [1.112345, 6.01, 11.25],
+    undefined,
+    {
+      frameLinks: [
+        { frame: 1, seconds: 1.11, quote: '清点展品数量', evidence: '展品数量清单' },
+        { frame: 2, seconds: 6.01, quote: '调整展台高度', evidence: '展台高度标记' },
+        { frame: 3, seconds: 11.25, quote: '核对展签编号', evidence: '展签编号对照' },
+      ],
+      timing: text ? [{ from: 0, to: text.length, start: 1, end: 2 }] : undefined,
+      draftMedia: restored?.draftMedia,
+      edits: restored?.edits,
+    },
+  )
+  const player = view.root.querySelector('video')!
+  Object.defineProperty(player, 'duration', { value: 15 })
+  const pause = vi.spyOn(player, 'pause').mockImplementation(() => {})
+  player.dispatchEvent(new Event('loadedmetadata'))
+  await view.flush()
+  const buttons = (selector: string) => [...view.root.querySelectorAll<HTMLButtonElement>(selector)]
+  return { ...view, player, pause, buttons }
+}
+
+it('视觉收藏重选原视频恢复草稿，仍能从插图返回且不会再插同一张图', async () => {
+  const v = await linkedVideo()
+  v.buttons('.heading-frames')[0].click()
+  await v.flush()
+  const { source } = mockFrameCapture()
+  v.buttons('.related-insert')[0].click()
+  source.dispatchEvent(new Event('loadeddata'))
+  await nextTick()
+  source.dispatchEvent(new Event('seeked'))
+  await v.flush()
+  const edits = { ...v.job.draft!, body: v.editor.getMarkdown().replace('核对展签编号', '不必核对展签编号') }
+  const { data, files } = toDraft({ ...v.job, mode: '视觉收藏', edits, draftMedia: v.draftMedia() })
+  const restored = fromDraft(JSON.parse(JSON.stringify(data)), Object.fromEntries(files.map((f) => [f.name, f.blob])))
+  expect(restored.needsFile).toBe(true)
+  expect(current.value?.action?.label).toBe('撤销')
+  app.unmount()
+  expect(current.value).toBeNull()
+  vi.restoreAllMocks()
+  const back = await linkedVideo(frameBody, '', restored.job)
+  expect(back.buttons('.body-frame-time')).toHaveLength(1)
+  expect(back.buttons('.heading-frames').map((b) => b.textContent)).toEqual(['1 张', '1 张'])
+  back.buttons('.body-frame-time')[0].click()
+  await back.flush()
+  expect(back.player.currentTime).toBe(1.112345)
+  const add = back.buttons('.related-insert')[0]
+  expect(add.textContent?.trim()).toBe('已插入')
+  add.click()
+  await back.flush()
+  expect(back.draftMedia()?.inlineImages).toHaveLength(1)
+})
+
+it('单张、多张共用小节入口，独立于回听，切换画面时只定位不插入', async () => {
+  const v = await linkedVideo(frameBody, '清点展品数量。')
+  expect(v.buttons('.heading-frames').map((b) => b.textContent)).toEqual(['1 张', '2 张'])
+  expect(v.buttons('.heading-replay')).toHaveLength(1)
+  v.buttons('.heading-frames')[0].click()
+  await v.flush()
+  expect(v.buttons('.related-insert')).toHaveLength(1)
+  expect(v.player.currentTime).toBe(1.112345)
+  expect(v.pause).toHaveBeenCalled()
+  v.buttons('.heading-frames')[1].click()
+  await v.flush()
+  expect(v.buttons('.related-insert')).toHaveLength(2)
+  expect(v.player.currentTime).toBe(6.01)
+  v.buttons('.related-frame .reference-frame')[1].click()
+  await v.flush()
+  expect(v.player.currentTime).toBe(11.25)
+  expect(v.root.querySelector('.frame-quote')?.textContent).toBe('核对展签编号')
+  expect(v.editor.getMarkdown()).toBe(frameBody)
+  expect(v.draftMedia()?.inlineImages).toBeUndefined()
+  v.buttons('.related-all')[0].click()
+  await v.flush()
+  expect(v.buttons('.reference-grid .reference-frame')).toHaveLength(3)
+})
+
+it('无口播时也能逆序插入到各自段后，连点不重复，撤销不留下草稿附件', async () => {
+  const v = await linkedVideo()
+  v.buttons('.heading-frames')[1].click()
+  await v.flush()
+  const { source: frame } = mockFrameCapture()
+  for (const i of [1, 0]) {
+    const button = v.buttons('.related-insert')[i]
+    button.click()
+    button.click()
+    frame.dispatchEvent(new Event('loadeddata'))
+    await nextTick()
+    frame.dispatchEvent(new Event('seeked'))
+    await v.flush()
+    expect(v.buttons('.heading-frames')).toHaveLength(2)
+    expect(v.root.querySelector('.frame-quote')).not.toBeNull()
+    button.click()
+    await v.flush()
+  }
+  expect(v.buttons('.body-frame-time').map((b) => b.textContent?.trim())).toEqual(['00:06', '00:11'])
+  expect(v.draftMedia()?.frames).toHaveLength(0)
+  expect(v.draftMedia()?.inlineImages).toHaveLength(2)
+  const md = v.editor.getMarkdown()
+  const [first, second] = v.draftMedia()!.inlineImages!
+  expect(md.indexOf(first.src)).toBeGreaterThan(md.indexOf('高度'))
+  expect(md.indexOf(first.src)).toBeLessThan(md.indexOf('核对'))
+  expect(md.indexOf(second.src)).toBeGreaterThan(md.indexOf('核对'))
+  v.buttons('.body-frame-time')[1].click()
+  await v.flush()
+  expect(v.player.currentTime).toBe(11.25)
+  expect(v.editor.commands.undo()).toBe(true)
+  await v.flush()
+  expect(v.draftMedia()?.inlineImages?.map((x) => x.src)).toEqual([second.src])
+  expect(v.buttons('.heading-frames')).toHaveLength(2)
+  expect(v.editor.commands.undo()).toBe(true)
+  await v.flush()
+  expect(v.draftMedia()?.inlineImages).toBeUndefined()
+  expect(v.editor.getMarkdown()).toBe(frameBody)
+  expect(v.editor.commands.redo()).toBe(true)
+  await v.flush()
+  expect(v.draftMedia()?.inlineImages?.map((x) => x.src)).toEqual([second.src])
+  v.save.click()
+  await v.flush()
+  const dialog = document.querySelector('[role=alertdialog]')!
+  ;[...dialog.querySelectorAll('button')].find((b) => b.textContent?.trim() === '保存')!.click()
+  await v.flush()
+  expect(writeAttachment).toHaveBeenCalledTimes(1)
+  expect(vi.mocked(writeNote).mock.calls[0][3]).toContain('../附件/2026-10/新裁剪.png')
+})
+
+it('重复短语不猜位置，截帧时改写原段落也不能插到别处', async () => {
+  const v = await linkedVideo(frameBody + '\n\n清点展品数量。')
+  expect(v.buttons('.heading-frames').map((b) => b.textContent)).toEqual(['2 张'])
+  v.buttons('.heading-frames')[0].click()
+  await v.flush()
+  const { source: frame } = mockFrameCapture()
+  v.buttons('.related-insert')[0].click()
+  v.editor.commands.setContent('<h3>修改</h3><p>只保留新的段落。</p>')
+  frame.dispatchEvent(new Event('loadeddata'))
+  await nextTick()
+  frame.dispatchEvent(new Event('seeked'))
+  await v.flush()
+  expect(v.draftMedia()?.inlineImages).toBeUndefined()
+  expect(v.buttons('.heading-frames')).toHaveLength(0)
+  expect(v.buttons('.related-insert')).toHaveLength(0)
+})
+
+it('一段对应两张图时保持画面顺序，移除后不留下空行', async () => {
+  const body = '调整展台高度，再核对展签编号。'
+  const v = await linkedVideo(body)
+  v.buttons('.heading-frames')[0].click()
+  await v.flush()
+  const { source } = mockFrameCapture()
+  for (const add of v.buttons('.related-insert')) {
+    add.click()
+    source.dispatchEvent(new Event('loadeddata'))
+    await nextTick()
+    source.dispatchEvent(new Event('seeked'))
+    await v.flush()
+  }
+  expect(v.buttons('.body-frame-time').map((button) => button.textContent)).toEqual(['00:06', '00:11'])
+  for (const remove of v.buttons('.body-pic .frame-remove')) {
+    remove.click()
+    await v.flush()
+  }
+  expect(v.editor.getMarkdown()).toBe(body)
+  expect(v.draftMedia()?.inlineImages).toBeUndefined()
+})
+
+it('正文截图秒数或唯一口播时间明显冲突时不推荐，编辑后不能把入口挪到另一个段落', async () => {
+  const v = await linkedVideo(frameBody.replace('清点展品数量。', '清点展品数量（截图 9 秒）。'), '核对展签编号。')
+  expect(v.buttons('.heading-frames').map((b) => b.textContent)).toEqual(['1 张'])
+  v.buttons('.heading-frames')[0].click()
+  await v.flush()
+  expect(v.player.currentTime).toBe(6.01)
+  v.editor.commands.setContent('<p>不再调整展台高度。</p>')
+  await v.flush()
+  expect(v.buttons('.related-insert')).toHaveLength(0)
+})
+
+it('同段两句各有截图时间时，只保留符合所在句的关联', async () => {
+  const v = await linkedVideo(
+    '清点展品数量（截图 6.01 秒）。调整展台高度（截图 1.11 秒）。核对展签编号（截图 11.25 秒）。',
+  )
+  expect(v.buttons('.heading-frames').map((b) => b.textContent)).toEqual(['1 张'])
+  v.buttons('.heading-frames')[0].click()
+  await v.flush()
+  expect(v.player.currentTime).toBe(11.25)
+})
+
+it('刚加载就定位不被默认预览时间覆盖，截图尚透明时等到真正的黑色画面才插入', async () => {
+  const v = await linkedVideo()
+  v.buttons('.heading-frames')[0].click()
+  await v.flush()
+  const { source, drawImage, getImageData } = mockFrameCapture()
+  getImageData.mockImplementation(() => ({ data: [0, 0, 0, drawImage.mock.calls.length === 1 ? 0 : 255] }))
+  v.buttons('.related-insert')[0].click()
+  source.dispatchEvent(new Event('loadeddata'))
+  await nextTick()
+  source.dispatchEvent(new Event('seeked'))
+  await v.flush()
+  expect(HTMLCanvasElement.prototype.toBlob).not.toHaveBeenCalled()
+  await vi.waitFor(() => expect(v.draftMedia()?.inlineImages).toHaveLength(1))
+  expect(drawImage).toHaveBeenCalledTimes(2)
+  expect(HTMLCanvasElement.prototype.toBlob).toHaveBeenCalledOnce()
+  expect(v.player.src).not.toContain('#t=')
+})
+
+function mockFrameCapture() {
+  const source = document.createElement('video')
+  const create = document.createElement.bind(document)
+  vi.spyOn(document, 'createElement').mockImplementation((tag: string) => (tag === 'video' ? source : create(tag)))
+  vi.spyOn(source, 'pause').mockImplementation(() => {})
+  vi.spyOn(source, 'load').mockImplementation(() => {})
+  Object.defineProperties(source, { videoWidth: { value: 640 }, videoHeight: { value: 360 }, readyState: { value: 2 } })
+  const drawImage = vi.fn()
+  const getImageData = vi.fn(() => ({ data: [0, 0, 0, 255] }))
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    drawImage,
+    getImageData,
+  } as unknown as CanvasRenderingContext2D)
+  vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback) => callback(new Blob(['frame'])))
+  return { source, drawImage, getImageData }
+}
+
 it('点击关键画面和前后切换精确定位并暂停，不自动截取附件', async () => {
   const view = await mount(
     '正文',
@@ -2356,17 +2595,7 @@ it('点击关键画面和前后切换精确定位并暂停，不自动截取附�
   expect(video.currentTime).toBe(1.11)
   expect(pause).toHaveBeenCalledTimes(3)
   expect(view.root.querySelector('.video-heading-row .frame-count')?.textContent?.trim()).toBe('0 张')
-  const source = document.createElement('video')
-  const create = document.createElement.bind(document)
-  vi.spyOn(document, 'createElement').mockImplementation((tag: string) => (tag === 'video' ? source : create(tag)))
-  vi.spyOn(source, 'pause').mockImplementation(() => {})
-  vi.spyOn(source, 'load').mockImplementation(() => {})
-  Object.defineProperties(source, { videoWidth: { value: 640 }, videoHeight: { value: 360 }, readyState: { value: 2 } })
-  const drawImage = vi.fn()
-  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
-    drawImage,
-  } as unknown as CanvasRenderingContext2D)
-  vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback) => callback(new Blob(['frame'])))
+  const { source, drawImage } = mockFrameCapture()
   view.root.querySelectorAll<HTMLButtonElement>('.reference-add')[1].click()
   source.dispatchEvent(new Event('loadeddata'))
   await nextTick()

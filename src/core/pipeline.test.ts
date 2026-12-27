@@ -966,6 +966,38 @@ describe('视频画面', () => {
     expect(calls).toMatchObject({ chat: 0, asr: 0 })
   })
 
+  it('仅看画面时随同一次请求返回关联，编号和秒数都要与实际截图一致', async () => {
+    const link = { frame: 1, seconds: 1.11, quote: '摘录原句要记出处页码', evidence: '出处页码填在右侧' }
+    const { fetch, calls } = fakeServices([
+      chatOk({
+        ...AI_RESULT,
+        frame_links: [
+          link,
+          null,
+          { ...link, frame: 2 },
+          { ...link, frame: 3, seconds: 8 },
+          { ...link, frame: 4, seconds: 4, evidence: '一位演讲者' },
+          { ...link, frame: 5, seconds: 5, quote: '' },
+          { ...link, frame: 0 },
+          { ...link, frame: 19 },
+        ],
+      }),
+    ])
+    const context = ctx(fetch)
+    context.config.services.vision.apiKey = 'test'
+    context.readVideoFrames = async () =>
+      [1.112345, 2, 3, 4, 5].map((time) => ({ time, url: 'data:image/jpeg;base64,TEST' }))
+    const job = newFrameJob('录屏.mp4', '要点提炼')
+    await runJob(job, context)
+    expect(calls).toMatchObject({ chat: 1, asr: 0 })
+    expect(JSON.stringify(calls.bodies[0])).toContain('frame_links')
+    expect(JSON.stringify(calls.bodies[0])).toContain('截图 1，时间 1.11 秒')
+    expect(job.frameTimes?.[0]).toBe(1.112345)
+    expect(job.frameLinks).toEqual([link])
+    expect(job.draft).not.toHaveProperty('frame_links')
+    expect(JSON.stringify(job)).not.toContain('base64')
+  })
+
   it('一次发送时间、画面和口播，任务只保留时间', async () => {
     const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
     const context = ctx(fetch)

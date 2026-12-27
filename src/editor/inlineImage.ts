@@ -47,6 +47,7 @@ export type ImageActions = {
   /** 以下由确认页提供；不给时正文图片只显示，不带操作 */
   view?: Component
   open?: (url: string, event: MouseEvent) => void
+  frameAt?: (src: string) => { time: number; show: () => void; aspect: number } | undefined
   copy?: (blob: Blob) => void
   /** 打开裁剪框；确认后返回裁好的新图在正文里的路径，取消返回 null */
   crop?: (blob: Blob) => Promise<string | null>

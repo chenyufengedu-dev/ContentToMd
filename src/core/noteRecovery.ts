@@ -29,7 +29,9 @@ export const NoteRecoverySchema = z.object({
   savedAttachments: z.array(z.string()).optional(),
   removedFrames: z.array(z.number().int().nonnegative()).optional(),
   pendingAttachments: z.array(recoveryAsset).optional(),
-  inlineImages: z.array(z.object({ src: z.string(), asset: recoveryAsset })).optional(),
+  inlineImages: z
+    .array(z.object({ src: z.string(), asset: recoveryAsset, frame: z.number().int().positive().optional() }))
+    .optional(),
   frames: z.array(recoveryFrame.extend({ asset: recoveryAsset })).optional(),
   images: z.array(
     z.object({
@@ -45,7 +47,7 @@ export type NoteRecovery = z.infer<typeof NoteRecoverySchema>
 export type RecoveryAsset = z.infer<typeof recoveryAsset>
 export type RecoveryMedia = {
   attachments: File[]
-  inlineImages?: { src: string; file: File }[]
+  inlineImages?: { src: string; file: File; frame?: number }[]
   frames: (z.infer<typeof recoveryFrame> & { file: File })[]
 }
 

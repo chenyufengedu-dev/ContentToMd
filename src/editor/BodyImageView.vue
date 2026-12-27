@@ -3,13 +3,15 @@
 // 操作的实际处理（放大窗口、裁剪框、剪贴板）由确认页通过扩展选项提供
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { NodeViewWrapper, nodeViewProps } from '@tiptap/vue-3'
-import { ImageOff, X } from '../components/icons'
+import { ImageOff, Play, X } from '../components/icons'
+import { cueTime } from '../core/audio'
 import { vPress } from '../components/pressFeedback'
 import { editedImageAttrs, restoredImageAttrs, type ImageActions } from './inlineImage'
 
 const props = defineProps(nodeViewProps)
 const actions = computed(() => props.extension.options as ImageActions)
 const editable = computed(() => props.editor.isEditable)
+const frame = computed(() => actions.value.frameAt?.(props.node.attrs.original?.src ?? props.node.attrs.src))
 
 const MIN_WIDTH = 96
 const url = ref('')
@@ -80,6 +82,8 @@ onBeforeUnmount(() => {
 
 /** 显示宽度：拖动中 > 写进文件的宽度 > Typora 的缩放比例 > 原图宽度；都不超过正文宽度 */
 const width = computed(() => {
+  if (frame.value && !dragWidth.value && !props.node.attrs.width && !failed.value)
+    return 'min(100%, calc(26 * var(--fs-lg)))'
   const w =
     dragWidth.value ??
     props.node.attrs.width ??
@@ -130,6 +134,22 @@ function resizeKey(event: KeyboardEvent) {
 function open(event: MouseEvent) {
   if (url.value) actions.value.open?.(url.value, event)
 }
+function removeImage() {
+  const pos = props.getPos()
+  if (frame.value && typeof pos === 'number') {
+    const at = props.editor.state.doc.resolve(pos)
+    // 仅清理为插图新建的独立段落。用户已移入文字时只删除图片。
+    if (
+      at.parent.type.name === 'paragraph' &&
+      at.parent.childCount === 1 &&
+      at.node(-1).canReplace(at.index(-1), at.index(-1) + 1)
+    ) {
+      props.editor.commands.deleteRange({ from: at.before(), to: at.after() })
+      return
+    }
+  }
+  props.deleteNode()
+}
 function copy() {
   menu.value = false
   if (blob.value) actions.value.copy?.(blob.value)
@@ -164,9 +184,11 @@ function restore() {
     <span
       ref="handle"
       class="pic-crop body-pic-handle"
+      :style="frame && !natural ? { aspectRatio: frame.aspect } : undefined"
       data-drag-handle
       draggable="true"
       :title="failed ? '按住拖动可移动位置' : '双击查看大图；按住拖动可移动位置'"
+      @click="frame?.show()"
       @dblclick="open"
     >
       <img
@@ -181,6 +203,17 @@ function restore() {
       </span>
       <span v-else class="body-pic-missing">{{ node.attrs.alt || '图片未加载' }}</span>
     </span>
+    <button
+      v-if="frame && !failed"
+      v-press
+      type="button"
+      class="body-frame-time"
+      :aria-label="'回到 ' + cueTime(frame.time) + ' 的视频画面'"
+      @mousedown.prevent
+      @click.stop="frame.show()"
+    >
+      <Play :size="14" />{{ cueTime(frame.time) }}
+    </button>
     <button v-if="failed && editable" v-press type="button" class="link danger body-pic-remove" @click="deleteNode()">
       删除图片
     </button>
@@ -208,7 +241,7 @@ function restore() {
         class="frame-remove"
         aria-label="删除图片"
         title="删除图片"
-        @click="deleteNode()"
+        @click="removeImage"
       >
         <X :size="12" aria-hidden="true" data-ai-no-spin />
       </button>
@@ -261,6 +294,22 @@ function restore() {
 }
 .body-pic-handle:active {
   cursor: grabbing;
+}
+.body-frame-time {
+  position: absolute;
+  left: var(--sp-2);
+  bottom: var(--sp-2);
+  display: inline-flex;
+  gap: var(--sp-1);
+  align-items: center;
+  padding: var(--sp-1) var(--sp-2);
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--primary);
+  color: var(--card);
 }
 .body-pic .pic-crop img {
   position: static;

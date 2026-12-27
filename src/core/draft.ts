@@ -40,7 +40,7 @@ export function toDraft(job: Job): { data: DraftData; files: { name: string; blo
         ...rest,
         media: draftMedia && {
           removed: draftMedia.removed,
-          inlineImages: draftMedia.inlineImages?.map(({ src, file }) => ({ src, asset: asset(file) })),
+          inlineImages: draftMedia.inlineImages?.map(({ src, file, frame }) => ({ src, frame, asset: asset(file) })),
           frames: draftMedia.frames.map(({ file, ...frame }) => ({ ...frame, asset: asset(file) })),
         },
         steps: steps.map((s) => ({ id: s.id, status: s.status })),
@@ -76,7 +76,7 @@ export function fromDraft(
     ...rest,
     draftMedia: saved && {
       removed: saved.removed,
-      inlineImages: saved.inlineImages?.map(({ src, asset }) => ({ src, file: restore(asset) })),
+      inlineImages: saved.inlineImages?.map(({ src, asset, frame }) => ({ src, frame, file: restore(asset) })),
       frames: (saved.frames ?? []).map(({ asset, ...frame }) => ({ ...frame, file: restore(asset) })),
     },
     steps: steps.map((s) => ({ id: s.id, status: s.status === 'done' ? 'done' : 'pending' })),

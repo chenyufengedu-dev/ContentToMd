@@ -1,4 +1,5 @@
 import { trimMarkdownEnd } from './markdownEnd'
+import { FRAME_LINKS, type FrameLink } from './frameLinks'
 import { MAX_IMAGES, type Rect } from './image'
 // 整理指令的拼装、AI 结果的校验、笔记 Markdown 的生成（方案第 9.7、10.3、10.4 节）
 
@@ -148,6 +149,7 @@ const AiResultSchema = z.object({
     .transform((v) => v.slice(0, MAX_IMAGES).map((x) => (typeof x === 'string' ? x.trim() : ''))),
   /** 每张图的主体区域 [x, y, 宽, 高]（比例），由裁剪（image.ts）逐个校验，这里只要求是数组 */
   image_regions: z.array(z.unknown()).catch([]),
+  frame_links: FRAME_LINKS,
 })
 
 const MetaResultSchema = AiResultSchema.extend({
@@ -308,10 +310,10 @@ export function rebaseBodyAttachments(body: string, rebase: (path: string) => st
 export function parseAiResult(
   raw: unknown,
   domains: Domain[],
-): { draft: NoteDraft; domainFallback: boolean; imageRegions: unknown[] } | null {
+): { draft: NoteDraft; domainFallback: boolean; imageRegions: unknown[]; frameLinks: FrameLink[] } | null {
   const r = AiResultSchema.safeParse(raw)
   if (!r.success) return null
-  const { domain_id, image_regions, suggested_domain, ...rest } = r.data
+  const { domain_id, image_regions, frame_links, suggested_domain, ...rest } = r.data
   const known = domains.some((d) => d.id === domain_id && aiDomain(d))
   const domainId = known ? domain_id : OTHER_DOMAIN_ID
   const suggestion =
@@ -327,6 +329,7 @@ export function parseAiResult(
     },
     domainFallback: !known,
     imageRegions: image_regions,
+    frameLinks: frame_links,
   }
 }
 
