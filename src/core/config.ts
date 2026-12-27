@@ -14,19 +14,63 @@ export const SERVICE_LABELS: Record<ServiceKind, string> = {
 /** “其他”不能删除（方案第 10.2 节） */
 export const OTHER_DOMAIN_ID = 99
 
-// S0 确定的服务：文字和图片用 deepseek-flash，转写用硅基流动 SenseVoice
+export const PROVIDERS = {
+  deepseek: { label: 'DeepSeek', url: 'https://api.deepseek.com', apply: 'https://platform.deepseek.com/api_keys' },
+  qwen: {
+    label: '通义千问',
+    url: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    apply: 'https://bailian.console.aliyun.com/?tab=model#/api-key',
+  },
+  openai: { label: 'OpenAI', url: 'https://api.openai.com/v1', apply: 'https://platform.openai.com/api-keys' },
+  glm: {
+    label: '智谱',
+    url: 'https://open.bigmodel.cn/api/paas/v4',
+    apply: 'https://bigmodel.cn/usercenter/proj-mgmt/apikeys',
+  },
+  silicon: {
+    label: '硅基流动',
+    url: 'https://api.siliconflow.cn/v1',
+    apply: 'https://cloud.siliconflow.cn/account/ak',
+  },
+  tencent: {
+    label: '腾讯云',
+    url: 'https://asr.cloud.tencent.com',
+    apply: 'https://console.cloud.tencent.com/cam/capi',
+  },
+  custom: { label: '自定义', url: '', apply: '' },
+}
+export type Provider = keyof typeof PROVIDERS
+export const TENCENT_ENGINES = [
+  { value: '16k_zh', label: '中文通用（16k_zh）' },
+  { value: '16k_yue', label: '粤语（16k_yue）' },
+  { value: '16k_en', label: '英语（16k_en）' },
+]
+export const PROVIDER_MODELS: Record<ServiceKind, Partial<Record<Provider, string>>> = {
+  text: { deepseek: 'deepseek-flash', qwen: 'qwen-plus', openai: 'gpt-4.1-mini', glm: 'glm-4-flash', custom: '' },
+  vision: { qwen: 'qwen-vl-plus', glm: 'glm-4v-plus', openai: 'gpt-4o-mini', deepseek: 'deepseek-flash', custom: '' },
+  asr: { tencent: TENCENT_ENGINES[0].value, silicon: 'FunAudioLLM/SenseVoiceSmall', openai: 'whisper-1', custom: '' },
+}
+export function providerOf(baseUrl: string): Provider {
+  const url = baseUrl.trim().replace(/\/+$/, '')
+  for (const [key, provider] of Object.entries(PROVIDERS)) {
+    // 枚举的是 PROVIDERS 自身的键。
+    if (provider.url === url) return key as Provider
+  }
+  return 'custom'
+}
+export function servicePreset(kind: ServiceKind, provider: Provider) {
+  return { baseUrl: PROVIDERS[provider].url, model: PROVIDER_MODELS[kind][provider] ?? '' }
+}
+
 const DEFAULT_SERVICES: Record<ServiceKind, { baseUrl: string; model: string }> = {
-  text: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' },
-  vision: { baseUrl: 'https://api.deepseek.com', model: 'deepseek-flash' },
-  asr: { baseUrl: 'https://api.siliconflow.cn/v1', model: 'FunAudioLLM/SenseVoiceSmall' },
+  text: servicePreset('text', 'deepseek'),
+  vision: servicePreset('vision', 'deepseek'),
+  asr: servicePreset('asr', 'silicon'),
 }
 
 // 仅为内置服务地址提供官方申请入口，自定义地址不猜测服务商。
 export function keyApplicationUrl(baseUrl: string) {
-  const url = baseUrl.trim().replace(/\/+$/, '')
-  if (url === DEFAULT_SERVICES.text.baseUrl) return 'https://platform.deepseek.com/api_keys'
-  if (url === DEFAULT_SERVICES.asr.baseUrl) return 'https://cloud.siliconflow.cn/account/ak'
-  return ''
+  return PROVIDERS[providerOf(baseUrl)].apply
 }
 
 const DEFAULT_DOMAINS = [{ id: OTHER_DOMAIN_ID, name: '其他' }]
@@ -37,6 +81,10 @@ const serviceSchema = (kind: ServiceKind) =>
       baseUrl: z.string().catch(DEFAULT_SERVICES[kind].baseUrl), // OpenAI 兼容接口地址，不含 /chat/completions 等路径
       model: z.string().catch(DEFAULT_SERVICES[kind].model),
       apiKey: z.string().catch(''),
+      secretId: z.string().optional().catch(undefined),
+      appId: z.string().optional().catch(undefined),
+      keySource: z.enum(SERVICE_KINDS).optional().catch(undefined),
+      timing: z.enum(['word', 'sentence', 'text']).optional().catch(undefined),
       // 单价（元 / 百万 tokens，选填，F14）：填了才算花费；填错的项当没填
       price: z
         .object({
@@ -50,6 +98,11 @@ const serviceSchema = (kind: ServiceKind) =>
     })
     .catch({ ...DEFAULT_SERVICES[kind], apiKey: '' })
 
+const SERVICES_SCHEMA = z.object({
+  text: serviceSchema('text'),
+  vision: serviceSchema('vision'),
+  asr: serviceSchema('asr'),
+})
 const DomainSchema = z.object({
   id: z.number().int(), // 交给 AI 选择的编号；改名不改编号
   name: z.string(), // 同时是收藏库里的文件夹名
@@ -111,9 +164,8 @@ const ConfigSchema = z.object({
       otherPath: z.string().optional().catch(undefined),
     })
     .catch({ kind: 'folder', subfolder: '' }),
-  services: z
-    .object({ text: serviceSchema('text'), vision: serviceSchema('vision'), asr: serviceSchema('asr') })
-    .catch(() => defaultServices()),
+  services: SERVICES_SCHEMA.catch(() => defaultServices()),
+  pendingServices: SERVICES_SCHEMA.optional().catch(undefined),
   domains: z
     .array(DomainSchema)
     .min(1)
@@ -170,16 +222,37 @@ export const FOLDER_NOT_WRITABLE = '此位置无法保存笔记，请选择其�
 
 /** 接口地址只允许 HTTPS：密钥和内容不能明文传输（《代码规范》第 7 节第 8 条）。没问题时返回 null */
 export function checkBaseUrl(url: string): string | null {
-  return /^https:\/\/[^\s/]+/i.test(url.trim()) ? null : '接口地址须以 https:// 开头。'
+  if (!/^https:\/\/[^\s/]+/i.test(url.trim())) return '接口地址须以 https:// 开头。'
+  try {
+    const parsed = new URL(url.trim())
+    if (!parsed.username && !parsed.password && !/[?#\\\s]/.test(url.trim())) return null
+  } catch {
+    // 地址还没填完。
+  }
+  return '请填写不含账号、密码或查询参数的接口地址。'
 }
 
+export const validAppId = (value?: string) => /^\d{5,12}$/.test(value ?? '')
+export function isTencent(s: ServiceConfig) {
+  return providerOf(s.baseUrl) === 'tencent'
+}
+export function isDefaultAsr(s: ServiceConfig) {
+  return providerOf(s.baseUrl) === 'silicon' && s.model.trim() === DEFAULT_SERVICES.asr.model
+}
+export function hasTencentFields(s: ServiceConfig) {
+  return s.secretId !== undefined || s.appId !== undefined
+}
 export function isServiceConfigured(s: ServiceConfig): boolean {
-  return !!(s.model.trim() && s.apiKey.trim()) && checkBaseUrl(s.baseUrl) === null
+  if (!s.model.trim() || !s.apiKey.trim() || checkBaseUrl(s.baseUrl)) return false
+  if (isTencent(s))
+    return !!s.secretId?.trim() && validAppId(s.appId) && TENCENT_ENGINES.some((e) => e.value === s.model)
+  return !hasTencentFields(s)
 }
 
 /** 设置页里的密钥显示为 sk-****abcd（方案第 13 节） */
 export function maskKey(key: string): string {
   if (!key) return ''
+  if (key.length <= 4) return '****'
   const prefix = key.startsWith('sk-') ? 'sk-' : ''
   return `${prefix}****${key.slice(-4)}`
 }

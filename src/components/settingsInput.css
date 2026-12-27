@@ -1,0 +1,22 @@
+input {
+  min-width: 0;
+  height: var(--h-md);
+  box-sizing: border-box;
+  padding: 0 var(--input-end, var(--px-sm)) 0 var(--px-sm);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  font: inherit;
+  background: var(--card-muted);
+  color: var(--fg);
+  outline: none;
+  transition:
+    background var(--ease),
+    border-color var(--ease),
+    box-shadow var(--ease);
+}
+input:focus {
+  background: var(--card);
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}

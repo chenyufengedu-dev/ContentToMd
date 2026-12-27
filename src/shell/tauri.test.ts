@@ -126,6 +126,19 @@ describe('带文件的请求直接传原始数据', () => {
     signal,
   })
 
+  it('腾讯云原始 WAV 也走字节上传，不经通用插件展开为数字列表', async () => {
+    const invoke = vi.fn<Invoke>(async (command) =>
+      command === 'open_upload' ? 7 : { status: 200, contentType: null, body: '{}' },
+    )
+    const { httpFetch, plugin } = await load(invoke)
+    await httpFetch('https://asr.cloud.tencent.com/test', {
+      method: 'POST',
+      body: new Blob(['wav'], { type: 'audio/wav' }),
+    })
+    expect(plugin).not.toHaveBeenCalled()
+    expect(invoke.mock.calls[1][1]).toEqual(new TextEncoder().encode('wav'))
+  })
+
   it('正文以字节传出，带上密钥和表单类型，回复原样交回', async () => {
     const invoke = vi.fn<Invoke>(async (command) =>
       command === 'open_upload' ? 7 : { status: 402, contentType: 'application/json', body: '{"message":"余额不足"}' },

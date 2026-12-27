@@ -69,7 +69,14 @@ beforeEach(() => {
   vi.stubGlobal('createImageBitmap', vi.fn().mockResolvedValue({ close: vi.fn() }))
   vi.stubGlobal('matchMedia', () => ({ matches: true }))
   let url = 0
-  vi.stubGlobal('URL', { createObjectURL: vi.fn(() => 'blob:test-' + ++url), revokeObjectURL: vi.fn() })
+  // 只替换本地预览地址，服务配置仍用原生 URL 构造器校验。
+  vi.stubGlobal(
+    'URL',
+    Object.assign(class extends URL {}, {
+      createObjectURL: vi.fn(() => 'blob:test-' + ++url),
+      revokeObjectURL: vi.fn(),
+    }),
+  )
 })
 afterEach(() => {
   app?.unmount()

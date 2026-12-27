@@ -129,7 +129,8 @@ pub async fn send_upload(webview: Webview, request: ipc::Request<'_>) -> Result<
 fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .user_agent(USER_AGENT)
-        // 跳转后也不能落到明文地址
+        // 重定向也不能把声音转交给另一台服务器。
+        .redirect(reqwest::redirect::Policy::none())
         .https_only(true)
         .build()
         .map_err(|error| error.to_string())

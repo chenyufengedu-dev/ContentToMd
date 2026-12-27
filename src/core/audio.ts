@@ -1,6 +1,44 @@
 // 从音视频里取出声音：用 WebView2 自带的解码器，转成 16kHz 单声道（方案第 12.2 节，S0 已验证）
 
 export const SAMPLE_RATE = 16000
+
+/** 设置页转写测试专用。用共振峰合成短促的「你好」，不打包录音，也不访问麦克风或用户文件。 */
+export function testAudio() {
+  const samples = new Float32Array(SAMPLE_RATE * 1.4)
+  // 各音素的起始时间、基频、前三个共振峰和响度。气声和鼻音之间保留停顿。
+  const frames = [
+    [0.08, 130, 260, 1600, 2400, 0],
+    [0.14, 124, 260, 1600, 2400, 0.25],
+    [0.21, 137, 330, 2290, 3000, 1],
+    [0.43, 178, 320, 2360, 3000, 0.8],
+    [0.48, 178, 320, 2360, 3000, 0],
+    [0.53, 144, 700, 1150, 2400, 0],
+    [0.63, 140, 730, 1150, 2400, 1],
+    [0.81, 110, 770, 1150, 2490, 1],
+    [1.01, 99, 500, 900, 2360, 0.76],
+    [1.14, 125, 390, 780, 2300, 0.5],
+    [1.24, 142, 390, 780, 2300, 0],
+  ]
+  let phase = 0
+  for (let j = 1; j < frames.length; j++) {
+    const a = frames[j - 1],
+      b = frames[j]
+    for (let i = Math.round(a[0] * SAMPLE_RATE); i < Math.round(b[0] * SAMPLE_RATE); i++) {
+      const ratio = (i / SAMPLE_RATE - a[0]) / (b[0] - a[0])
+      const at = (n: number) => a[n] + (b[n] - a[n]) * ratio
+      const pitch = at(1)
+      phase += (2 * Math.PI * pitch) / SAMPLE_RATE
+      let wave = 0
+      for (let h = 1; h <= 32; h++) {
+        const peak = (n: number, width: number) => 1 / (1 + ((pitch * h - at(n)) / width) ** 2)
+        wave += Math.sin(phase * h) * (peak(2, 75) + 0.42 * peak(3, 90) + 0.18 * peak(4, 120) + 0.3 / h)
+      }
+      const air = i / SAMPLE_RATE > 0.53 && i / SAMPLE_RATE < 0.63 ? (Math.random() - 0.5) * 0.26 : 0
+      samples[i] = Math.tanh(wave) * at(5) * 0.6 + air
+    }
+  }
+  return toWav(samples)
+}
 /** 超过服务商的大小限制时按约 10 分钟切段（方案第 12.2 节） */
 export const CHUNK_SECONDS = 600
 

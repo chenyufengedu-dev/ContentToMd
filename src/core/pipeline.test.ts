@@ -164,6 +164,46 @@ describe('runJob', () => {
     expect(calls.chat).toBe(1)
   })
 
+  it('腾讯云分段转写用真实切点定位，未填单价时避免按免费计算', async () => {
+    const job = jobAfterExtract()
+    job.wavChunks = [toWav(new Float32Array(32000)), toWav(new Float32Array(32000))]
+    job.chunkStarts = [0, 32000]
+    const replies = vi.fn(async (url: string) =>
+      url.endsWith('/chat/completions')
+        ? chatOk(AI_RESULT)()
+        : Response.json({
+            code: 0,
+            flash_result: [
+              {
+                text: '你好。',
+                sentence_list: [
+                  {
+                    text: '你好。',
+                    start_time: 200,
+                    end_time: 950,
+                    word_list: [{ word: '你好', start_time: 110, end_time: 690 }],
+                  },
+                ],
+              },
+            ],
+          }),
+    )
+    const context = ctx(replies)
+    context.config.services.asr = {
+      baseUrl: 'https://asr.cloud.tencent.com',
+      model: '16k_zh',
+      apiKey: 'test',
+      secretId: 'testid',
+      appId: '1250000068',
+    }
+    context.config.services.text.price = { input: 1, output: 2 }
+    job.mode = '提取内容'
+    await runJob(job, context)
+    expect(replies).toHaveBeenCalledTimes(2)
+    expect(job.timing?.[1].words?.[0].start).toBeCloseTo(2.31)
+    expect(job.costUnknown).toBe(true)
+  })
+
   it('逐段转写、去掉标记，再整理成草稿；音频用完就丢掉', async () => {
     const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
     const job = jobAfterExtract()

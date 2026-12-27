@@ -1,8 +1,10 @@
 // 服务接入层：OpenAI 兼容接口。fetch 由外壳注入，这里不依赖 Tauri（方案第 11、12.1 节）
 
 import type { ServiceConfig, ServiceKind } from './config'
-import { SERVICE_LABELS, checkBaseUrl } from './config'
-import { toWav } from './audio'
+import { SERVICE_LABELS, checkBaseUrl, hasTencentFields, isTencent, providerOf, PROVIDERS } from './config'
+import { appIdRequest, flashRequest, flashResult, readAppId } from './tencentAsr'
+import { toWav, cleanTranscript, hasSpeech, testAudio, wavSeconds } from './audio'
+import { transcribeTiming } from './transcript'
 import { AppError, isAppError } from './errors'
 import type { Usage } from './cost'
 import { z } from 'zod'
@@ -13,7 +15,7 @@ export type Fetch = (input: string, init?: RequestInit) => Promise<Response>
 export const TIMEOUT_MS: Record<ServiceKind, number> = { text: 120_000, vision: 120_000, asr: 300_000 }
 const TEST_TIMEOUT_MS = 20_000
 
-const join = (base: string, path: string) => base.replace(/\/+$/, '') + path
+const join = (base: string, path: string) => base.trim().replace(/\/+$/, '') + path
 
 async function request(
   kind: ServiceKind,
@@ -22,10 +24,18 @@ async function request(
   init: RequestInit,
   timeoutMs = TIMEOUT_MS[kind],
   cancel?: AbortSignal,
-  responseType: 'json' | 'stream' | 'discard' = 'json',
+  responseType: 'json' | 'stream' = 'json',
 ) {
-  const insecure = checkBaseUrl(url)
-  if (insecure) throw new AppError('insecure_url', insecure, url)
+  const tencent = url.startsWith(PROVIDERS.tencent.url + '/asr/flash/v1/') || url === 'https://cam.tencentcloudapi.com/'
+  // 服务或网络库有时会在错误中回显鉴权信息，不能随「复制错误信息」带出去。
+  const diagnostic = (text: string) => {
+    if (tencent) return ''
+    const headers = init.headers
+    const token = headers && 'Authorization' in headers ? headers.Authorization.replace(/^Bearer /, '') : ''
+    return token ? text.replaceAll(token, '****') : text
+  }
+  const insecure = checkBaseUrl(tencent ? url.split('?')[0] : url)
+  if (insecure) throw new AppError('insecure_url', insecure)
   if (cancel?.aborted) throw new AppError('cancelled', '已取消') // 分段转写时，取消后不再发下一段
   const ctrl = new AbortController()
   // 取消、超时都立刻结束等待：有的请求通道（Tauri 的 http 插件，转写走这条）上传中不理会中止信号，
@@ -54,28 +64,24 @@ async function request(
   try {
     // 保留外部信号的连接，收到响应头后取消也能停止下载响应体。
     const signal = cancel ? AbortSignal.any([ctrl.signal, cancel]) : ctrl.signal
-    const res = await Promise.race([fetch(url, { ...init, signal }), stopped])
+    const res = await Promise.race([fetch(url, { ...init, redirect: 'error', signal }), stopped])
     if (!res.ok) {
       const body = await Promise.race([res.text(), stopped])
-      throw responseError(kind, res.status, body)
+      throw responseError(kind, res.status, diagnostic(body))
     }
     // 流式输出接管计时，普通响应和错误正文共用从发送开始的期限。
     if (responseType === 'stream' && res.body && /event-stream/i.test(res.headers.get('Content-Type') ?? ''))
       return { stream: res.body }
-    if (responseType === 'discard') {
-      await Promise.race([res.text(), stopped])
-      return { data: null }
-    }
     const data = await Promise.race([res.json(), stopped])
     return { data }
   } catch (e) {
     if (e instanceof AppError) throw e // 上面的取消、超时
     if (cancel?.aborted) throw new AppError('cancelled', '已取消')
-    if (e instanceof SyntaxError) throw new AppError('bad_response', '服务返回内容异常，请重试。', String(e))
+    if (e instanceof SyntaxError) throw new AppError('bad_response', '服务返回内容异常，请重试。')
     const timedOut = ctrl.signal.aborted
     throw timedOut
-      ? new AppError('timeout', '服务响应超时，请稍后重试。', String(e))
-      : new AppError('network', '连接失败，请检查网络及接口地址。', String(e))
+      ? new AppError('timeout', '服务响应超时，请稍后重试。')
+      : new AppError('network', '连接失败，请检查网络及接口地址。', diagnostic(String(e)))
   } finally {
     clearTimeout(timer)
     cancel?.removeEventListener('abort', onCancel)
@@ -114,9 +120,57 @@ function responseError(kind: ServiceKind, status: number, body: string) {
   return new AppError('rejected', `${name}不接受此请求，请检查接口地址和模型名。`, detail)
 }
 
-/** 1×1 白色 PNG，用来测试看图接口 */
+function bearer(s: ServiceConfig) {
+  if (hasTencentFields(s) || isTencent(s)) throw new AppError('rejected', '请检查服务商和密钥。')
+  return { Authorization: 'Bearer ' + s.apiKey.trim() }
+}
+
+const MODEL_LIST = z.object({
+  data: z.array(
+    z
+      .object({ id: z.string().trim().min(1).max(256) })
+      .nullable()
+      .catch(null),
+  ),
+})
+function relevantModel(kind: ServiceKind, model: string, provider: ReturnType<typeof providerOf>) {
+  if (provider === 'custom' || provider === 'deepseek') return true
+  if (kind === 'asr') return /whisper|transcrib|sensevoice|telespeech|\basr\b/i.test(model)
+  if (/embed|rerank|moderation|tts|image-|dall-e|whisper|transcrib|realtime|audio|video|sora/i.test(model)) return false
+  if (kind === 'text') return true
+  return /-vl|vision|omni|glm-\d[.\d]*v|gpt-4[o.]|gpt-[5-9]|^o[134]/i.test(model)
+}
+
+export async function listModels(kind: ServiceKind, s: ServiceConfig, fetch: Fetch, cancel?: AbortSignal) {
+  const provider = providerOf(s.baseUrl)
+  const { data } = await request(
+    kind,
+    fetch,
+    join(s.baseUrl, '/models'),
+    { method: 'GET', headers: bearer(s) },
+    TEST_TIMEOUT_MS,
+    cancel,
+  )
+  const parsed = MODEL_LIST.safeParse(data)
+  const models = new Set<string>()
+  const token = s.apiKey.trim()
+  if (parsed.success)
+    for (const item of parsed.data.data) {
+      if (item && !(token && item.id.includes(token)) && relevantModel(kind, item.id, provider)) models.add(item.id)
+    }
+  if (!models.size) throw new AppError('bad_response', '未能获取模型列表。可手动填写模型名。')
+  return [...models]
+}
+
+export async function getTencentAppId(s: ServiceConfig, fetch: Fetch, cancel?: AbortSignal) {
+  const { url, init } = await appIdRequest(s)
+  const { data } = await request('asr', fetch, url, init, TEST_TIMEOUT_MS, cancel)
+  return readAppId(data)
+}
+
+/** 64×64 白色 PNG，部分看图服务拒绝边长过小的图片。 */
 const TINY_PNG =
-  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4//8/AAX+Av4N70a4AAAAAElFTkSuQmCC'
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAXklEQVR4nO3PMQ0AMAzAsPInvYLYYVWKESTzjhsd8KsBrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BrQGtAa0BbQHKU9LC7/CP1AAAAABJRU5ErkJggg=='
 
 /** 测试连接：用最小的请求确认地址、模型和密钥都能用。 */
 export async function testService(
@@ -124,27 +178,23 @@ export async function testService(
   s: ServiceConfig,
   fetch: Fetch,
   cancel?: AbortSignal,
+  detected?: (timing: NonNullable<ServiceConfig['timing']>) => void,
 ): Promise<void> {
-  const auth = { Authorization: `Bearer ${s.apiKey.trim()}` }
   // 测试连接时密钥框就在旁边，不用叫人去设置里检查。
   const failed = (e: unknown): never => {
-    throw isAppError(e, 'auth')
+    throw isAppError(e, 'auth') && !isTencent(s)
       ? new AppError('auth', `${SERVICE_LABELS[kind]}密钥无效，请检查后重新填写。`, e.detail)
       : e
   }
   if (kind === 'asr') {
-    const form = new FormData()
-    form.append('model', s.model.trim())
-    form.append('file', toWav(new Float32Array(8000)), 'test.wav') // 0.5 秒静音
-    await request(
-      kind,
-      fetch,
-      join(s.baseUrl, '/audio/transcriptions'),
-      { method: 'POST', headers: auth, body: form },
-      TEST_TIMEOUT_MS,
-      cancel,
-      'discard',
-    ).catch(failed)
+    // 引导页仍发送半秒静音。设置页只用内置样音，不读取用户文件。
+    const wav = detected ? testAudio() : toWav(new Float32Array(8000))
+    const result = await transcribe(s, wav, fetch, cancel, TEST_TIMEOUT_MS).catch(failed)
+    const text = cleanTranscript(result.text)
+    if (detected && hasSpeech(text)) {
+      const cues = transcribeTiming(text, result, wavSeconds(wav), 0, 0)
+      detected(cues.some((c) => c.words?.length) ? 'word' : cues.length ? 'sentence' : 'text')
+    }
     return
   }
   const content =
@@ -160,25 +210,47 @@ export async function testService(
     join(s.baseUrl, '/chat/completions'),
     {
       method: 'POST',
-      headers: { ...auth, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ model: s.model.trim(), max_tokens: 5, messages: [{ role: 'user', content }] }),
+      headers: { ...bearer(s), 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model: s.model.trim(),
+        ...(providerOf(s.baseUrl) === 'openai' ? { max_completion_tokens: 5 } : { max_tokens: 5 }),
+        messages: [{ role: 'user', content }],
+      }),
     },
     TEST_TIMEOUT_MS,
     cancel,
   ).catch(failed)
-  if (!data?.choices)
-    throw new AppError('bad_response', '服务返回内容异常，请检查接口地址和模型名。', JSON.stringify(data).slice(0, 500))
+  const choice = data?.choices?.[0]
+  checkFinish(kind, choice?.finish_reason)
+  if (
+    !choice?.message ||
+    data.error ||
+    choice.error ||
+    (choice.finish_reason !== 'length' && typeof choice.message.content !== 'string')
+  )
+    throw new AppError('bad_response', '服务返回内容异常，请检查接口地址和模型名。')
 }
 
 // 不保留服务返回的诊断、模型或原始响应。时间字段单独验证，坏时间不能让已付费的文字失效。
 const TRANSCRIPTION = z.object({ text: z.string(), segments: z.unknown().optional(), words: z.unknown().optional() })
 
-export async function transcribe(s: ServiceConfig, wav: Blob, fetch: Fetch, cancel?: AbortSignal) {
+export async function transcribe(
+  s: ServiceConfig,
+  wav: Blob,
+  fetch: Fetch,
+  cancel?: AbortSignal,
+  timeout = TIMEOUT_MS.asr,
+) {
+  if (isTencent(s)) {
+    const { url, init } = await flashRequest(s, wav)
+    const { data } = await request('asr', fetch, url, init, timeout, cancel)
+    return flashResult(data)
+  }
   const url = join(s.baseUrl, '/audio/transcriptions')
   const form = new FormData()
   form.append('model', s.model.trim())
   form.append('file', wav, 'audio.wav')
-  if (s.model.trim() === 'whisper-1' && url === 'https://api.openai.com/v1/audio/transcriptions') {
+  if (s.model.trim() === 'whisper-1' && providerOf(s.baseUrl) === 'openai') {
     form.append('response_format', 'verbose_json')
     form.append('timestamp_granularities[]', 'segment')
     form.append('timestamp_granularities[]', 'word')
@@ -189,16 +261,22 @@ export async function transcribe(s: ServiceConfig, wav: Blob, fetch: Fetch, canc
     url,
     {
       method: 'POST',
-      headers: { Authorization: `Bearer ${s.apiKey.trim()}` },
+      headers: bearer(s),
       body: form,
     },
-    undefined,
+    timeout,
     cancel,
   )
   const result = TRANSCRIPTION.safeParse(data)
-  if (!result.success)
-    throw new AppError('bad_response', '语音转写结果异常，请重试。', JSON.stringify(data).slice(0, 500))
+  if (!result.success || data.error) throw new AppError('bad_response', '语音转写结果异常，请重试。')
   return result.data
+}
+
+function checkFinish(kind: ServiceKind, finish: unknown) {
+  if (finish === 'content_filter')
+    throw new AppError('blocked', '内容未通过服务商审核，无法整理。', 'finish_reason=content_filter')
+  if (finish === 'insufficient_system_resource')
+    throw new AppError('unavailable', `${SERVICE_LABELS[kind]}暂不可用，请稍后重试。`, `finish_reason=${finish}`)
 }
 
 /** 有的模型会在 JSON 外面包一层代码块、思考过程或说明文字，去掉外层再解析 */
@@ -236,7 +314,7 @@ export async function chatJson(
     join(s.baseUrl, '/chat/completions'),
     {
       method: 'POST',
-      headers: { Authorization: `Bearer ${s.apiKey.trim()}`, 'Content-Type': 'application/json' },
+      headers: { ...bearer(s), 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model: s.model.trim(),
         response_format: { type: 'json_object' },
@@ -264,10 +342,7 @@ export async function chatJson(
     finish = data?.choices?.[0]?.finish_reason
     if (data?.usage) onUsage?.(data.usage)
   }
-  if (finish === 'content_filter')
-    throw new AppError('blocked', '内容未通过服务商审核，无法整理。', 'finish_reason=content_filter')
-  if (finish === 'insufficient_system_resource')
-    throw new AppError('unavailable', `${SERVICE_LABELS[kind]}暂不可用，请稍后重试。`, `finish_reason=${finish}`)
+  checkFinish(kind, finish)
   // 先于空白判断：思考用完输出额度时正文也是空的，原样重发只会再花一次钱
   if (finish === 'length') throw new AppError('truncated', '整理结果被截断，请减少内容后重试。', 'finish_reason=length')
   // 写完了却只有空白：JSON 模式偶尔会这样，再试一次就好。没写完的是连接断了

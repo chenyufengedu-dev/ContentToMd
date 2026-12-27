@@ -4,8 +4,10 @@ import { createApp, nextTick, reactive, type App } from 'vue'
 import SettingsPage from './SettingsPage.vue'
 import { annotationBaseColor, defaultConfig, type Config } from '../core/config'
 import { DEFAULT_PROMPTS, editablePromptText } from '../core/defaultPrompts'
+import { keyId } from '../core/cost'
 import {
   saveConfig,
+  readUsage,
   countDomainNotes,
   renameDomain,
   deleteDomain,
@@ -18,9 +20,13 @@ import {
   writeClipboard,
 } from '../shell/tauri'
 import { toast } from '../components/useToast'
-import { testService } from '../core/services'
+import { getTencentAppId, listModels, testService } from '../core/services'
 import { AppError } from '../core/errors'
-vi.mock('../core/services', () => ({ testService: vi.fn() }))
+vi.mock('../core/services', () => ({
+  testService: vi.fn(),
+  listModels: vi.fn().mockResolvedValue(['deepseek-flash']),
+  getTencentAppId: vi.fn(),
+}))
 vi.mock('../components/useToast', () => ({ toast: vi.fn() }))
 
 vi.mock('../shell/tauri', () => ({
@@ -48,6 +54,7 @@ vi.mock('../shell/tauri', () => ({
 let app: App
 beforeEach(() => {
   vi.clearAllMocks()
+  vi.mocked(testService).mockReset().mockResolvedValue(undefined)
   vi.stubGlobal('matchMedia', () => ({ matches: true }))
 })
 afterEach(() => {
@@ -141,12 +148,12 @@ it('连接测试与保存状态分开，修改为自定义地址后不显示申�
   const { root, vm } = await mount()
   const service = root.querySelector<HTMLElement>('.service')!
   const key = service.querySelector<HTMLInputElement>('input[type=password]')!
-  const address = service.querySelector<HTMLInputElement>('input')!
   const status = () => service.querySelector('.service-head')!.textContent
   expect(status()).toContain('未配置')
   expect(service.querySelector('a')?.href).toBe('https://platform.deepseek.com/api_keys')
   key.value = 'isolated-test'
   key.dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
   vi.mocked(testService).mockResolvedValueOnce()
   service.querySelector<HTMLButtonElement>('.row button')!.click()
   await vi.waitFor(() => expect(service.textContent).toContain('连接成功'))
@@ -159,10 +166,16 @@ it('连接测试与保存状态分开，修改为自定义地址后不显示申�
   expect(await vm.save()).toBe(true)
   expect(status()).toContain('已保存')
   expect(vi.mocked(saveConfig).mock.lastCall![0].services.vision.apiKey).toBe('')
+  await choose(root, '文字整理服务商', '自定义')
+  const address = service.querySelector<HTMLInputElement>('[data-field=address]')!
   address.value = 'https://example.org/v1'
   address.dispatchEvent(new Event('input', { bubbles: true }))
   await nextTick()
   expect(service.querySelector('a')).toBeNull()
+  expect(status()).toContain('未配置')
+  expect(service.querySelector<HTMLInputElement>('[data-field=key]')!.value).toBe('')
+  await enter(service, '[data-field=model]', 'custom')
+  await enter(service, '[data-field=key]', 'custom-user')
   expect(status()).toContain('待保存')
   expect(service.textContent).not.toContain('连接成功')
 })
@@ -442,6 +455,7 @@ it('清空价格可保存为未填写', async () => {
 
 it('保存只确认提交快照，保存期间的新输入仍待保存且不能触发离开', async () => {
   const { vm, root, pending, saved } = await mount()
+  await choose(root, '文字整理服务商', '自定义')
   const field = root.querySelector<HTMLInputElement>('input[placeholder="https://api.example.com/v1"]')
   if (!field) throw new Error('缺少接口地址输入框')
   let finish = () => {}
@@ -807,6 +821,7 @@ it('删除导入字体可撤销', async () => {
 it('修改接口时立即取消旧连接测试，迟到的成功不影响新设置', async () => {
   const { root } = await mount(undefined, (c) => {
     c.services.text.apiKey = 'isolated-key'
+    c.services.text.baseUrl = 'https://example.com/v1'
   })
   let finish!: () => void
   vi.mocked(testService).mockReturnValueOnce(new Promise<void>((resolve) => (finish = resolve)))
@@ -824,6 +839,203 @@ it('修改接口时立即取消旧连接测试，迟到的成功不影响新设�
   expect(root.textContent).not.toContain('连接成功')
 })
 
+async function enter(root: Element, selector: string, value: string) {
+  const input = root.querySelector<HTMLInputElement>(selector)!
+  input.value = value
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+}
+async function choose(root: Element, label: string, option: string) {
+  if (!Element.prototype.scrollIntoView) {
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+    onTestFinished(() => {
+      Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+    })
+  }
+  const combo = root.querySelector<HTMLButtonElement>('button[aria-label="' + label + '"]')!
+  combo.click()
+  await nextTick()
+  const item = [...document.querySelectorAll<HTMLElement>('[role=option]')].find(
+    (el) => el.textContent?.trim() === option,
+  )
+  if (!item) throw new Error('没有选项' + option)
+  item.click()
+  await nextTick()
+}
+it('直接保存只验证已改服务一次，失败不覆盖，暂存后重新验证并启用', async () => {
+  const { root, vm } = await mount()
+  await enter(root, '[data-service=text] [data-field=key]', 'sample')
+  await enter(root, '[data-service=vision] [data-field=key]', 'other')
+  vi.mocked(testService)
+    .mockResolvedValueOnce()
+    .mockRejectedValueOnce(new AppError('timeout', '连接超时，请稍后重试。'))
+  expect(await vm.save()).toBe(false)
+  expect(saveConfig).not.toHaveBeenCalled()
+  expect(root.textContent).toContain('原设置仍生效')
+  root.querySelector<HTMLButtonElement>('.stash')!.click()
+  await vi.waitFor(() => expect(saveConfig).toHaveBeenCalledTimes(1))
+  const temp = vi.mocked(saveConfig).mock.calls[0][0]
+  expect(temp.services.text.apiKey).toBe('')
+  expect(temp.pendingServices?.vision.apiKey).toBe('other')
+  expect(await vm.save()).toBe(true)
+  expect(vi.mocked(testService).mock.calls.map((c) => c[0])).toEqual(['text', 'vision', 'vision'])
+  expect(vi.mocked(saveConfig).mock.lastCall![0].pendingServices).toBeUndefined()
+})
+it('腾讯云保存时自动获取 AppID，获取失败允许手填，不发送不完整的转写请求', async () => {
+  const { root, vm } = await mount()
+  await choose(root, '语音转写服务商', '腾讯云')
+  await enter(root, '[data-field=secretId]', 'sampleid')
+  await enter(root, '[data-service=asr] [data-field=key]', 'samplekey')
+  vi.mocked(getTencentAppId).mockRejectedValueOnce(new AppError('forbidden', '权限不足'))
+  expect(await vm.save()).toBe(false)
+  expect(testService).not.toHaveBeenCalled()
+  await enter(root, '[data-field=appId]', '1250000068')
+  expect(await vm.save()).toBe(true)
+  expect(getTencentAppId).toHaveBeenCalledTimes(1)
+  expect(vi.mocked(saveConfig).mock.lastCall![0].services.asr).toMatchObject({
+    secretId: 'sampleid',
+    apiKey: 'samplekey',
+    appId: '1250000068',
+    model: '16k_zh',
+  })
+})
+it('复用同一服务商的密钥，切换来源后不把新密钥带给旧服务商', async () => {
+  const { root, vm } = await mount()
+  await choose(root, '文字整理服务商', '通义千问')
+  await choose(root, '看图理解服务商', '通义千问')
+  vi.mocked(listModels).mockResolvedValueOnce(['qwen-plus']).mockResolvedValueOnce(['qwen-vl-plus'])
+  await enter(root, '[data-service=text] [data-field=key]', 'example-q')
+  root.querySelector<HTMLInputElement>('[data-service=text] [data-field=key]')!.dispatchEvent(new Event('blur'))
+  await vi.waitFor(() => expect(listModels).toHaveBeenCalledTimes(1))
+  root.querySelector<HTMLButtonElement>('[data-service=vision] .reuse')!.click()
+  await vi.waitFor(() => expect(listModels).toHaveBeenCalledTimes(2))
+  expect(root.textContent).toContain('与文字整理共用')
+  await choose(root, '文字整理服务商', 'OpenAI')
+  await enter(root, '[data-service=text] [data-field=key]', 'example-o')
+  expect(await vm.save()).toBe(true)
+  const result = vi.mocked(saveConfig).mock.lastCall![0].services
+  expect(result.text.apiKey).toBe('example-o')
+  expect(result.vision.apiKey).toBe('example-q')
+})
+
+it('保存过程中取消不继续验证，手动测过的配置和仅改价格不重复请求', async () => {
+  const { root, vm, fill } = await mount()
+  await enter(root, '[data-service=text] [data-field=key]', 'test-text')
+  await enter(root, '[data-service=vision] [data-field=key]', 'test-vision')
+  let finish = () => {}
+  vi.mocked(testService).mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+  const saving = vm.save()
+  await nextTick()
+  expect(root.querySelector('.save-bar')?.textContent).toContain('正在验证文字整理（1/2）')
+  expect(await vm.save()).toBe(false)
+  root.querySelector<HTMLButtonElement>('.save-bar .soft')!.click()
+  expect(vi.mocked(testService).mock.calls[0][3]?.aborted).toBe(true)
+  finish()
+  expect(await saving).toBe(false)
+  expect(testService).toHaveBeenCalledTimes(1)
+  expect(saveConfig).not.toHaveBeenCalled()
+  root.querySelector<HTMLButtonElement>('[data-service=text] .connection')!.click()
+  await vi.waitFor(() => expect(root.textContent).toContain('连接成功'))
+  expect(await vm.save()).toBe(true)
+  await fill('3')
+  expect(await vm.save()).toBe(true)
+  expect(vi.mocked(testService).mock.calls.map((call) => call[0])).toEqual(['text', 'text', 'vision'])
+})
+it('重开暂存的配置，未验证前仍用旧配置，撤销后清掉暂存', async () => {
+  const { root, config } = await mount(undefined, (c) => {
+    c.services.text.apiKey = 'original'
+    c.pendingServices = { ...c.services, text: { ...c.services.text, apiKey: 'pending' } }
+  })
+  expect(config.services.text.apiKey).toBe('original')
+  expect(root.textContent).toContain('验证并保存')
+  root.querySelector<HTMLButtonElement>('.save-bar .soft')!.click()
+  await vi.waitFor(() => expect(root.querySelector('.save-bar')).toBeNull())
+  expect(testService).not.toHaveBeenCalled()
+  expect(vi.mocked(saveConfig).mock.lastCall![0].services.text.apiKey).toBe('original')
+  expect(vi.mocked(saveConfig).mock.lastCall![0].pendingServices).toBeUndefined()
+})
+it('模型列表失败可手填，切换后迟到的旧列表不替换新输入', async () => {
+  const { root } = await mount()
+  let finish = (models: string[]) => {
+    void models
+  }
+  vi.mocked(listModels)
+    .mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+    .mockRejectedValueOnce(new Error('offline'))
+  const input = '[data-service=text] [data-field=key]'
+  await enter(root, input, 'deepseek-test')
+  root.querySelector(input)!.dispatchEvent(new Event('blur'))
+  await choose(root, '文字整理服务商', '通义千问')
+  expect(vi.mocked(listModels).mock.calls[0][3]?.aborted).toBe(true)
+  await enter(root, input, 'qwen-test')
+  root.querySelector(input)!.dispatchEvent(new Event('blur'))
+  await vi.waitFor(() => expect(root.textContent).toContain('可手动填写模型名'))
+  await enter(root, '[data-service=text] [data-field=model]', 'new-model')
+  finish(['old-model'])
+  await nextTick()
+  expect(root.querySelector<HTMLInputElement>('[data-service=text] [data-field=model]')!.value).toBe('new-model')
+})
+it('转写手动测试先确认，保存复用测试结果，改密钥重新获取 AppID', async () => {
+  const { root, vm } = await mount()
+  await choose(root, '语音转写服务商', '腾讯云')
+  await enter(root, '[data-field=secretId]', 'sampleid')
+  await enter(root, '[data-service=asr] [data-field=key]', 'samplekey')
+  vi.mocked(getTencentAppId).mockResolvedValueOnce('1250000068').mockResolvedValueOnce('1250000069')
+  vi.mocked(testService).mockImplementationOnce(async (_k, _s, _fetch, _signal, detect) => detect?.('word'))
+  root.querySelector<HTMLButtonElement>('[data-service=asr] .connection')!.click()
+  await nextTick()
+  expect(getTencentAppId).not.toHaveBeenCalled()
+  root.querySelector<HTMLButtonElement>('.test-notice .soft')!.click()
+  await vi.waitFor(() => expect(root.textContent).toContain('已自动获取 AppID'))
+  expect(await vm.save()).toBe(true)
+  expect(vi.mocked(saveConfig).mock.lastCall![0].services.asr.timing).toBe('word')
+  await enter(root, '[data-service=asr] [data-field=key]', 'samplekey2')
+  expect(await vm.save()).toBe(true)
+  expect(getTencentAppId).toHaveBeenCalledTimes(2)
+  expect(testService).toHaveBeenCalledTimes(2)
+  expect(vi.mocked(saveConfig).mock.lastCall![0].services.asr.appId).toBe('1250000069')
+})
+
+it('相同预设的旧地址带尾斜杠，复用后更新及清空不能遗留旧密钥', async () => {
+  const { root, vm } = await mount(undefined, (c) => {
+    c.services.text.baseUrl += '/'
+    c.services.text.apiKey = 'previous'
+  })
+  root.querySelector<HTMLButtonElement>('[data-service=vision] .reuse')!.click()
+  await nextTick()
+  await enter(root, '[data-service=text] [data-field=key]', 'replacement')
+  expect(await vm.save()).toBe(true)
+  expect(vi.mocked(saveConfig).mock.lastCall![0].services.vision.apiKey).toBe('replacement')
+  root.querySelector<HTMLButtonElement>('[data-service=text] .clear-secret')!.click()
+  await nextTick()
+  expect(await vm.save()).toBe(true)
+  expect(vi.mocked(saveConfig).mock.lastCall![0].services.vision.apiKey).toBe('')
+})
+it('自动获取编号超时也能暂存，但不能启用未验证的密钥', async () => {
+  const { root, vm } = await mount()
+  await choose(root, '语音转写服务商', '腾讯云')
+  await enter(root, '[data-field=secretId]', 'sampleid')
+  await enter(root, '[data-service=asr] [data-field=key]', 'samplekey')
+  vi.mocked(getTencentAppId).mockRejectedValueOnce(new AppError('timeout', '获取超时。'))
+  expect(await vm.save()).toBe(false)
+  root.querySelector<HTMLButtonElement>('.stash')!.click()
+  await vi.waitFor(() => expect(saveConfig).toHaveBeenCalled())
+  expect(vi.mocked(saveConfig).mock.lastCall![0].services.asr.apiKey).toBe('')
+  expect(testService).not.toHaveBeenCalled()
+})
+it('同一密钥部分服务缺少价格时只统计次数', async () => {
+  const id = await keyId('example')
+  const row = { keyId: id, model: 'demo', time: new Date().toISOString(), item: 'example' }
+  vi.mocked(readUsage).mockResolvedValueOnce([
+    { ...row, service: 'text', cost: 1 },
+    { ...row, service: 'asr', cost: null },
+  ])
+  const { root } = await mount(undefined, (c) => {
+    c.services.text.apiKey = 'example'
+  })
+  await vi.waitFor(() => expect(root.querySelector('.spend')?.textContent).toBe('当前密钥已调用 2 次'))
+})
+
 it('同库外部新增领域时保留未保存的价格，保存时同时写入两项', async () => {
   const { config, vm, root, fill } = await mount(1)
   await fill('2')
@@ -838,6 +1050,7 @@ it('同库外部新增领域时保留未保存的价格，保存时同时写入�
 
 it('设置页的接口地址、模型名和密钥输入框关闭自动更正与自动大写', async () => {
   const { root } = await mount()
+  for (const name of ['文字整理', '看图理解', '语音转写']) await choose(root, name + '服务商', '自定义')
   const inputs = root.querySelectorAll<HTMLInputElement>(
     'input[data-field="address"], input[data-field="model"], input[data-field="key"]',
   )

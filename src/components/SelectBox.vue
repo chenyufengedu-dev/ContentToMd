@@ -8,6 +8,8 @@ import { Check, ChevronDown } from './icons'
 const props = defineProps<{
   options: { value: T; label: string }[]
   accessibleLabel: string
+  disabled?: boolean
+  placeholder?: string
   size?: 'md' | 'sm'
 }>()
 const model = defineModel<T>({ required: true })
@@ -20,7 +22,7 @@ const listId = useId()
 const optionId = (i: number) => `${listId}-${i}`
 /** 列表的位置（相对窗口）：按钮下面放得下就放下面，否则放上面 */
 const menuStyle = ref<Record<string, string>>({})
-const current = computed(() => props.options.find((o) => o.value === model.value)?.label ?? '')
+const current = computed(() => props.options.find((o) => o.value === model.value)?.label ?? props.placeholder ?? '')
 
 // 列表打开期间每一帧都跟着按钮放：卡片正在展开挪位置、页面滚动时，列表也贴着按钮
 let frame = 0
@@ -118,6 +120,7 @@ onBeforeUnmount(close)
       v-press
       type="button"
       class="trigger"
+      :disabled="disabled"
       :aria-label="accessibleLabel"
       role="combobox"
       aria-haspopup="listbox"

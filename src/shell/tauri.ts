@@ -226,11 +226,13 @@ export async function pickFolder(defaultPath?: string): Promise<string | null> {
 // POST 失败时无法判断服务是否已受理。桌面端直接走支持跨域的原生通道，浏览器预览用 WebView，均只发一次。
 export const httpFetch: Fetch = (url, init) => {
   if (!isTauri()) return window.fetch(url, init)
-  return init?.body instanceof FormData ? uploadForm(url, init) : tauriFetch(url, init)
+  return init?.body instanceof FormData || init?.body instanceof Blob
+    ? uploadAudio(url, init)
+    : tauriFetch(url, { ...init, maxRedirections: 0 })
 }
 
 /** HTTP 插件会把正文转成一长串数字再传给后台，十分钟的声音要多占一两 GB 内存，所以带文件的请求直接传字节 */
-async function uploadForm(url: string, init: RequestInit): Promise<Response> {
+async function uploadAudio(url: string, init: RequestInit): Promise<Response> {
   const { signal } = init
   // 由 Request 生成表单的分隔标记，正文和 Content-Type 才对得上
   const request = new Request(url, { method: 'POST', headers: init.headers, body: init.body })

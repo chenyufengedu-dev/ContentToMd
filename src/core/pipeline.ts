@@ -1,7 +1,14 @@
 // 一条内容的处理流程。音视频：提取声音 → 转写 → 整理；图片：读取图片 → 看图整理（整理完顺便算出自动裁剪框）。
 // 每一步的结果都留在 job 里，重试时从失败的那一步继续，已经付过费的步骤不再重复（方案第 6.2 节）
 
-import { isServiceConfigured, OTHER_DOMAIN_ID, type Config, type collectionSnapshot, type ServiceKind } from './config'
+import {
+  isServiceConfigured,
+  isDefaultAsr,
+  OTHER_DOMAIN_ID,
+  type Config,
+  type collectionSnapshot,
+  type ServiceKind,
+} from './config'
 import {
   CHUNK_SECONDS,
   checkComplete,
@@ -237,12 +244,9 @@ async function recordUsage(job: Job, ctx: RunContext, kind: ServiceKind, usage?:
   const s = ctx.config.services[kind]
   const at = new Date()
   const cost = kind === 'asr' ? estimateAsrCost(s.price, seconds) : estimateCost(s.price, usage)
-  // 转写按音频时长和用户填的每小时价格算；没填（免费模型）就不算钱，也不算“不知道”。
-  // 整理、看图没填价格时这一条的花费就不知道
-  if (kind === 'asr') {
-    if (cost !== null) job.cost = (job.cost ?? 0) + cost
-  } else if (cost === null) job.costUnknown = true
-  else job.cost = (job.cost ?? 0) + cost
+  // 只有默认转写沿用免填价格的规则，其他服务不能用部分费用代替总价。
+  if (cost !== null) job.cost = (job.cost ?? 0) + cost
+  else if (kind !== 'asr' || !isDefaultAsr(s)) job.costUnknown = true
   ctx.onUsage?.({
     time: at.toISOString(),
     service: kind,
@@ -276,8 +280,8 @@ function call<T>(
         if (waited) step.note = before
         return r
       } catch (e) {
-        // 转写没填价格的按免费算，见 recordUsage
-        const billed = kind !== 'asr' || ctx.config.services.asr.price?.perHour !== undefined
+        const asr = ctx.config.services.asr
+        const billed = kind !== 'asr' || !isDefaultAsr(asr) || asr.price?.perHour !== undefined
         if (sent && billed && (isAppError(e, 'cancelled') || isAppError(e, 'timeout'))) job.costMissed = true
         throw e
       }

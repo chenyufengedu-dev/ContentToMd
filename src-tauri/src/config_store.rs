@@ -204,18 +204,40 @@ fn parse(json: &str) -> Result<Value, String> {
     Ok(value)
 }
 
-fn take_keys(config: &mut Value) -> Result<BTreeMap<String, String>, String> {
-    let mut keys = BTreeMap::new();
-    if let Some(services) = config.get_mut("services").and_then(Value::as_object_mut) {
+// 保留旧凭据名。暂存与已启用的配置必须分别取回，避免验证前覆盖旧密钥。
+fn visit_credentials(
+    config: &mut Value,
+    mut visit: impl FnMut(&mut serde_json::Map<String, Value>, &str, String) -> Result<(), String>,
+) -> Result<(), String> {
+    for (group, prefix) in [("services", ""), ("pendingServices", "pending:")] {
+        let Some(services) = config.get_mut(group).and_then(Value::as_object_mut) else {
+            continue;
+        };
         for (kind, service) in services {
-            if let Some(service) = service.as_object_mut() {
-                if let Some(key) = service.remove("apiKey") {
-                    let key = key.as_str().ok_or("配置中的密钥格式不正确。")?;
-                    keys.insert(kind.clone(), key.to_owned());
-                }
+            let Some(fields) = service.as_object_mut() else {
+                continue;
+            };
+            if !matches!(kind.as_str(), "text" | "vision" | "asr") {
+                return Err("配置中的服务类型无效。".into());
             }
+            visit(fields, "apiKey", format!("{prefix}{kind}"))?;
+            visit(fields, "secretId", format!("{prefix}{kind}:id"))?;
         }
     }
+    Ok(())
+}
+
+fn take_keys(config: &mut Value) -> Result<BTreeMap<String, String>, String> {
+    let mut keys = BTreeMap::new();
+    visit_credentials(config, |fields, field, name| {
+        if let Some(key) = fields.remove(field) {
+            keys.insert(
+                name,
+                key.as_str().ok_or("配置中的密钥格式不正确。")?.to_owned(),
+            );
+        }
+        Ok(())
+    })?;
     Ok(keys)
 }
 
@@ -353,16 +375,15 @@ fn load_at(dir: &Path, secrets: &impl Secrets) -> Result<Loaded, String> {
         // 旧版没有备份，第一次打开时补上。
         let _ = super::write_durable(&dir.join(BACKUP), pretty(&config)?.as_bytes());
     }
-    if let Some(services) = config.get_mut("services").and_then(Value::as_object_mut) {
-        for (kind, service) in services {
-            if let Some(service) = service.as_object_mut() {
-                service.insert(
-                    "apiKey".into(),
-                    keys.get(kind).cloned().unwrap_or_default().into(),
-                );
-            }
+    visit_credentials(&mut config, |fields, field, name| {
+        if field == "apiKey" || keys.contains_key(&name) {
+            fields.insert(
+                field.into(),
+                keys.get(&name).cloned().unwrap_or_default().into(),
+            );
         }
-    }
+        Ok(())
+    })?;
     Ok(Loaded {
         json: Some(config.to_string()),
         status,
@@ -662,6 +683,25 @@ mod tests {
             fs::read_to_string(dir.0.join("config.json")).unwrap(),
             LEGACY
         );
+    }
+
+    #[test]
+    fn pending_and_active_credentials_are_separate_and_not_in_backups() {
+        let dir = TempConfig::new();
+        let secrets = FakeSecrets::default();
+        let mut config = parse(LEGACY).unwrap();
+        config["services"]["asr"]["secretId"] = "example-id".into();
+        config["services"]["asr"]["apiKey"] = "example-active".into();
+        config["pendingServices"] = config["services"].clone();
+        config["pendingServices"]["asr"]["apiKey"] = "example-draft".into();
+        save_at(&dir.0, &config.to_string(), &secrets).unwrap();
+        for path in ["config.json", BACKUP] {
+            let disk = fs::read_to_string(dir.0.join(path)).unwrap();
+            assert!(!disk.contains("example-") && !disk.contains("apiKey"));
+        }
+        let loaded = parse(&load_at(&dir.0, &secrets).unwrap().json.unwrap()).unwrap();
+        assert_eq!(loaded["services"], config["services"]);
+        assert_eq!(loaded["pendingServices"], config["pendingServices"]);
     }
 
     #[test]

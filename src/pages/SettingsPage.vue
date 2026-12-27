@@ -11,7 +11,9 @@ import {
   SERVICE_LABELS,
   OTHER_DOMAIN_ID,
   isServiceConfigured,
-  maskKey,
+  PROVIDERS,
+  PROVIDER_MODELS,
+  type Provider,
   checkDomainName,
   nextDomainId,
   mergeCollectionDomains,
@@ -25,10 +27,11 @@ import {
   annotationCss,
   FOLDER_NOT_WRITABLE,
 } from '../core/config'
-import { testService } from '../core/services'
+import { useModelServices } from './useModelServices'
+import ServiceFields from '../components/ServiceFields.vue'
 import CopyErrorButton from '../components/CopyErrorButton.vue'
 import AnnotationColorPicker from '../components/AnnotationColorPicker.vue'
-import { describeError, sentence } from '../core/errors'
+import { sentence } from '../core/errors'
 import { bundledFontOption, defaultFontLabel, isMac, systemTrashName, trashName } from '../shell/platform'
 import {
   saveConfig,
@@ -38,7 +41,6 @@ import {
   renameDomain,
   deleteDomain,
   restoreDomain,
-  httpFetch,
   readUsage,
   dirExists,
   inspectCollection,
@@ -56,7 +58,6 @@ import { DEFAULT_PROMPTS, editablePromptText, promptOverride, requiredPromptText
 import { fontFileId, loadImportedFont } from '../core/importedFont'
 import { MODES, type Mode, type Prompts } from '../core/note'
 import InfoTip from '../components/InfoTip.vue'
-import ServiceKeyLink from '../components/ServiceKeyLink.vue'
 import SettingCard from '../components/SettingCard.vue'
 // 关于卡片带书写动画的数据（约 110KB），用到才加载，不拖慢启动
 const AboutCard = defineAsyncComponent(() => import('../components/AboutCard.vue'))
@@ -65,7 +66,7 @@ import NewFolderField from '../components/NewFolderField.vue'
 import NoticeDialog from '../components/NoticeDialog.vue'
 import UnsavedDialog from '../components/UnsavedDialog.vue'
 import { dismiss, toast } from '../components/useToast'
-import { Check, ChevronRight, Circle, CircleCheck, Plus, X } from '../components/icons'
+import { Check, ChevronRight, Circle, CircleCheck, Plus, X, LoaderCircle } from '../components/icons'
 
 const props = defineProps<{
   config: Config
@@ -81,12 +82,23 @@ const emit = defineEmits<{ saved: [Config]; pending: [boolean]; domainBusy: [boo
 // 在副本上编辑，点“保存设置”才写入
 const draft = reactive<Config>(JSON.parse(JSON.stringify(props.config)))
 const saved = ref(JSON.stringify(props.config))
-const savedServices = computed(() => (JSON.parse(saved.value) as Config).services)
-const dirty = computed(() => {
-  const services = { ...draft.services }
-  for (const k of KINDS) services[k] = effectiveService(k)
-  return JSON.stringify({ ...draft, services }) !== saved.value
-})
+const baseline = computed(() => JSON.parse(saved.value) as Config)
+const savedServices = computed(() => baseline.value.services)
+if (draft.pendingServices) draft.services = draft.pendingServices
+delete draft.pendingServices
+const stashed = computed(
+  () =>
+    !!baseline.value.pendingServices &&
+    JSON.stringify(draft.services) === JSON.stringify(baseline.value.pendingServices),
+)
+const dirty = computed(
+  () =>
+    JSON.stringify({
+      ...draft,
+      services: stashed.value ? savedServices.value : draft.services,
+      pendingServices: undefined,
+    }) !== JSON.stringify({ ...baseline.value, pendingServices: undefined }),
+)
 
 const promptKey = ref<Mode>('要点提炼')
 const editingPrompts = ref(false)
@@ -472,7 +484,7 @@ const priceOpen = reactive(Object.fromEntries(KINDS.map((k) => [k, false])) as R
 const priceTexts = (p?: Price) => Object.fromEntries(ALL_PRICE_KEYS.map((key) => [key, String(p?.[key] ?? '')]))
 /** 输入框里的原样文字：打到一半的“0.”不能被换成 0 或清空，所以不直接显示解析后的数字 */
 const priceText = reactive(
-  Object.fromEntries(KINDS.map((k) => [k, priceTexts(props.config.services[k].price)])) as Record<
+  Object.fromEntries(KINDS.map((k) => [k, priceTexts(draft.services[k].price)])) as Record<
     ServiceKind,
     Record<keyof Price, string>
   >,
@@ -496,8 +508,7 @@ const priceDirty = (k: ServiceKind) =>
 const priceJustSaved = reactive<Partial<Record<ServiceKind, boolean>>>({})
 /** 撤销设置时同时恢复价格输入框里的原样文字。 */
 function resetPrice(k: ServiceKind) {
-  const p = savedPrice(k)
-  draft.services[k].price = p ? { ...p } : undefined
+  const p = draft.services[k].price
   Object.assign(priceText[k], priceTexts(p))
   priceOpen[k] = false
 }
@@ -516,8 +527,8 @@ function spendText(k: ServiceKind): string {
   if (!id) return ''
   const s = summarize(usage.value, id, new Date())
   if (!s.calls) return ''
-  // 这把密钥一次都没算过钱（没填价格）：只说用了几次，不显示金额
-  if (s.unknown === s.calls) return `当前密钥已调用 ${s.calls} 次`
+  // 同一把密钥可供不同模型使用，缺少任何一项价格都不能显示合计。
+  if (s.unknown) return `当前密钥已调用 ${s.calls} 次`
   const y = (v: number) => (v === 0 ? ' 0 元' : formatYuan(v))
   return `当前密钥：本月${y(s.month)}，累计${y(s.total)}，共 ${s.calls} 次调用`
 }
@@ -764,30 +775,40 @@ async function selectVaultFolder() {
 }
 
 // ---- 服务 ----
-// 密钥输入框只放新输入的值；留空表示沿用已保存的密钥
-const newKey = reactive<Record<ServiceKind, string>>({ text: '', vision: '', asr: '' })
+const services = useModelServices(draft, savedServices, resetPrice)
+const { state: edit, batch, todo, failed, problem, busy: testing, paused } = services
+const serviceOptions = (kind: ServiceKind) =>
+  Object.keys(PROVIDER_MODELS[kind]).map((key) => {
+    // 选项来自服务商预设表。
+    const value = key as Provider
+    return { value, label: PROVIDERS[value].label }
+  })
+const testLabels = { idle: '测试连接', ok: '连接成功', testing: '测试中…', fail: '重新测试' }
 const SERVICE_HELP: Record<ServiceKind, string> = {
   text: '用于整理文字、文档和音视频的转写内容。',
   vision: '用于识别图片中的文字、分析图片和视频画面。',
   asr: '将音频或视频中的说话内容转换成文字。',
 }
-function effectiveService(k: ServiceKind) {
-  const service = draft.services[k]
-  return { ...service, apiKey: newKey[k].trim() || service.apiKey }
-}
 function serviceState(k: ServiceKind) {
-  const current = effectiveService(k)
-  if (!isServiceConfigured(current)) return 'missing'
-  const previous = savedServices.value[k]
-  return current.baseUrl !== previous.baseUrl || current.model !== previous.model || current.apiKey !== previous.apiKey
-    ? 'pending'
-    : 'saved'
+  if (!services.hasKey(k) || services.issue(k)) return 'missing'
+  if (!services.changed(k) && !priceDirty(k)) return 'saved'
+  return stashed.value ? 'stashed' : 'pending'
 }
-const stateLabels = { missing: '未配置', pending: '待保存', saved: '已保存' }
+const stateLabels = { missing: '未配置', pending: '待保存', saved: '已保存', stashed: '已暂存' }
+const progress = computed(() => {
+  if (batch.value) return batch.value
+  if (problem.value) return '请检查' + SERVICE_LABELS[problem.value] + '的配置。'
+  if (paused.value) return '已取消验证，改动已保留。'
+  if (stashed.value) return todo.value.length ? '已暂存，验证通过后才能启用。' : '验证通过，可保存设置。'
+  if (failed.value) return SERVICE_LABELS[failed.value] + '未通过，原设置仍生效。'
+  if (todo.value.length) return '保存时将验证 ' + todo.value.length + ' 项服务，可能产生费用。'
+  if (KINDS.some((k) => services.changed(k) && edit[k].test === 'ok')) return '已通过验证，保存时无需重测'
+  return props.firstRun && !pending.value ? '请完成配置后保存' : UNSAVED_CHANGES
+})
 
 const main = ref<HTMLElement>()
 const requested = ref<ServiceKind[]>([])
-const nextService = computed(() => requested.value.slice(1).find((k) => !isServiceConfigured(effectiveService(k))))
+const nextService = computed(() => requested.value.slice(1).find((k) => !isServiceConfigured(draft.services[k])))
 async function showServices(missing: ServiceKind[]) {
   const [k] = missing
   if (!k) return
@@ -797,7 +818,15 @@ async function showServices(missing: ServiceKind[]) {
   const group = main.value?.querySelector<HTMLElement>(`[data-service="${k}"]`)
   if (!group) return
   const service = draft.services[k]
-  const field = checkBaseUrl(service.baseUrl) ? 'address' : !service.model.trim() ? 'model' : 'key'
+  const field = checkBaseUrl(service.baseUrl)
+    ? 'address'
+    : edit[k].provider === 'tencent' && !service.secretId
+      ? 'secretId'
+      : edit[k].idFailed
+        ? 'appId'
+        : !service.model.trim() && service.apiKey
+          ? 'model'
+          : 'key'
   group.querySelector<HTMLInputElement>(`input[data-field="${field}"]`)?.focus({ preventScroll: true })
   const scroller = group.closest('.app-body')
   if (scroller) {
@@ -805,55 +834,6 @@ async function showServices(missing: ServiceKind[]) {
     scroller.scrollTop +=
       rect.top - scroller.getBoundingClientRect().top - Math.max(0, (scroller.clientHeight - rect.height) / 2)
   }
-}
-
-type TestState = { status: 'idle' | 'testing' | 'ok' | 'fail'; message?: string; detail?: string }
-const test = reactive<Record<ServiceKind, TestState>>({
-  text: { status: 'idle' },
-  vision: { status: 'idle' },
-  asr: { status: 'idle' },
-})
-
-function applyKey(k: ServiceKind) {
-  if (newKey[k].trim()) {
-    draft.services[k].apiKey = newKey[k].trim()
-    newKey[k] = ''
-  }
-}
-
-const connectionTests: Partial<Record<ServiceKind, AbortController>> = {}
-function cancelTest(k: ServiceKind) {
-  connectionTests[k]?.abort()
-  delete connectionTests[k]
-}
-async function runTest(k: ServiceKind) {
-  if (connectionTests[k]) return
-  const s = effectiveService(k)
-  if (!isServiceConfigured(s)) {
-    test[k] = { status: 'fail', message: checkBaseUrl(s.baseUrl) ?? '请填写接口地址、模型名和密钥后再测试。' }
-    return
-  }
-  test[k] = { status: 'testing' }
-  const controller = new AbortController()
-  connectionTests[k] = controller
-  try {
-    await testService(k, s, httpFetch, controller.signal)
-    if (!controller.signal.aborted) test[k] = { status: 'ok', message: '连接成功' }
-  } catch (e) {
-    if (!controller.signal.aborted) test[k] = { status: 'fail', ...describeError(e) }
-  } finally {
-    if (connectionTests[k] === controller) delete connectionTests[k]
-  }
-}
-for (const k of KINDS) {
-  watch(
-    [() => draft.services[k].baseUrl, () => draft.services[k].model, () => effectiveService(k).apiKey],
-    () => {
-      cancelTest(k)
-      test[k] = { status: 'idle' }
-    },
-    { flush: 'sync' },
-  )
 }
 
 // ---- 领域 ----
@@ -1105,7 +1085,7 @@ let justSavedTimer: number | undefined
 /** 有没保存的改动（含刚粘贴、还没写进配置的新密钥） */
 const pending = computed(() => dirty.value || KINDS.some((k) => priceError(k)))
 /** 保存条：有改动、第一次使用、刚保存完（显示“已保存”）时浮在底部，其余时间不出现 */
-const barShown = computed(() => pending.value || props.firstRun || justSaved.value)
+const barShown = computed(() => pending.value || !!baseline.value.pendingServices || props.firstRun || justSaved.value)
 onBeforeUnmount(() => window.clearTimeout(justSavedTimer))
 
 // 只在保存条实际遮住当前操作时挪动设置页。跟踪同组的测试结果和价格校验，避免给整个窗口永久留白。
@@ -1154,8 +1134,28 @@ watch(
 )
 
 /** 撤销：恢复成上次保存的样子 */
-function revert() {
+async function storePending(remove = false) {
+  if (domainBusy.value || saving.value) return false
+  const snapshot = JSON.parse(saved.value) as Config
+  if (remove) delete snapshot.pendingServices
+  else snapshot.pendingServices = JSON.parse(JSON.stringify(draft.services))
+  saving.value = true
+  saveError.value = null
+  try {
+    await saveConfig(snapshot)
+    saved.value = JSON.stringify(snapshot)
+    emit('saved', snapshot)
+    return true
+  } catch (e) {
+    saveError.value = String(e)
+    return false
+  } finally {
+    saving.value = false
+  }
+}
+async function revert() {
   if (domainBusy.value || saving.value) return
+  if (baseline.value.pendingServices && !(await storePending(true))) return
   invalidatePromptUndo()
   const snapshot = JSON.parse(saved.value) as Config
   for (const key of Object.keys(draft) as (keyof Config)[]) {
@@ -1163,8 +1163,8 @@ function revert() {
   }
   Object.assign(draft, snapshot)
   clearUnusedStagedFonts()
+  services.reset()
   for (const k of KINDS) {
-    newKey[k] = ''
     resetPrice(k)
   }
   saveError.value = null
@@ -1181,7 +1181,11 @@ async function save(): Promise<boolean> {
       return false
     }
   }
-  KINDS.forEach(applyKey)
+  if (testing.value) return false
+  if (problem.value) {
+    await showServices([problem.value])
+    return false
+  }
   const priceChanged = KINDS.filter(priceDirty)
   saveError.value = null
   if (draft.vault.kind === 'obsidian') {
@@ -1194,10 +1198,20 @@ async function save(): Promise<boolean> {
       return false
     }
   }
-  const submitted: Config = JSON.parse(JSON.stringify(draft))
   invalidatePromptUndo()
   saving.value = true
   try {
+    const submitted: Config = JSON.parse(JSON.stringify(draft))
+    const queue = todo.value
+    if (queue.length) {
+      const invalid = await services.verify(queue)
+      if (invalid) {
+        if (!disposed && !paused.value) await showServices([invalid])
+        return false
+      }
+      if (disposed || todo.value.length || problem.value) return false
+    }
+    submitted.services = services.prepared()
     if (submitted.vault.kind === 'obsidian' && submitted.vaultPath && submitted.vault.subfolder.trim())
       await ensureSubfolder(submitted.vaultPath, submitted.vault.subfolder.trim())
     if (submitted.vaultPath && notesRoot(submitted) !== savedRoot())
@@ -1213,6 +1227,7 @@ async function save(): Promise<boolean> {
     }
     clearUnusedStagedFonts()
     if (notesRoot(draft) === notesRoot(submitted)) draft.domains = submitted.domains
+    services.commit(submitted.services)
     saved.value = JSON.stringify(submitted)
     emit('saved', submitted)
     for (const k of priceChanged) if (!priceDirty(k)) priceJustSaved[k] = true
@@ -1265,7 +1280,6 @@ async function saveAndClose() {
 let unguard: (() => void) | undefined
 let disposed = false
 onBeforeUnmount(() => {
-  KINDS.forEach(cancelTest)
   invalidatePromptUndo()
   if (domainUndoToast !== undefined) dismiss(domainUndoToast)
   disposed = true
@@ -1392,7 +1406,7 @@ onMounted(() => {
     <SettingCard
       id="services"
       title="模型服务"
-      desc="分别配置文字整理、看图理解和语音转写服务。"
+      desc="分别配置文字整理、看图理解和语音转写服务。测试连接和保存时的验证可能产生费用。"
       :open="open === 'services'"
       :closing="closing === 'services'"
       @activate="activate('services', $event)"
@@ -1411,54 +1425,39 @@ onMounted(() => {
             还需配置{{ SERVICE_LABELS[nextService] }}
           </button>
         </div>
-        <div class="fields">
-          <label class="field">
-            <span>接口地址</span>
-            <input
-              v-model="draft.services[k].baseUrl"
-              data-field="address"
-              placeholder="https://api.example.com/v1"
-              autocomplete="off"
-              spellcheck="false"
-              autocorrect="off"
-              autocapitalize="off"
-            />
-          </label>
-          <label class="field">
-            <span>模型名</span>
-            <input
-              v-model="draft.services[k].model"
-              data-field="model"
-              autocomplete="off"
-              spellcheck="false"
-              autocorrect="off"
-              autocapitalize="off"
-            />
-          </label>
-          <div class="field">
-            <div class="key-heading">
-              <label :for="`service-key-${k}`">密钥</label>
-              <ServiceKeyLink :base-url="draft.services[k].baseUrl" compact />
-            </div>
-            <input
-              :id="`service-key-${k}`"
-              v-model="newKey[k]"
-              data-field="key"
-              type="password"
-              spellcheck="false"
-              autocomplete="off"
-              autocorrect="off"
-              autocapitalize="off"
-              :placeholder="draft.services[k].apiKey ? maskKey(draft.services[k].apiKey) : '输入服务商密钥'"
-            />
-          </div>
-        </div>
-        <p v-if="draft.services[k].baseUrl.trim() && checkBaseUrl(draft.services[k].baseUrl)" class="err">
-          {{ checkBaseUrl(draft.services[k].baseUrl) }}
-        </p>
+        <ServiceFields
+          :k="k"
+          :service="draft.services[k]"
+          :editor="services"
+          :providers="serviceOptions(k)"
+          :inert="!!batch"
+        />
+        <p v-if="services.issue(k)" class="err">{{ services.issue(k) }}</p>
         <div class="row">
-          <button v-press class="soft small" :disabled="test[k].status === 'testing'" @click="runTest(k)">
-            {{ test[k].status === 'testing' ? '测试中…' : '测试连接' }}
+          <button
+            v-press
+            class="soft small connection"
+            :class="'is-' + edit[k].test"
+            :disabled="
+              saving ||
+              edit[k].test === 'testing' ||
+              edit[k].gettingId ||
+              edit[k].ask ||
+              !!services.issue(k) ||
+              !services.hasKey(k)
+            "
+            :aria-label="
+              SERVICE_LABELS[k] + '，' + (edit[k].test === 'ok' ? '连接成功，可重新测试' : testLabels[edit[k].test])
+            "
+            @mouseenter="edit[k].retest = edit[k].test === 'ok'"
+            @mouseleave="edit[k].retest = false"
+            @focus="edit[k].retest = edit[k].test === 'ok'"
+            @blur="edit[k].retest = false"
+            @click="services.manualTest(k)"
+          >
+            <LoaderCircle v-if="edit[k].test === 'testing'" :size="14" class="test-spinner" aria-hidden="true" />
+            <Check v-else-if="edit[k].test === 'ok' && !edit[k].retest" :size="14" aria-hidden="true" />
+            {{ edit[k].test === 'ok' && edit[k].retest ? '重新测试' : testLabels[edit[k].test] }}
           </button>
           <button v-press class="price-toggle" :aria-expanded="priceOpen[k]" @click="priceOpen[k] = !priceOpen[k]">
             价格（{{ draft.services[k].price ? '已填写' : '选填' }}）<ChevronRight
@@ -1472,14 +1471,18 @@ onMounted(() => {
           <Transition name="fade">
             <span v-if="priceJustSaved[k]" class="price-saved"><Check :size="14" aria-hidden="true" />已保存</span>
           </Transition>
-          <span v-if="test[k].status === 'ok'" class="ok"
-            ><Check :size="14" aria-hidden="true" />{{ test[k].message }}</span
-          >
-          <span v-if="test[k].status === 'fail'" class="err">{{ test[k].message }}</span>
-          <CopyErrorButton v-if="test[k].status === 'fail' && test[k].detail" :detail="test[k].detail" />
+          <span v-if="edit[k].error" class="err" role="alert">{{ edit[k].error }}</span>
+          <CopyErrorButton v-if="edit[k].detail" :detail="edit[k].detail" />
+          <span v-if="edit[k].info" class="service-info" role="status">{{ edit[k].info }}</span>
+          <button v-if="edit[k].listFailed" v-press class="link" @click="services.load(k)">重试</button>
           <span v-if="spendText(k)" class="spend">{{ spendText(k) }}</span>
         </div>
-        <div v-if="priceOpen[k]" class="price">
+        <div v-if="edit[k].ask" class="row test-notice" @keydown.esc="edit[k].ask = false">
+          <span>将发送一段示例语音测试转写和回听，可能产生费用。</span>
+          <button v-press class="link" @click="edit[k].ask = false">取消</button>
+          <button v-press class="soft small" @click="services.manualTest(k)">继续测试</button>
+        </div>
+        <div v-if="priceOpen[k]" class="price" :inert="!!batch">
           <label v-for="f in priceFields(k)" :key="f.key" class="price-field">
             <span class="price-label">{{ f.label }}</span>
             <span class="price-input">
@@ -1940,23 +1943,43 @@ onMounted(() => {
       <div v-if="barShown" ref="saveBar" class="save-bar" role="status">
         <span v-if="saveError" class="err">保存失败：{{ saveError }}</span>
         <span v-else-if="justSaved && !pending" class="saved-ok"><Check :size="16" aria-hidden="true" />已保存</span>
-        <span v-else class="bar-text">{{ firstRun && !pending ? '请完成配置后保存' : UNSAVED_CHANGES }}</span>
-        <button v-if="pending && !firstRun" v-press class="soft" :disabled="saving || domainBusy" @click="revert">
+        <span v-else class="bar-text" :class="{ invalid: !!problem || (!!failed && !stashed) }">{{ progress }}</span>
+        <button v-if="batch" v-press class="soft" @click="services.cancelBatch">取消</button>
+        <button
+          v-else-if="(pending || baseline.pendingServices) && !firstRun"
+          v-press
+          class="soft"
+          :disabled="saving || domainBusy"
+          @click="revert"
+        >
           撤销
+        </button>
+        <button
+          v-if="
+            failed && edit[failed].offline && !stashed && !problem && !testing && !saving && !KINDS.some(priceError)
+          "
+          v-press
+          class="link stash"
+          @click="storePending()"
+        >
+          暂存设置
         </button>
         <button
           v-press="'tactile'"
           class="primary"
-          :disabled="saving || domainBusy || (!pending && !firstRun)"
+          :disabled="
+            saving || testing || domainBusy || !!problem || (!pending && !baseline.pendingServices && !firstRun)
+          "
           @click="save"
         >
-          {{ saving ? '保存中…' : '保存设置' }}
+          {{ batch ? '正在验证…' : saving ? '保存中…' : stashed && todo.length ? '验证并保存' : '保存设置' }}
         </button>
       </div>
     </Transition>
   </main>
 </template>
 
+<style scoped src="../components/settingsInput.css"></style>
 <style scoped>
 .appearance-summary {
   display: grid;
@@ -2324,23 +2347,6 @@ h3 {
   padding: 0 var(--px-sm);
   font-size: var(--fs-sm);
 }
-input {
-  min-width: 0;
-  height: var(--h-md);
-  box-sizing: border-box;
-  padding: 0 var(--px-sm);
-  border: 1px solid transparent;
-  border-radius: var(--radius-md);
-  font: inherit;
-  background: var(--card-muted);
-  color: var(--fg);
-  outline: none;
-  transition:
-    background var(--ease),
-    border-color var(--ease),
-    box-shadow var(--ease);
-}
-input:focus,
 .custom-settings textarea:focus {
   background: var(--card);
   border-color: var(--accent);
@@ -2383,11 +2389,6 @@ input:focus,
 }
 .next-service:hover {
   text-decoration: underline;
-}
-.key-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
 }
 @media (prefers-reduced-motion: no-preference) {
   .targeted .service-head h3 {
@@ -2566,14 +2567,37 @@ input:focus,
   align-items: center;
   margin-bottom: var(--sp-2);
 }
-.fields {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--sp-3);
-  margin-bottom: var(--sp-2);
+.connection {
+  min-width: calc(var(--h-md) * 3);
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  gap: var(--sp-1);
 }
-.fields input {
-  width: 100%;
+.connection.is-ok {
+  color: var(--ok);
+}
+.connection.is-fail,
+.bar-text.invalid {
+  color: var(--err);
+}
+.service-info,
+.test-notice {
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+.test-notice {
+  margin-top: var(--sp-3);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .test-spinner {
+    animation: service-spin 1s linear infinite;
+  }
+}
+@keyframes service-spin {
+  to {
+    transform: rotate(1turn);
+  }
 }
 .field {
   display: flex;
