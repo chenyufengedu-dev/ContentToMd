@@ -1990,37 +1990,93 @@ it('恢复视频后不自动发送画面，重新勾选可复用转写', async (
   expect(context.readVideoFrames).toBeTypeOf('function')
 })
 
-it('首段转写响应损坏后返回修改，原片重试保留漏计标记，更换文件时清除', async () => {
-  const { root, pick, config } = await mount()
-  config.services.asr.apiKey = 'test'
-  pick('会谈.m4a')
-  await flush()
-  vi.mocked(runJob).mockImplementationOnce(async (job) => {
-    job.steps[0].status = 'done'
-    job.steps[1].status = 'failed'
-    job.wavChunks = [new Blob(['first'])]
-    job.costMissed = job.costUnknown = true
-    throw new Error('转写响应损坏')
-  })
-  startButton(root).click()
-  await flush()
-  clickButton(root, '返回修改')
-  await flush()
-  startButton(root).click()
-  await flush()
-  const retry = vi.mocked(runJob).mock.calls[1][0]
-  expect(retry.costMissed).toBe(true)
-  expect(retry.costUnknown).toBe(true)
-  clickButton(root, '返回修改')
-  await flush()
-  root.querySelector<HTMLButtonElement>('[aria-label=移除文件]')!.click()
-  await flush()
-  pick('另一场.m4a')
-  await flush()
-  startButton(root).click()
-  await flush()
-  expect(vi.mocked(runJob).mock.calls[2][0].costMissed).toBeUndefined()
-})
+it.each(['音频', '视频'] as const)(
+  '无原文件的%s草稿续做时取消，保留转写和继续入口，不让新内容直接覆盖',
+  async (type) => {
+    const old = newJob(type === '音频' ? '采访.m4a' : '课程.mp4', type, '要点提炼')
+    old.steps[0].status = old.steps[1].status = 'done'
+    old.transcript = '已经转写的会议内容。'
+    old.mediaRange = { start: 10, end: 42 }
+    old.supplement = '待核对的细节'
+    old.source = 'https://example.com/meeting'
+    old.request = '整理成会议记录'
+    vi.mocked(loadDraft).mockResolvedValueOnce({ data: toDraft(old).data, files: {} })
+    const { root } = await mount()
+    const { AppError } = await import('../core/errors')
+    vi.mocked(runJob).mockImplementationOnce(async (job, ctx) => {
+      await new Promise<void>((resolve) => ctx.cancel.addEventListener('abort', () => resolve(), { once: true }))
+      job.costMissed = true
+      job.steps[2].status = 'failed'
+      throw new AppError('cancelled', '已取消')
+    })
+    clickButton(root, '继续')
+    await flush()
+    clickButton(root, '取消')
+    await flush()
+    expect(root.querySelector('.draft-line')?.textContent).toContain(old.fileName)
+    expect(root.querySelector('.drop')).not.toBeNull()
+    expect(root.querySelector<HTMLInputElement>('.link-input input')?.value).toBe('')
+    expect(vi.mocked(saveDraft).mock.calls.at(-1)?.[0].transcript).toBe(old.transcript)
+    clickButton(root, '放弃草稿')
+    pasteText('新的内容')
+    await flush()
+    startButton(root).click()
+    await flush()
+    expect(runJob).toHaveBeenCalledOnce()
+    expect(clearDraft).not.toHaveBeenCalled()
+    expect(root.querySelector('.draft-line')?.textContent).toContain('确认放弃')
+    clickButton(root, '继续')
+    await flush()
+    const resumed = vi.mocked(runJob).mock.calls[1][0]
+    expect(resumed).toMatchObject({
+      transcript: old.transcript,
+      mediaRange: old.mediaRange,
+      supplement: old.supplement,
+      source: old.source,
+      request: old.request,
+      costMissed: true,
+    })
+    expect(resumed.steps.map((s) => s.status)).toEqual(['done', 'done', 'pending'])
+  },
+)
+
+it.each(['要点提炼', '原文精修'])(
+  '首段转写响应损坏后返回修改，原片重试保留漏计标记，更换文件时清除（%s）',
+  async (mode) => {
+    const { root, pick, config } = await mount()
+    config.services.asr.apiKey = 'test'
+    pick('会谈.m4a')
+    await flush()
+    vi.mocked(runJob).mockImplementationOnce(async (job) => {
+      job.steps[0].status = 'done'
+      job.steps[1].status = 'failed'
+      job.wavChunks = [new Blob(['first'])]
+      job.costMissed = job.costUnknown = true
+      throw new Error('转写响应损坏')
+    })
+    startButton(root).click()
+    await flush()
+    clickButton(root, '返回修改')
+    await flush()
+    clickButton(root, mode)
+    await flush()
+    startButton(root).click()
+    await flush()
+    const retry = vi.mocked(runJob).mock.calls[1][0]
+    expect(retry.mode).toBe(mode)
+    expect(retry.costMissed).toBe(true)
+    expect(retry.costUnknown).toBe(true)
+    clickButton(root, '返回修改')
+    await flush()
+    root.querySelector<HTMLButtonElement>('[aria-label=移除文件]')!.click()
+    await flush()
+    pick('另一场.m4a')
+    await flush()
+    startButton(root).click()
+    await flush()
+    expect(vi.mocked(runJob).mock.calls[2][0].costMissed).toBeUndefined()
+  },
+)
 
 it('分段转写中断后返回修改并切换模式，保留已付款的段', async () => {
   const { root, pick, config } = await mount()

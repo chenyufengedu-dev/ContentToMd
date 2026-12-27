@@ -1272,11 +1272,8 @@ async function start(localConfirmed = false) {
   }
   // 取消后再开始：同样的内容、同一种整理方式时沿用已完成的步骤
   const framesOnly = videoChoice.value === 'frames'
-  const same =
-    matchingJob.value &&
-    job.value &&
-    isFrameJob(job.value) === framesOnly &&
-    (importChosen.value ? job.value.mode === '导入笔记' : job.value.mode === mode.value)
+  const previous = matchingJob.value
+  const same = previous && isFrameJob(previous) === framesOnly && previous.mode === modeLabel.value
   if (!same && importChosen.value && textFile.value) {
     const current = textFile.value
     const note = await prepareMarkdown(current, false)
@@ -1301,6 +1298,11 @@ async function start(localConfirmed = false) {
     ) as Job
   }
   const current = job.value!
+  // 同一选段换方式可能需要全新任务。只继承漏计提示，不带入旧任务的声音或画面。
+  if (file.value && previous?.costMissed && current !== previous) {
+    current.costMissed = true
+    current.costUnknown = previous.costUnknown
+  }
   if (file.value) current.mediaRange = mediaRange.value ? { ...mediaRange.value } : undefined
   if (framesOnly && duration.value && Number.isFinite(duration.value)) current.duration = duration.value
   if (file.value) current.mediaIdentity = { size: file.value.size, lastModified: file.value.lastModified }
@@ -1471,6 +1473,8 @@ async function run(useDefault = false) {
     if (!abort?.signal.aborted) void requestAttention().catch(() => {})
     abort = null
     keepDraft()
+    // 无原文件的续做取消后，先保存进度，再恢复草稿入口，防止新任务覆盖已完成的转写。
+    if (phase.value === 'drop' && !hasContent.value) restoreDraftEntry(job.value)
   }
 }
 
@@ -1493,13 +1497,19 @@ function backToEdit() {
     phase.value = 'drop'
     return
   }
-  if (job.value && !hasContent.value) {
-    // 恢复的音视频只有转写，没有原文件，保留草稿供重新选择。
-    const { data, files } = toDraft(job.value)
-    pendingDraft.value = { data, files: Object.fromEntries(files.map((f) => [f.name, f.blob])) }
-  } else dropDraft()
-  job.value = null
+  if (job.value && !hasContent.value) restoreDraftEntry(job.value)
+  else {
+    dropDraft()
+    job.value = null
+  }
   phase.value = 'drop'
+}
+
+// 原文件不在时，来源、补充文字和本次要求只留在草稿中，不能带到下一条内容里。
+function restoreDraftEntry(current: Job) {
+  const { data, files } = toDraft(current)
+  pendingDraft.value = { data, files: Object.fromEntries(files.map((f) => [f.name, f.blob])) }
+  clearContent(true)
 }
 
 // ---------------- 草稿恢复（F10，设计稿 设计稿/投放页/状态-有草稿.webp） ----------------
