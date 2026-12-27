@@ -54,8 +54,9 @@ function bigrams(s: string): Set<string> {
 export function matchToSource(
   blocks: string[],
   transcript: string,
-  sentences = splitSentences(transcript),
+  replayRows?: Sentence[],
 ): { sentences: Sentence[]; matches: (Match | null)[]; unused: boolean[] } {
+  const sentences = replayRows ?? splitSentences(transcript)
   const normalized = sentences.map((s) => normalize(s.text))
   // 每个字对只记录出现过的句子编号，不为每段正文反复构造窗口集合。
   const positions = new Map<string, number[]>()
@@ -87,16 +88,21 @@ export function matchToSource(
       }
     }
     let best: (Match & { rank: number }) | null = null
+    let ambiguous = false
     for (let from = 0; from < sentences.length; from++) {
       let hit = 0
       for (let len = 1; len <= MAX_WINDOW && from + len <= sentences.length; len++) {
         hit += hits[from * MAX_WINDOW + len - 1]
         const score = hit / target.size
         const rank = score - WINDOW_PENALTY * (len - 1)
-        if (!best || rank > best.rank) best = { from, to: from + len - 1, score, rank }
+        if (!best || rank > best.rank) {
+          best = { from, to: from + len - 1, score, rank }
+          ambiguous = false
+        } else if (rank === best.rank && best.from !== from) ambiguous = true
       }
     }
-    if (!best || best.score < MIN_SCORE) return null
+    // 普通原文对照仍取最早的匹配。回听不能猜起点，留给小节的后续段落定位。
+    if (!best || best.score < MIN_SCORE || (replayRows && ambiguous)) return null
     for (let i = best.from; i <= best.to; i++) used[i] = true
     return { from: best.from, to: best.to, score: best.score }
   })

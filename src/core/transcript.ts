@@ -61,21 +61,27 @@ function align(text: string, raw: unknown, key: 'text' | 'word', duration: numbe
   return cursor === chars.length ? spans : []
 }
 
-/** 没有分段时，只有完整对齐一行的词时间才能代替段时间。 */
-function bySentence(text: string, words: Span[]) {
+/** 只有完整对齐句首和句尾的词时间才能代替段时间。 */
+function bySentence(text: string, words: Span[], segment?: Cue) {
   const cues: Cue[] = []
+  const offset = segment?.from ?? 0
+  const sentences = splitSentences(text.slice(offset, segment?.to))
+  if (segment && sentences.length <= 1) return []
   let i = 0
-  for (const s of splitSentences(text)) {
+  for (const s of sentences) {
+    const from = offset + s.start,
+      to = offset + s.end
     const first = i
-    while (i < words.length && words[i].from < s.end) i++
+    while (i < words.length && words[i].from < to) i++
     if (i === first) continue
     const leading = words[first],
       trailing = words[i - 1]
-    if (leading.from < s.start || trailing.to > s.end) continue
-    if (text.slice(s.start, leading.from).match(LETTERS) || text.slice(trailing.to, s.end).match(LETTERS)) continue
-    cues.push({ from: s.start, to: s.end, start: leading.start, end: trailing.end, words: words.slice(first, i) })
+    if (leading.from < from || trailing.to > to) continue
+    if (text.slice(from, leading.from).match(LETTERS) || text.slice(trailing.to, to).match(LETTERS)) continue
+    cues.push({ from, to, start: leading.start, end: trailing.end, words: words.slice(first, i) })
   }
-  return cues
+  // 一段内只有部分句子对齐时保留段时间，避免其余句子失去回听入口。
+  return segment && cues.length !== sentences.length ? [] : cues
 }
 
 export function transcribeTiming(
@@ -95,16 +101,28 @@ export function transcribeTiming(
     start: s.start + seconds,
     end: s.end + seconds,
   })
-  return (segments.length ? segments : bySentence(text, words)).map((segment) => {
-    const cue: Cue = shift(segment)
-    const inside: Span[] = []
-    while (i < words.length && words[i].from < segment.to) {
-      const word = words[i++]
-      if (word.from >= segment.from && word.to <= segment.to && word.start >= segment.start && word.end <= segment.end)
-        inside.push(word)
-    }
-    const matched = inside.length ? inside : segment.words
-    if (matched?.length) cue.words = matched.map(shift)
+  const cues = segments.length
+    ? segments.flatMap((segment) => {
+        const inside: Span[] = []
+        while (i < words.length && words[i].from < segment.to) {
+          const word = words[i++]
+          if (
+            word.from >= segment.from &&
+            word.to <= segment.to &&
+            word.start >= segment.start &&
+            word.end <= segment.end
+          )
+            inside.push(word)
+        }
+        const matched = inside.length ? inside : segment.words
+        if (!matched?.length) return [segment]
+        const sentences = bySentence(text, matched, segment)
+        return sentences.length ? sentences : [{ ...segment, words: matched }]
+      })
+    : bySentence(text, words)
+  return cues.map((part) => {
+    const cue: Cue = shift(part)
+    if (part.words?.length) cue.words = part.words.map(shift)
     return cue
   })
 }

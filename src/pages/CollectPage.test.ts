@@ -1408,6 +1408,47 @@ function clickButton(root: HTMLElement, label: string) {
   if (!btn) throw Error('缺少按钮' + label)
   btn.click()
 }
+it('新增音频沿用所选文件回听，保存要点只附原文且不再调转写', async () => {
+  const { root, config, pickFiles } = await mount()
+  config.services.asr.apiKey = 'test'
+  const file = new File(['x'], '课堂.mp3', { type: 'audio/mpeg' })
+  pickFiles([file])
+  await flush()
+  clickButton(root, '要点提炼')
+  await flush()
+  vi.mocked(runJob).mockImplementationOnce(async (job) => {
+    job.transcript = '一段原话。'
+    job.timing = [{ from: 0, to: 5, start: 1, end: 3 }]
+    job.steps.forEach((s) => (s.status = 'done'))
+    job.draft = {
+      title: '课堂',
+      summary: '',
+      domainId: OTHER_DOMAIN_ID,
+      tags: [],
+      keywords: [],
+      image_captions: [],
+      body: job.transcript,
+    }
+  })
+  startButton(root).click()
+  await vi.waitFor(() => expect(root.querySelector('.confirm audio')).not.toBeNull())
+  const audio = root.querySelector('audio')!
+  const url = vi.mocked(URL.createObjectURL)
+  const index = url.mock.results.findIndex((r) => r.value === audio.getAttribute('src'))
+  expect(url.mock.calls[index]?.[0]).toBe(file)
+  Object.defineProperty(audio, 'duration', { value: 5 })
+  audio.dispatchEvent(new Event('loadedmetadata'))
+  await flush()
+  vi.spyOn(audio, 'play').mockResolvedValue()
+  root.querySelector<HTMLButtonElement>('.cue-time')!.click()
+  expect(audio.currentTime).toBeCloseTo(0.94)
+  root.querySelector<HTMLButtonElement>('.action-row .btn-primary')!.click()
+  await vi.waitFor(() => expect(writeNote).toHaveBeenCalledOnce())
+  expect(writeAttachment).toHaveBeenCalledOnce()
+  expect(vi.mocked(writeAttachment).mock.calls[0][2]).toMatch(/-原文\.txt$/)
+  expect(runJob).toHaveBeenCalledOnce()
+})
+
 it('首次整理补上来源后可从草稿恢复，保存采用最后输入的链接且不重新整理', async () => {
   const job = newJob('摄影.mp3', '音频', '要点提炼')
   job.steps.forEach((step) => (step.status = 'done'))
@@ -1446,6 +1487,7 @@ it('首次整理补上来源后可从草稿恢复，保存采用最后输入的�
   expect(saved.source).toBe('https://example.com/first')
   app?.unmount()
   const restored = await resume(saved)
+  expect(restored.querySelector('audio')).toBeNull()
   expect(restored.querySelector('.facts')?.textContent).toContain('分析依据语音转写与补充文字')
   expect(restored.querySelector('.link-text a')?.getAttribute('href')).toBe('https://example.com/first')
   await change(restored, '编辑', 'https://example.com/final')

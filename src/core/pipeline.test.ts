@@ -83,25 +83,29 @@ function ctx(fetch: Fetch): RunContext {
 }
 
 describe('runJob', () => {
-  it('续做时按实际静音切点叠加时间，只发未转写的一段，不改变原文', async () => {
-    const job = jobAfterExtract()
-    job.transcribedChunks = ['先说。']
-    job.chunkStarts = [0, 577.5 * SAMPLE_RATE]
-    job.wavChunks = [new Blob(), toWav(new Int16Array(3 * SAMPLE_RATE))]
-    const { fetch } = fakeServices([chatOk(AI_RESULT)])
-    let calls = 0
-    await runJob(
-      job,
-      ctx(async (url, init) => {
-        if (!url.endsWith('/audio/transcriptions')) return fetch(url, init)
-        calls++
-        return Response.json({ text: '🎼再见。', segments: [{ start: 0.5, end: 2, text: '再见。' }] })
-      }),
-    )
-    expect(calls).toBe(1)
-    expect(job.transcript).toBe('先说。\n再见。')
-    expect(job.timing).toMatchObject([{ from: 4, to: 7, start: 578, end: 579.5 }])
-  })
+  it.each([undefined, {}])(
+    '续做时按实际静音切点叠加时间，只发未转写的一段，不改变原文（旧时间数据 %j）',
+    async (timing) => {
+      const job = jobAfterExtract()
+      Object.assign(job, { timing })
+      job.transcribedChunks = ['先说。']
+      job.chunkStarts = [0, 577.5 * SAMPLE_RATE]
+      job.wavChunks = [new Blob(), toWav(new Int16Array(3 * SAMPLE_RATE))]
+      const { fetch } = fakeServices([chatOk(AI_RESULT)])
+      let calls = 0
+      await runJob(
+        job,
+        ctx(async (url, init) => {
+          if (!url.endsWith('/audio/transcriptions')) return fetch(url, init)
+          calls++
+          return Response.json({ text: '🎼再见。', segments: [{ start: 0.5, end: 2, text: '再见。' }] })
+        }),
+      )
+      expect(calls).toBe(1)
+      expect(job.transcript).toBe('先说。\n再见。')
+      expect(job.timing).toMatchObject([{ from: 4, to: 7, start: 578, end: 579.5 }])
+    },
+  )
   it('重读保存配置后使用所选指令，保留通用格式和导入字体配置', async () => {
     const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
     const context = ctx(fetch)

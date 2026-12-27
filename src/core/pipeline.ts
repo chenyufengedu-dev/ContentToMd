@@ -425,7 +425,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
     if (isVisualVideo(job) && !frameReader(job, ctx) && chunks.length && !isServiceConfigured(ctx.config.services.text))
       throw new AppError('auth', '请先在设置中配置文字整理服务。')
     const texts = (job.transcribedChunks ??= [])
-    if (!texts.length) job.timing = undefined
+    if (!texts.length || !Array.isArray(job.timing)) job.timing = undefined
     let offset = texts.reduce((n, t) => n + t.length + 1, 0)
     for (let i = texts.length; i < chunks.length; i++) {
       if (chunks.length > 1) {

@@ -1071,6 +1071,68 @@ it('只为匹配到原稿的正文小节显示回听入口，时间码不写进�
   expect(view.root.querySelector('.heading-replay')).toBeNull()
 })
 
+it('相同开场白不能区分小节时，用后文定位，缺乏后文就不标时间', async () => {
+  const intro = '各位请仔细看屏幕。'
+  const parts = [intro, '先准备锅碗瓢盆。', intro, '然后加热至沸腾。']
+  const body = ['### 备料', intro, parts[1], '### 加热', intro, parts[3], '### 回顾', intro].join('\n\n')
+  const timing = parts.map((text, i) => {
+    const from = parts.slice(0, i).join('').length
+    return { from, to: from + text.length, start: i * 10, end: i * 10 + 4 }
+  })
+  const view = await mount(
+    body,
+    false,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '要点提炼',
+    '音频',
+    parts.join(''),
+    undefined,
+    new File(['x'], 'test.m4a'),
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { timing },
+  )
+  const player = view.root.querySelector('audio')!
+  Object.defineProperty(player, 'duration', { value: 40 })
+  player.dispatchEvent(new Event('loadedmetadata'))
+  await view.flush()
+  expect([...view.root.querySelectorAll('.heading-replay')].map((b) => b.textContent)).toEqual(['00:10', '00:30'])
+})
+
+it.each(['视频', '音频'] as const)('提取内容的%s能回听，但不会把从正文删掉的原话写进附件', async (type) => {
+  const view = await mount(
+    '留在笔记里的正文。',
+    false,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '提取内容',
+    type,
+    '已经删除的原话。留在笔记里的正文。',
+    undefined,
+    new File(['x'], type === '视频' ? 'test.mp4' : 'test.mp3'),
+  )
+  expect(view.root.querySelector('.transcript-scroll')?.textContent).toContain('已经删除的原话')
+  vi.mocked(writeNote).mockResolvedValueOnce('为人处世/旧标题.md')
+  view.save.click()
+  await view.flush()
+  if (type === '视频') {
+    const dialog = document.querySelector('[role=alertdialog]')!
+    ;[...dialog.querySelectorAll('button')].find((button) => button.textContent?.trim() === '保存')!.click()
+    await view.flush()
+  }
+  expect(writeAttachment).not.toHaveBeenCalled()
+  const markdown = vi.mocked(writeNote).mock.calls[0][3]
+  expect(markdown).toContain('留在笔记里的正文')
+  expect(markdown).not.toContain('已经删除的原话')
+})
+
 it('只有原文时仍可看稿和手动播放，没有定位和跟随按钮', async () => {
   const view = await mount(
     '稿件',

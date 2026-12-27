@@ -174,13 +174,11 @@ export async function testService(
 const TRANSCRIPTION = z.object({ text: z.string(), segments: z.unknown().optional(), words: z.unknown().optional() })
 
 export async function transcribe(s: ServiceConfig, wav: Blob, fetch: Fetch, cancel?: AbortSignal) {
+  const url = join(s.baseUrl, '/audio/transcriptions')
   const form = new FormData()
   form.append('model', s.model.trim())
   form.append('file', wav, 'audio.wav')
-  if (
-    s.model.trim() === 'whisper-1' &&
-    join(s.baseUrl, '/audio/transcriptions') === 'https://api.openai.com/v1/audio/transcriptions'
-  ) {
+  if (s.model.trim() === 'whisper-1' && url === 'https://api.openai.com/v1/audio/transcriptions') {
     form.append('response_format', 'verbose_json')
     form.append('timestamp_granularities[]', 'segment')
     form.append('timestamp_granularities[]', 'word')
@@ -188,7 +186,7 @@ export async function transcribe(s: ServiceConfig, wav: Blob, fetch: Fetch, canc
   const { data } = await request(
     'asr',
     fetch,
-    join(s.baseUrl, '/audio/transcriptions'),
+    url,
     {
       method: 'POST',
       headers: { Authorization: `Bearer ${s.apiKey.trim()}` },

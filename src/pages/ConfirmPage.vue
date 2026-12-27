@@ -280,9 +280,11 @@ const mediaPreview = !!(transcript && !props.edit && (props.videoFile || props.a
 /** 提取内容：图片显示原图对照；视频只显示口播稿，不出现原图对照 */
 const extracting = computed(() => props.job.mode === '提取内容')
 const imageCompare = computed(() => extracting.value && comparisonImages.value.length > 0)
-const textCompare = computed(
-  () => mediaPreview || (!extracting.value && props.job.mode !== '导入笔记' && !!transcript && !imageCompare.value),
+// 提取内容可以临时对照原稿，但保存时仍只保留用户确认的正文。
+const keepTranscript = computed(
+  () => !extracting.value && props.job.mode !== '导入笔记' && !!transcript && !imageCompare.value,
 )
+const textCompare = computed(() => mediaPreview || keepTranscript.value)
 const imageTexts = computed(() => props.job.draft?.image_texts ?? [])
 const alignedImages = computed(() => imageTexts.value.length === pics.length)
 const missingImages = computed(() =>
@@ -1995,7 +1997,7 @@ async function save(videoChoice?: boolean, copy = false, overwrite?: { expected:
   try {
     if (videoFrames.value.length) await appendVideoFrames(root, title, images, written)
     let transcriptPath = ''
-    if (textCompare.value) {
+    if (keepTranscript.value) {
       const rel = await writeAttachment(
         root,
         created.slice(0, 7),
@@ -4114,7 +4116,8 @@ button.video-thumb {
 }
 
 .video-track {
-  flex: 1;
+  order: -1;
+  flex: 0 0 100%;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -4315,19 +4318,6 @@ button.reference-add:hover:not(:disabled) {
   width: 100%;
   margin: 0;
 }
-@container (max-width: 340px) {
-  .video-controls {
-    flex-wrap: wrap;
-  }
-  .video-controls .video-track {
-    order: -1;
-    flex: 0 0 100%;
-    width: 100%;
-  }
-  .video-controls .video-clock {
-    margin-inline-end: auto;
-  }
-}
 @media (prefers-reduced-motion: reduce) {
   button.frame-remove {
     transition: none;
@@ -4399,6 +4389,7 @@ button.reference-add:hover:not(:disabled) {
   width: min(100%, calc(var(--sp-7) * 9));
 }
 .video-clock {
+  margin-inline-end: auto;
   color: var(--muted);
   font-size: var(--fs-sm);
   white-space: nowrap;
@@ -4406,11 +4397,22 @@ button.reference-add:hover:not(:disabled) {
 }
 .video-controls {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   row-gap: 0;
 }
 .video-unit:not(.synced) .video-controls {
   column-gap: var(--sp-2);
+}
+/* 联动时保留整行进度条，放大视频等原有宽播放器仍用单行。 */
+@container (width > 340px) {
+  .video-unit:not(.synced) .video-controls {
+    flex-wrap: nowrap;
+  }
+  .video-unit:not(.synced) .video-track {
+    order: 0;
+    flex: 1;
+  }
 }
 .expanded-video .video-controls {
   margin-top: var(--sp-3);

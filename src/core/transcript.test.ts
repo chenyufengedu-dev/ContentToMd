@@ -50,6 +50,20 @@ it('只有词时间也能分句，错误词序、无时间、倒序或越界不�
   }
 })
 
+it.each([true, false])('同一段中的两句话按词时间分开，停顿不高亮（段内词表 %s）', (nested) => {
+  const text = '抵达车站。改乘地铁。'
+  const words = [
+    { word: '抵达车站', start: 1, end: 2 },
+    { word: '改乘地铁', start: 6, end: 7 },
+  ]
+  const segments = [{ text, start: 1, end: 7, words: nested ? words : undefined }]
+  const timing = transcribeTiming(text, { segments, words: nested ? undefined : words }, 8, 3, 10)
+  const rows = transcriptRows('之前。' + text, timing, 18).filter((r) => r.cue)
+  expect(rows.map((r) => r.text)).toEqual(['抵达车站。', '改乘地铁。'])
+  expect(currentRow(rows, 14)).toBe(-1)
+  expect(rows[1].cue?.words?.[0]).toMatchObject({ from: 8, to: 12, start: 16 })
+})
+
 it('没有与原稿对齐的词时，仍用完整的段时间', () => {
   const timing = transcribeTiming(
     '原话。',
