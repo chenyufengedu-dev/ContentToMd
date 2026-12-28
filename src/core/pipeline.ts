@@ -273,14 +273,16 @@ async function recordUsage(job: Job, ctx: RunContext, kind: ServiceKind, usage?:
   const s = ctx.config.services[kind]
   const at = new Date()
   const cost = kind === 'asr' ? estimateAsrCost(s.price, seconds) : estimateCost(s.price, usage)
+  const chargeable = mayCharge(kind, ctx.config)
   if (cost !== null) job.cost = (job.cost ?? 0) + cost
-  else if (mayCharge(kind, ctx.config)) job.costUnknown = true
+  else if (chargeable) job.costUnknown = true
   ctx.onUsage?.({
     time: at.toISOString(),
     service: kind,
     model: s.model.trim(),
     keyId: await keyId(s.apiKey),
-    cost,
+    // 免费转写也计一次调用，不能让整个月的费用变成未知。
+    cost: chargeable ? cost : 0,
     tokens: usage,
     seconds,
     item: job.fileName,

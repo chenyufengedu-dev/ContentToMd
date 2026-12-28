@@ -9,6 +9,8 @@ import {
   calendarRange,
   domainCounts,
   type LibraryPeriod,
+  type LibraryKind,
+  type LibrarySelection,
   filterNotes,
   tagCounts,
   originalPath,
@@ -18,13 +20,18 @@ import {
 } from '../core/library'
 import SearchResult from '../components/SearchResult.vue'
 import LibraryToolbar from '../components/LibraryToolbar.vue'
-import { today, type SourceType } from '../core/note'
+import { today } from '../core/note'
 import { listNotes, readCover, originalVersions } from '../shell/tauri'
 import { libraryHidden } from '../components/useCover'
 import NoteCard from '../components/NoteCard.vue'
 import NoteRow from '../components/NoteRow.vue'
 
-const props = defineProps<{ config: Config; preview?: LibraryPreview; hiddenForNote?: boolean }>()
+const props = defineProps<{
+  config: Config
+  initialFilter?: LibrarySelection
+  preview?: LibraryPreview
+  hiddenForNote?: boolean
+}>()
 provide(
   libraryHidden,
   computed(() => !!props.hiddenForNote),
@@ -42,7 +49,9 @@ const failed = ref<string[]>([])
 const loading = ref(true)
 const loadError = ref('')
 const refreshFailed = ref(false)
-const preview = computed(() => (loading.value && props.preview?.root === root.value ? props.preview : undefined))
+const preview = computed(() =>
+  loading.value && !props.initialFilter && props.preview?.root === root.value ? props.preview : undefined,
+)
 const hasCounts = computed(() => !loadError.value && (!loading.value || !!preview.value))
 let loadRequest = 0
 const results = ref<HTMLElement>()
@@ -122,12 +131,13 @@ watch(root, () => {
 })
 
 // ---- 筛选 ----
-const domain = ref<string | null>(null)
+const initial = props.initialFilter
+const domain = ref<string | null>(initial && 'domain' in initial ? initial.domain : null)
 const tags = ref<string[]>([])
 const query = ref('')
 const searching = computed(() => !!query.value.trim())
-const types = ref<SourceType[]>([])
-const period = ref<LibraryPeriod>('all')
+const types = ref<LibraryKind[]>(initial && 'types' in initial ? [...initial.types] : [])
+const period = ref<LibraryPeriod>(initial && 'range' in initial ? initial.range : 'all')
 const day = ref(today())
 // 窗口可能整夜开着。只在跨过本地午夜时移动「今天」和最近几天的范围。
 let midnight: number

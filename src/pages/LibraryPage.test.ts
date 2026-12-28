@@ -211,6 +211,14 @@ describe('筛选和搜索', () => {
     }
   })
 
+  it('从热力图进入只筛当天，清除条件后可查看整个库', async () => {
+    vi.mocked(listNotes).mockResolvedValue(list)
+    await mount({ initialFilter: { range: { start: '2026-01-03', end: '2026-01-03' } } })
+    expect(titles()).toEqual(['手冲'])
+    await press('.chip button', '取消')
+    expect(titles()).toHaveLength(3)
+  })
+
   it('自定义日期输入不完整或倒序时保留上次有效区间，关闭面板后丢弃无效输入', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     vi.setSystemTime(new Date(2026, 0, 8, 12))

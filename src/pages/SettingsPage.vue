@@ -1,7 +1,17 @@
 <script setup lang="ts">
 import { UNSAVED_CHANGES } from '../core/editMessages'
 import { vPress } from '../components/pressFeedback'
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import {
+  computed,
+  defineAsyncComponent,
+  shallowRef,
+  nextTick,
+  onBeforeUnmount,
+  onMounted,
+  reactive,
+  ref,
+  watch,
+} from 'vue'
 import {
   type Config,
   type Domain,
@@ -59,6 +69,9 @@ import { fontFileId, loadImportedFont } from '../core/importedFont'
 import { MODES, type Mode, type Prompts } from '../core/note'
 import InfoTip from '../components/InfoTip.vue'
 import SettingCard from '../components/SettingCard.vue'
+import CollectionDashboard from '../components/CollectionDashboard.vue'
+import { priceComplete, type KeyIds } from '../core/dashboard'
+import type { LibrarySelection } from '../core/library'
 // 关于卡片带书写动画的数据（约 110KB），用到才加载，不拖慢启动
 const AboutCard = defineAsyncComponent(() => import('../components/AboutCard.vue'))
 import SelectBox from '../components/SelectBox.vue'
@@ -77,7 +90,12 @@ const props = defineProps<{
   /** 关闭前先存好新增页的草稿；没存成时不关 */
   beforeClose?: () => Promise<boolean>
 }>()
-const emit = defineEmits<{ saved: [Config]; pending: [boolean]; domainBusy: [boolean] }>()
+const emit = defineEmits<{
+  saved: [Config]
+  pending: [boolean]
+  domainBusy: [boolean]
+  browse: [{ root: string; filter: LibrarySelection }]
+}>()
 
 // 在副本上编辑，点“保存设置”才写入
 const draft = reactive<Config>(JSON.parse(JSON.stringify(props.config)))
@@ -450,23 +468,57 @@ const fontName = computed({
 const KINDS = SERVICE_KINDS
 
 // ---- 每把密钥花了多少（F14，设计稿 设计稿/设置页/状态-费用.png）：按 usage.jsonl 里的密钥编号统计 ----
-const usage = ref<UsageRecord[]>([])
-onMounted(() =>
-  readUsage()
-    .then((r) => (usage.value = r))
-    .catch(() => {}),
-)
-const keyIds = ref<Partial<Record<ServiceKind, string>>>({})
-watch(
-  () => KINDS.map((k) => draft.services[k].apiKey),
-  async () => {
-    for (const k of KINDS) {
-      const key = draft.services[k].apiKey.trim()
-      keyIds.value[k] = key ? await keyId(key) : undefined
-    }
-  },
-  { immediate: true },
-)
+const dashboard = ref<InstanceType<typeof CollectionDashboard>>()
+const usage = shallowRef<UsageRecord[]>([])
+const usageState = ref('正在读取调用记录…')
+let usageRequest = 0
+async function loadUsage() {
+  const id = ++usageRequest
+  try {
+    const data = await readUsage()
+    if (id !== usageRequest) return
+    usage.value = data
+    usageState.value = ''
+  } catch {
+    if (id === usageRequest) usageState.value = '无法读取本机调用记录。'
+  }
+}
+onMounted(loadUsage)
+let refreshTimer: number | undefined
+function refreshDashboard() {
+  dashboard.value?.refresh()
+  window.clearTimeout(refreshTimer)
+  refreshTimer = window.setTimeout(() => void loadUsage(), 250)
+}
+onBeforeUnmount(() => {
+  usageRequest++
+  window.clearTimeout(refreshTimer)
+})
+// 更换模型或密钥时，已保存的收费信息和编辑中的表单分开识别。
+function serviceIds(source: () => Config['services']) {
+  const ids = shallowRef<KeyIds>({})
+  watch(
+    () => KINDS.map((k) => source()[k].apiKey.trim()),
+    async (keys, _, cleanup) => {
+      let stale = false
+      cleanup(() => {
+        stale = true
+      })
+      ids.value = {}
+      const result: KeyIds = {}
+      await Promise.all(
+        KINDS.map(async (k, i) => {
+          if (keys[i]) result[k] = await keyId(keys[i])
+        }),
+      )
+      if (!stale) ids.value = result
+    },
+    { immediate: true },
+  )
+  return ids
+}
+const keyIds = serviceIds(() => draft.services)
+const savedIds = serviceIds(() => savedServices.value)
 // ---- 单价（选填，F14，设计稿 状态-价格收起 / 展开）：平时收起，点“价格（选填）”展开 ----
 const TOKEN_FIELDS: { key: keyof Price; label: string }[] = [
   { key: 'input', label: '输入' },
@@ -540,6 +592,7 @@ const closing = ref<string | null>(null)
 
 async function activate(id: string, fromTitle = false) {
   if (open.value === id && !fromTitle) return
+  priceOrigin.value = undefined
   const before = snapshot()
   closing.value = open.value
   open.value = open.value === id ? null : id
@@ -807,11 +860,48 @@ const progress = computed(() => {
 })
 
 const main = ref<HTMLElement>()
+const priceOrigin = ref<{ open: string | null; top: number; kind: ServiceKind; wasOpen: boolean }>()
+const priceBlocked = computed(() => KINDS.filter((k) => saving.value || services.changed(k) || priceDirty(k)))
+async function showPrice(k: ServiceKind) {
+  if (priceBlocked.value.includes(k)) return
+  const scroller = main.value?.closest('.app-body')
+  priceOrigin.value = {
+    open: open.value,
+    top: main.value?.querySelector('[data-card=stats]')?.getBoundingClientRect().top ?? 0,
+    kind: k,
+    wasOpen: priceOpen[k],
+  }
+  open.value = 'services'
+  requested.value = []
+  priceOpen[k] = true
+  await nextTick()
+  const field = k === 'asr' ? 'perHour' : draft.services[k].price?.input === undefined ? 'input' : 'output'
+  const control = main.value?.querySelector<HTMLInputElement>(`[data-service="${k}"] [data-price="${field}"]`)
+  control?.focus({ preventScroll: true })
+  const price = control?.closest('.price')
+  if (price && scroller) {
+    const from = price.getBoundingClientRect()
+    scroller.scrollTop += from.top - scroller.getBoundingClientRect().top - (scroller.clientHeight - from.height) * 0.58
+  }
+}
+async function returnToFees() {
+  const origin = priceOrigin.value
+  if (!origin) return
+  priceOrigin.value = undefined
+  open.value = origin.open
+  priceOpen[origin.kind] = origin.wasOpen || !!priceError(origin.kind)
+  await nextTick()
+  const scroller = main.value?.closest('.app-body')
+  const card = main.value?.querySelector('[data-card=stats]')
+  if (scroller && card) scroller.scrollTop += card.getBoundingClientRect().top - origin.top
+  card?.querySelector<HTMLButtonElement>('[data-fees]')?.focus({ preventScroll: true })
+}
 const requested = ref<ServiceKind[]>([])
 const nextService = computed(() => requested.value.slice(1).find((k) => !isServiceConfigured(draft.services[k])))
 async function showServices(missing: ServiceKind[]) {
   const [k] = missing
   if (!k) return
+  priceOrigin.value = undefined
   requested.value = missing
   open.value = 'services'
   await nextTick()
@@ -1237,6 +1327,7 @@ async function save(): Promise<boolean> {
       justSaved.value = false
       for (const k of KINDS) priceJustSaved[k] = false
     }, 1200)
+    if (!pending.value && priceOrigin.value && priceChanged.includes(priceOrigin.value.kind)) await returnToFees()
     // 保存期间的新输入仍待保存，切页/关闭入口必须继续留在设置页。
     return !pending.value
   } catch (e) {
@@ -1266,7 +1357,7 @@ watch(
     ).domains
   },
 )
-defineExpose({ save, openPromptEditor, showServices, saving })
+defineExpose({ save, openPromptEditor, showServices, saving, refreshDashboard })
 
 const askClose = ref(false)
 async function closeSoftware() {
@@ -1416,6 +1507,7 @@ onMounted(() => {
           <h3>{{ SERVICE_LABELS[k] }}</h3>
           <InfoTip :text="SERVICE_HELP[k]" />
           <span class="service-status" :class="serviceState(k)">{{ stateLabels[serviceState(k)] }}</span>
+          <button v-if="priceOrigin?.kind === k" v-press class="link" @click="returnToFees">返回 AI 费用</button>
           <button
             v-if="requested[0] === k && nextService"
             v-press
@@ -1460,12 +1552,9 @@ onMounted(() => {
             {{ edit[k].test === 'ok' && edit[k].retest ? '重新测试' : testLabels[edit[k].test] }}
           </button>
           <button v-press class="price-toggle" :aria-expanded="priceOpen[k]" @click="priceOpen[k] = !priceOpen[k]">
-            价格（{{ draft.services[k].price ? '已填写' : '选填' }}）<ChevronRight
-              :size="14"
-              class="chev"
-              :class="{ down: priceOpen[k] }"
-              aria-hidden="true"
-            />
+            价格（{{
+              draft.services[k].price ? (priceComplete(k, draft.services[k]) ? '已填写' : '未填全') : '选填'
+            }}）<ChevronRight :size="14" class="chev" :class="{ down: priceOpen[k] }" aria-hidden="true" />
             <span v-if="!priceOpen[k] && priceDirty(k)" class="dot" title="价格修改尚未保存" />
           </button>
           <Transition name="fade">
@@ -1488,6 +1577,8 @@ onMounted(() => {
             <span class="price-input">
               <input
                 :value="priceText[k][f.key]"
+                :data-price="f.key"
+                :aria-label="SERVICE_LABELS[k] + '，' + f.label + '单价，' + priceUnit(k)"
                 inputmode="decimal"
                 placeholder="未填"
                 @input="setPrice(k, f.key, ($event.target as HTMLInputElement).value)"
@@ -1912,6 +2003,19 @@ onMounted(() => {
       </div>
     </NoticeDialog>
 
+    <CollectionDashboard
+      ref="dashboard"
+      :config="baseline"
+      :open="open"
+      :closing="closing"
+      :usage="usage"
+      :usage-state="usageState"
+      :ids="savedIds"
+      :blocked="priceBlocked"
+      @activate="activate"
+      @browse="emit('browse', $event)"
+      @price="showPrice"
+    />
     <SettingCard
       id="privacy"
       title="隐私说明"

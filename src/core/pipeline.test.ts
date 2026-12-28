@@ -613,6 +613,7 @@ describe('runJob：图片', () => {
     const records: UsageRecord[] = []
     await runJob(job, { ...c, onUsage: (r) => records.push(r) })
     expect(records.map((r) => r.service)).toEqual(['asr', 'asr', 'text'])
+    expect(records.slice(0, 2).map((r) => r.cost)).toEqual([0, 0])
     expect(records[2]).toMatchObject({ model: 'deepseek-flash', tokens: usage, item: '读书笔记.mp4' })
     expect(records[2].keyId).toHaveLength(8)
     expect(records[2].cost).toBeCloseTo((2000 * 2 + 1000 * 8) / 1e6, 10)
@@ -672,7 +673,7 @@ describe('runJob：图片', () => {
     const job = jobAfterExtract()
     const records: UsageRecord[] = []
     await runJob(job, { ...ctx(fetch), onUsage: (r) => records.push(r) })
-    expect(records.every((r) => r.cost === null)).toBe(true)
+    expect(records.map((r) => r.cost)).toEqual([0, 0, null])
     expect(job.cost).toBeUndefined()
     expect(job.costUnknown).toBe(true)
   })

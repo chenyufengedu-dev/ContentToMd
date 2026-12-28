@@ -10,7 +10,7 @@ const props = defineProps<{
   accessibleLabel: string
   disabled?: boolean
   placeholder?: string
-  size?: 'md' | 'sm'
+  size?: 'md' | 'sm' | 'inline'
 }>()
 const model = defineModel<T>({ required: true })
 
@@ -30,8 +30,9 @@ function follow(below: boolean) {
   const r = root.value?.getBoundingClientRect()
   if (r)
     menuStyle.value = {
-      left: `${r.left}px`,
-      width: `${r.width}px`,
+      ...(props.size === 'inline'
+        ? { right: `${window.innerWidth - r.right}px`, width: 'calc(5 * var(--h-xs))' }
+        : { left: `${r.left}px`, width: `${r.width}px` }),
       ...(below ? { top: `${r.bottom}px` } : { bottom: `${window.innerHeight - r.top}px` }),
     }
   frame = requestAnimationFrame(() => follow(below))
@@ -131,7 +132,7 @@ onBeforeUnmount(close)
       @keydown="onKey"
     >
       <span class="value">{{ current }}</span>
-      <ChevronDown class="arrow" :size="size === 'sm' ? 14 : 18" aria-hidden="true" />
+      <ChevronDown class="arrow" :size="size === 'sm' || size === 'inline' ? 14 : 18" aria-hidden="true" />
     </button>
     <Teleport to="body">
       <ul
@@ -214,6 +215,18 @@ onBeforeUnmount(close)
   padding: 0 var(--sp-2) 0 var(--px-sm);
   border-radius: var(--radius-chip);
   font-size: var(--fs-sm);
+}
+.inline .trigger {
+  height: var(--h-xs);
+  gap: var(--sp-1);
+  padding: 0 0 0 var(--sp-2);
+  font-size: var(--fs-sm);
+  background: none;
+  color: inherit;
+  font-weight: inherit;
+}
+.inline .value {
+  flex: 0 1 auto;
 }
 .menu {
   position: fixed;

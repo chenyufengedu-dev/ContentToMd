@@ -39,6 +39,14 @@ export function parseNoteList(raw: unknown): NoteList {
   return list
 }
 
+export const CollectionFactsSchema = z.object({
+  notes: z.array(NoteSchema.pick({ domain: true, created: true, kind: true })),
+  failed: z.number().int().nonnegative(),
+})
+export type CollectionFacts = z.infer<typeof CollectionFactsSchema>
+export const UNKNOWN_KIND = '未标注'
+export type LibraryKind = SourceType | typeof UNKNOWN_KIND
+export type LibrarySelection = { domain: string } | { types: LibraryKind[] } | { range: LibraryRange }
 export interface LibraryRange {
   start: string
   end: string
@@ -54,6 +62,7 @@ export function calendarRange(period: LibraryPeriod, day: string): LibraryRange 
   return { start: start.toISOString().slice(0, 10), end: day }
 }
 const calendarDate = z.iso.date()
+export const validDay = (s: string) => calendarDate.safeParse(s).success
 
 export interface LibraryFilter {
   /** null 是“全部” */
@@ -61,7 +70,7 @@ export interface LibraryFilter {
   /** 要同时带有这些标签 */
   tags: string[]
   range?: LibraryRange
-  types?: SourceType[]
+  types?: LibraryKind[]
   query: string
 }
 
@@ -175,12 +184,8 @@ export function filterNotes(
   return notes
     .filter((n) => {
       if (f.domain !== null && n.domain !== f.domain) return false
-      if (f.types?.length && (!n.kind || !f.types.includes(n.kind))) return false
-      if (
-        f.range &&
-        (n.created < f.range.start || n.created > f.range.end || !calendarDate.safeParse(n.created).success)
-      )
-        return false
+      if (f.types?.length && !f.types.includes(n.kind ?? UNKNOWN_KIND)) return false
+      if (f.range && (n.created < f.range.start || n.created > f.range.end || !validDay(n.created))) return false
       if (!f.tags.every((t) => n.tags.includes(t))) return false
       if (!words.length) return true
       // 正文里包括“图片中的文字”（方案 US10）

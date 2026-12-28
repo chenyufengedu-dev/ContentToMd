@@ -13,6 +13,7 @@ defineProps<{
   id: string
   title: string
   desc?: string
+  hint?: string
   /** 收起时代替说明显示的当前状态（比如收藏库存在哪）：上面一行小字说明，下面一行深色的值 */
   status?: { label: string; value: string }
   open: boolean
@@ -47,7 +48,7 @@ const tab = computed(() =>
 <template>
   <section
     class="card"
-    :class="{ open, closing, center, 'no-desc': !desc }"
+    :class="{ open, closing, center, 'no-desc': !desc, insights: !!$slots.tools }"
     :data-card="id"
     :style="{ '--tab-h': `${TAB_H}px` }"
     @click="onCardClick"
@@ -75,7 +76,13 @@ const tab = computed(() =>
         <span class="status-label">{{ status.label }}</span>
         <span class="status-value">{{ status.value }}</span>
       </p>
-      <p v-else-if="desc" class="desc" data-part="desc">{{ desc }}</p>
+      <p v-else-if="desc" class="desc" data-part="desc">
+        <template v-if="hint"
+          ><span>{{ desc }}</span
+          ><span>{{ hint }}</span></template
+        ><template v-else>{{ desc }}</template>
+      </p>
+      <div v-if="$slots.tools" class="tools"><slot name="tools" /></div>
     </header>
     <div class="body" data-part="body">
       <slot />
@@ -196,5 +203,69 @@ h2 {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.insights:not(.open) {
+  grid-template-columns: minmax(0, calc(10 * var(--sp-5))) minmax(0, 1fr);
+  padding-block: var(--sp-4);
+}
+.insights .desc span {
+  display: inline-block;
+}
+.insights .tools {
+  margin-top: var(--sp-4);
+}
+.insights.open .head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.insights.open .desc {
+  white-space: normal;
+}
+.insights.open .tools {
+  margin: 0 0 0 auto;
+}
+.insights.open[data-card='heat'] {
+  padding-top: calc(2 * var(--sp-2));
+}
+.insights .body {
+  min-width: 0;
+  align-self: center;
+}
+.insights.open[data-card='stats'] .body {
+  width: calc((100% + 2 * var(--sp-5)) * 0.83);
+  justify-self: center;
+}
+@media (max-width: 760px) {
+  .insights:not(.open) {
+    grid-template-columns: minmax(0, calc(9 * var(--sp-5))) minmax(0, 1fr);
+    gap: var(--sp-4);
+  }
+  .insights .head {
+    padding-right: var(--sp-4);
+  }
+}
+@media (max-width: 660px) {
+  .insights:not(.open) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .insights:not(.open) .head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--sp-1);
+    border: none;
+    padding: 0;
+  }
+  .insights:not(.open) .tools {
+    margin: 0;
+    grid-column: 2;
+    grid-row: 1/3;
+  }
+  .insights:not(.open) .desc {
+    margin: 0;
+  }
 }
 </style>

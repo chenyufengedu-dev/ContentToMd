@@ -1620,6 +1620,37 @@ fn visit_notes(
     Ok(failed)
 }
 
+#[derive(serde::Serialize)]
+struct CollectionFact {
+    domain: String,
+    created: String,
+    kind: String,
+}
+#[derive(serde::Serialize)]
+struct CollectionFacts {
+    notes: Vec<CollectionFact>,
+    failed: usize,
+}
+
+// 和列表走同一套目录边界、解析和失败处理。逐篇释放正文，设置页只接收三个统计字段。
+#[tauri::command(async)]
+fn collection_facts(root: String) -> Result<CollectionFacts, String> {
+    let mut notes = Vec::new();
+    let failed = visit_notes(Path::new(&root), |path, rel, domain| {
+        let note = parse_note_snapshot(rel, fs::read_to_string(path).ok()?).ok()?;
+        notes.push(CollectionFact {
+            domain: domain.to_owned(),
+            created: note.created,
+            kind: note.kind,
+        });
+        Some(())
+    })?;
+    Ok(CollectionFacts {
+        notes,
+        failed: failed.len(),
+    })
+}
+
 /// 领域按最外层文件夹算，用户在 Obsidian 里挪过文件也对得上
 #[tauri::command(async)]
 fn list_notes(root: String) -> Result<NoteList, String> {
@@ -4921,6 +4952,7 @@ fn main() {
             ensure_subfolder,
             list_subfolders,
             list_notes,
+            collection_facts,
             original_versions,
             read_cover,
             read_note,
@@ -6446,6 +6478,27 @@ cover: \"../附件/2026-10/a.png\"
         assert_eq!(first[1..], [None, None, None]);
         fs::write(&path, "增加一句话").unwrap();
         assert_ne!(first[0], versions()[0]);
+    }
+
+    #[test]
+    fn collection_facts_match_list_without_private_content() {
+        let v = TempVault::new("collection-facts");
+        write(
+            &v,
+            "设计",
+            "标题",
+            "---\ncreated: 2024-02-29\ntype: 图片\n---\n正文",
+        )
+        .unwrap();
+        let facts = collection_facts(v.path()).unwrap();
+        let list = list_notes(v.path()).unwrap();
+        assert_eq!(facts.failed, list.failed.len());
+        assert_eq!(facts.notes.len(), 1);
+        let n = &list.notes[0];
+        assert_eq!(
+            serde_json::to_value(&facts.notes[0]).unwrap(),
+            serde_json::json!({"domain":n.domain,"created":n.created,"kind":n.kind})
+        );
     }
 
     #[test]

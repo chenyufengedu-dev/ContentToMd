@@ -34,6 +34,7 @@ vi.mock('../shell/tauri', () => ({
   openLink: vi.fn().mockResolvedValue(undefined),
   saveConfig: vi.fn().mockResolvedValue(undefined),
   readUsage: vi.fn().mockResolvedValue([]),
+  collectionFacts: vi.fn().mockResolvedValue({ notes: [], failed: 0 }),
   listObsidianVaults: vi.fn().mockResolvedValue([]),
   dirExists: vi.fn().mockResolvedValue(false),
   listSystemFonts: vi.fn().mockResolvedValue([['PingFang SC', '苹方-简']]),
@@ -97,6 +98,100 @@ async function mount(price?: number, setup?: (config: Config) => void, beforeClo
   }
   return { vm, root, pending, saved, busy, fill, config }
 }
+it('同名模型缺价时指明对应服务，返回时恢复价格区的展开状态', async () => {
+  const base = { time: '2026-01-03T00:00:00Z', keyId: await keyId('demo'), model: 'demo-model' }
+  vi.mocked(readUsage).mockResolvedValueOnce([
+    { ...base, service: 'text', cost: 0.02 },
+    { ...base, service: 'vision', cost: null },
+  ])
+  const { root } = await mount(undefined, (c) => {
+    for (const k of ['text', 'vision'] as const) Object.assign(c.services[k], { apiKey: 'demo', model: base.model })
+  })
+  root.querySelector<HTMLButtonElement>('[data-fees]')!.click()
+  await vi.waitFor(() => expect(root.querySelector('.fees .notice')?.textContent).toContain('demo-model（看图理解）'))
+  root.querySelector<HTMLButtonElement>('[data-fill]')!.click()
+  await nextTick()
+  const vision = root.querySelector('[data-service="vision"]')!
+  expect(vision.contains(document.activeElement)).toBe(true)
+  ;[...vision.querySelectorAll('button')].find((b) => b.textContent === '返回 AI 费用')!.click()
+  await nextTick()
+  expect(vision.querySelector('.price-toggle')?.getAttribute('aria-expanded')).toBe('false')
+  expect(document.activeElement?.hasAttribute('data-fees')).toBe(true)
+  expect(saveConfig).not.toHaveBeenCalled()
+})
+
+it('只用过一个未填单价的模型时点名提示，补价保存后只提示历史缺失', async () => {
+  vi.mocked(readUsage).mockResolvedValueOnce([
+    { time: '2026-01-03T00:00:00Z', service: 'text', keyId: await keyId('demo'), model: 'test-only', cost: null },
+  ])
+  const { root, vm } = await mount(undefined, (c) => {
+    Object.assign(c.services.text, { apiKey: 'demo', model: 'test-only' })
+  })
+  root.querySelector<HTMLButtonElement>('[data-fees]')!.click()
+  const notice = () => root.querySelector('.fees .notice')?.textContent
+  await vi.waitFor(() => expect(notice()).toContain('test-only 未填写单价'))
+  root.querySelector<HTMLButtonElement>('[data-fill]')!.click()
+  await nextTick()
+  for (const k of ['input', 'output']) {
+    const field = root.querySelector<HTMLInputElement>('[data-service=text] [data-price=' + k + ']')!
+    field.value = '0'
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+  await nextTick()
+  expect(await vm.save()).toBe(true)
+  expect(document.activeElement?.hasAttribute('data-fees')).toBe(true)
+  await vi.waitFor(() => expect(notice()).toContain('1 次历史调用未记录费用'))
+  expect(root.querySelector('[data-fill]')).toBeNull()
+  expect(testService).not.toHaveBeenCalled()
+  expect(saveConfig).toHaveBeenCalledWith(
+    expect.objectContaining({
+      services: expect.objectContaining({
+        text: expect.objectContaining({ model: 'test-only', apiKey: 'demo', price: { input: 0, output: 0 } }),
+      }),
+    }),
+  )
+})
+
+it('总费用不足一元时，费用条仍按占比铺满', async () => {
+  const base = { time: '2026-02-01T00:00:00Z', keyId: 'demo', model: 'demo' }
+  vi.mocked(readUsage).mockResolvedValueOnce([
+    { ...base, service: 'text', cost: 0.02 },
+    { ...base, service: 'vision', cost: 0.03 },
+  ])
+  const { root } = await mount()
+  root.querySelector<HTMLButtonElement>('[data-fees]')!.click()
+  await nextTick()
+  const [a, b] = [...root.querySelectorAll<HTMLElement>('.fees .bar button')].map((el) => Number(el.style.flexGrow))
+  expect(a + b).toBeGreaterThanOrEqual(1)
+  expect(a / b).toBeCloseTo(2 / 3)
+})
+
+it('默认累计，只定位到缺价模型，跳过可选缓存价和已填的零元输入价', async () => {
+  const c = defaultConfig()
+  vi.mocked(readUsage).mockResolvedValueOnce([
+    {
+      time: '2024-06-01T00:00:00Z',
+      service: 'text',
+      keyId: await keyId('demo'),
+      model: c.services.text.model,
+      cost: null,
+    },
+  ])
+  const { root } = await mount(0, (cfg) => {
+    cfg.services.text.apiKey = 'demo'
+  })
+  root.querySelector<HTMLButtonElement>('[data-card="stats"] [data-fees]')?.click()
+  await vi.waitFor(() =>
+    expect(root.querySelector('[data-card="stats"]')?.textContent).toContain(c.services.text.model),
+  )
+  expect(root.querySelector('[data-card="stats"] [aria-pressed=true].period')?.textContent).toBe('累计')
+  root.querySelector<HTMLButtonElement>('[data-fill]')?.click()
+  await nextTick()
+  expect(document.activeElement?.getAttribute('data-price')).toBe('output')
+  expect(testService).not.toHaveBeenCalled()
+  expect(saveConfig).not.toHaveBeenCalled()
+})
+
 it.each([0, 1, 2])('服务%s重新输入同一密钥不提示待保存，真正修改及恢复按最终值判断', async (index) => {
   const keys = ['isolated-text-key', 'isolated-vision-key', 'isolated-asr-key']
   const view = await mount(undefined, (config) => {

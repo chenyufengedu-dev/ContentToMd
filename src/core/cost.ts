@@ -4,7 +4,7 @@
 // 金额 = 服务返回的用量 × 用户填的单价，是估算，以服务商账单为准
 
 import { z } from 'zod'
-import type { ServiceKind } from './config'
+import { SERVICE_KINDS, type ServiceKind } from './config'
 
 // 费用记录只接收约定的非负整数。服务返回的附加字段可能含有原文或凭据。
 const count = z.number().int().nonnegative().optional()
@@ -101,25 +101,39 @@ export async function keyId(apiKey: string): Promise<string> {
     .join('')
 }
 
+/** 本机的用量记录统一按北京时间归月。 */
+export const billingMonth = (d: Date) => new Date(d.getTime() + 8 * 3600_000).toISOString().slice(0, 7)
+
 /** 某把密钥的本月（北京时间）花费、累计花费、调用次数、没算钱的次数（当时没填价格） */
 export function summarize(records: UsageRecord[], key: string, now: Date) {
-  const month = (d: Date) => new Date(d.getTime() + 8 * 3600_000).toISOString().slice(0, 7)
-  const thisMonth = month(now)
+  const thisMonth = billingMonth(now)
   const mine = records.filter((r) => r.keyId === key)
   const sum = (rs: UsageRecord[]) => rs.reduce((s, r) => s + (r.cost ?? 0), 0)
   return {
-    month: sum(mine.filter((r) => month(new Date(r.time)) === thisMonth)),
+    month: sum(mine.filter((r) => billingMonth(new Date(r.time)) === thisMonth)),
     total: sum(mine),
     calls: mine.length,
     unknown: mine.filter((r) => r.cost === null).length,
   }
 }
 
+const storedUsage = z.object({
+  time: z.iso.datetime({ offset: true }),
+  service: z.enum(SERVICE_KINDS),
+  model: z.string(),
+  keyId: z.string(),
+  cost: z.number().nonnegative().nullable().catch(null),
+  tokens: usageSchema.optional().catch(undefined),
+  seconds: z.number().nonnegative().optional().catch(undefined),
+  item: z.string().optional().catch(undefined),
+})
 /** usage.jsonl 的内容转成记录；坏掉的行跳过 */
 export function parseUsage(text: string): UsageRecord[] {
   return text.split('\n').flatMap((line) => {
     try {
-      return line.trim() ? [JSON.parse(line) as UsageRecord] : []
+      if (!line.trim()) return []
+      const decoded = storedUsage.safeParse(JSON.parse(line))
+      return decoded.success ? [decoded.data] : []
     } catch {
       return []
     }

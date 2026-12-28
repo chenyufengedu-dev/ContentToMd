@@ -37,7 +37,7 @@ import SettingsPage from './pages/SettingsPage.vue'
 import CollectPage from './pages/CollectPage.vue'
 import TitleBar, { type Page } from './components/TitleBar.vue'
 import { isMac, trashName } from './shell/platform'
-import type { LibraryPreview, SearchTarget } from './core/library'
+import type { LibraryPreview, LibrarySelection, SearchTarget } from './core/library'
 import LibraryPage from './pages/LibraryPage.vue'
 import NotePage from './pages/NotePage.vue'
 import NoticeDialog from './components/NoticeDialog.vue'
@@ -345,6 +345,7 @@ async function downloadUpdate() {
 function refreshLibraryOnFocus() {
   void syncLibraryDomains()
   if (page.value === 'library' && !notePath.value) void library.value?.load(true)
+  if (page.value === 'settings') settings.value?.refreshDashboard?.()
 }
 onMounted(() => window.addEventListener('focus', refreshLibraryOnFocus))
 onBeforeUnmount(() => window.removeEventListener('focus', refreshLibraryOnFocus))
@@ -445,7 +446,15 @@ function openSavedNote(path: string, tags?: string[], target?: SearchTarget) {
 const pendingPage = ref<Page | null>(null)
 /** 设置页有没保存的改动：切换页面前问“保存 / 放弃更改 / 取消” */
 const settingsPending = ref(false)
-const askSettings = ref<Page | null>(null)
+interface LibraryJump {
+  root: string
+  filter: LibrarySelection
+}
+const initialFilter = shallowRef<LibrarySelection>()
+const askSettings = shallowRef<{ page: Page; jump?: LibraryJump } | null>(null)
+watch(page, (p) => {
+  if (p !== 'library') initialFilter.value = undefined
+})
 const savingSettings = ref(false)
 async function saveSettingsAndGo() {
   const to = askSettings.value
@@ -455,28 +464,35 @@ async function saveSettingsAndGo() {
   askSettings.value = null
   if (ok && to) {
     settingsPending.value = false
-    navigate(to)
+    navigate(to.page, to.jump)
   } // 没存成就留在设置页，保存条上写着原因
 }
 function discardSettingsAndGo() {
   const to = askSettings.value
   askSettings.value = null
   settingsPending.value = false
-  if (to) navigate(to)
+  if (to) navigate(to.page, to.jump)
 }
-function navigate(p: Page) {
+function navigate(p: Page, jump?: LibraryJump) {
   if (notePage.value?.busy) return
   if (page.value === 'settings' && p !== 'settings' && settingsDomainBusy.value) {
     toast('领域操作尚未完成，请稍后切换。', { kind: 'error' })
     return
   }
   if (page.value === 'settings' && p !== 'settings' && settingsPending.value) {
-    askSettings.value = p
+    askSettings.value = { page: p, jump }
     return
   }
   if (notePath.value && noteDirty.value) {
     pendingPage.value = p
     return
+  }
+  if (jump) {
+    if (!config.value || notesRoot(config.value) !== jump.root) {
+      toast('收藏库已更换，请从新统计中选择。')
+      return
+    }
+    initialFilter.value = jump.filter
   }
   if (notePath.value && p === 'library') closeNote()
   page.value = p
@@ -681,6 +697,7 @@ async function markCelebrated() {
           v-show="!notePath"
           ref="library"
           :preview="libraryPreview"
+          :initial-filter="initialFilter"
           :hidden-for-note="!!notePath"
           :config="config"
           @preview="libraryPreview = $event"
@@ -714,6 +731,7 @@ async function markCelebrated() {
           :close-notice="closeNotice"
           :before-close="beforeClose"
           @saved="onSaved"
+          @browse="navigate('library', $event)"
           @pending="(v) => (settingsPending = v)"
           @domain-busy="(v) => (settingsDomainBusy = v)"
         />

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
-import { cardDate, calendarRange, type LibraryPeriod } from '../core/library'
+import { cardDate, calendarRange, type LibraryPeriod, type LibraryKind, UNKNOWN_KIND } from '../core/library'
 import type { SourceType } from '../core/note'
 import { hasPrimaryModifier } from '../shell/platform'
 import {
@@ -22,7 +22,7 @@ import LibraryFilterChip from './LibraryFilterChip.vue'
 const props = defineProps<{ day: string; domain: string | null; tags: string[]; hiddenForNote?: boolean }>()
 const query = defineModel<string>('query', { required: true })
 const period = defineModel<LibraryPeriod>('period', { required: true })
-const types = defineModel<SourceType[]>('types', { required: true })
+const types = defineModel<LibraryKind[]>('types', { required: true })
 const emit = defineEmits<{ removeDomain: []; removeTag: [tag: string]; clear: [] }>()
 
 const periods = {
@@ -117,13 +117,13 @@ const chips = computed(() => {
       label: periodLabel.value,
       remove: () => (period.value = 'all'),
     })
-  for (const kind of kinds)
+  for (const kind of [...kinds, UNKNOWN_KIND] as const)
     if (types.value.includes(kind))
       items.push({
         id: kind,
         kind: 'type',
         description: '素材类型',
-        icon: icons[kind],
+        icon: kind === UNKNOWN_KIND ? FileText : icons[kind],
         label: kind,
         remove: () => (types.value = types.value.filter((t) => t !== kind)),
       })
