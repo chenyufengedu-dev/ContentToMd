@@ -4,10 +4,12 @@ import { createApp, nextTick, reactive, type App } from 'vue'
 import SettingsPage from './SettingsPage.vue'
 import { annotationBaseColor, defaultConfig, type Config } from '../core/config'
 import { DEFAULT_PROMPTS, editablePromptText } from '../core/defaultPrompts'
-import { keyId } from '../core/cost'
+import { keyId, type UsageRecord } from '../core/cost'
+import type * as Tauri from '../shell/tauri'
 import {
   saveConfig,
   readUsage,
+  collectionFacts,
   countDomainNotes,
   renameDomain,
   deleteDomain,
@@ -29,7 +31,8 @@ vi.mock('../core/services', () => ({
 }))
 vi.mock('../components/useToast', () => ({ toast: vi.fn() }))
 
-vi.mock('../shell/tauri', () => ({
+vi.mock('../shell/tauri', async (importOriginal) => ({
+  onUsageRecorded: (await importOriginal<typeof Tauri>()).onUsageRecorded,
   appVersion: vi.fn().mockResolvedValue('1.1.1'),
   openLink: vi.fn().mockResolvedValue(undefined),
   saveConfig: vi.fn().mockResolvedValue(undefined),
@@ -150,6 +153,62 @@ it('只用过一个未填单价的模型时点名提示，补价保存后只提�
       }),
     }),
   )
+})
+
+async function openMonthlyFees(record: UsageRecord) {
+  const { appendUsage } = await vi.importActual<typeof Tauri>('../shell/tauri')
+  const invoke = vi.fn().mockResolvedValue(undefined)
+  vi.stubGlobal('__TAURI_INTERNALS__', { invoke })
+  vi.mocked(readUsage).mockResolvedValueOnce([record])
+  const { root } = await mount(undefined, (c) => (c.vaultPath = '隔离收藏库'))
+  root.querySelector<HTMLButtonElement>('[data-fees]')!.click()
+  await nextTick()
+  root.querySelector<HTMLButtonElement>('.fees .period')!.click()
+  await nextTick()
+  return { fees: root.querySelector('.fees')!, appendUsage, invoke }
+}
+
+it('后台记账成功后只刷新费用，保留本月和已展开的服务，不重复记账', async () => {
+  const base = { time: new Date().toISOString(), keyId: 'demo', model: 'demo' }
+  const asr = { ...base, service: 'asr' as const, cost: 0.006 }
+  const text = { ...base, service: 'text' as const, cost: 0.02 }
+  const { fees, appendUsage, invoke } = await openMonthlyFees(asr)
+  fees.querySelector<HTMLButtonElement>('.service-row')!.click()
+  await nextTick()
+  expect(fees.querySelector('.detail')?.textContent).toContain('1 次调用')
+  vi.mocked(readUsage).mockResolvedValueOnce([asr, text])
+  await appendUsage(text)
+  await vi.waitFor(() => expect(fees.querySelector('.total strong')?.textContent).toBe('¥0.03'))
+  expect(fees.querySelector('.period[aria-pressed=true]')?.textContent).toBe('本月')
+  expect(fees.querySelector('.service-row[aria-expanded=true]')?.textContent).toContain('语音转写')
+  expect(fees.querySelector('.detail')?.textContent).toContain('1 次调用')
+  expect(fees.querySelectorAll('.service-row')).toHaveLength(2)
+  expect(invoke).toHaveBeenCalledOnce()
+  expect(invoke).toHaveBeenCalledWith('usage_append', { line: JSON.stringify(text) }, undefined)
+  expect(collectionFacts).toHaveBeenCalledOnce()
+  expect(saveConfig).not.toHaveBeenCalled()
+})
+
+it('记账失败不刷新，跨月连续入账只重读一次，本月不计上月的费用', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] })
+  onTestFinished(() => {
+    vi.useRealTimers()
+  })
+  vi.setSystemTime(new Date('2026-04-30T15:59:59Z'))
+  const previous = { time: new Date().toISOString(), service: 'text' as const, keyId: 'demo', model: 'demo', cost: 1 }
+  const { fees, appendUsage, invoke } = await openMonthlyFees(previous)
+  const total = () => fees.querySelector('.total strong')?.textContent
+  expect(total()).toBe('¥1.00')
+  invoke.mockRejectedValueOnce(new Error('写入失败'))
+  await expect(appendUsage(previous)).rejects.toThrow('写入失败')
+  await vi.advanceTimersByTimeAsync(1000)
+  expect(readUsage).toHaveBeenCalledOnce()
+  const current = { ...previous, time: new Date().toISOString(), cost: 0.02 }
+  vi.mocked(readUsage).mockResolvedValueOnce([previous, current, current])
+  await Promise.all([appendUsage(current), appendUsage(current)])
+  await vi.advanceTimersByTimeAsync(500)
+  expect(readUsage).toHaveBeenCalledTimes(2)
+  expect(total()).toBe('¥0.04')
 })
 
 it('总费用不足一元时，费用条仍按占比铺满', async () => {

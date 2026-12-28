@@ -33,7 +33,6 @@ const index = shallowRef(collectionIndex([]))
 const message = ref('')
 const failed = ref(0)
 const day = ref(today())
-const month = ref(billingMonth(new Date()))
 const selected = ref('')
 const current = computed(() => halfKey(day.value))
 const periods = computed(() => halfOptions(current.value, index.value.days))
@@ -100,7 +99,6 @@ async function load(reset = false) {
 let timer: number | undefined
 function refresh() {
   day.value = today()
-  month.value = billingMonth(new Date())
   window.clearTimeout(timer)
   timer = window.setTimeout(() => void load(), 200)
 }
@@ -231,7 +229,7 @@ defineExpose({ refresh })
         :ids="ids"
         :services="config.services"
         :blocked="blocked"
-        :current="month"
+        :current="billingMonth(new Date())"
         @price="emit('price', $event)"
       />
     </div>

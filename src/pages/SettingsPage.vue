@@ -52,6 +52,7 @@ import {
   deleteDomain,
   restoreDomain,
   readUsage,
+  onUsageRecorded,
   dirExists,
   inspectCollection,
   listObsidianVaults,
@@ -485,12 +486,17 @@ async function loadUsage() {
 }
 onMounted(loadUsage)
 let refreshTimer: number | undefined
-function refreshDashboard() {
-  dashboard.value?.refresh()
+function refreshUsage() {
   window.clearTimeout(refreshTimer)
   refreshTimer = window.setTimeout(() => void loadUsage(), 250)
 }
+const stopUsage = onUsageRecorded(refreshUsage)
+function refreshDashboard() {
+  dashboard.value?.refresh()
+  refreshUsage()
+}
 onBeforeUnmount(() => {
+  stopUsage()
   usageRequest++
   window.clearTimeout(refreshTimer)
 })

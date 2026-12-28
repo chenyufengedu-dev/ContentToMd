@@ -535,7 +535,16 @@ export function clearDraft() {
 }
 
 // 费用记录（F14）：usage.jsonl，一次调用一行
-export const appendUsage = (r: UsageRecord) => invoke<void>('usage_append', { line: JSON.stringify(r) })
+// 后台任务也会记账。写入成功后只通知当前窗口重读，避免和正在读取的记录重复相加。
+const usageEvents = new EventTarget()
+export function onUsageRecorded(refresh: () => void) {
+  usageEvents.addEventListener('change', refresh)
+  return () => usageEvents.removeEventListener('change', refresh)
+}
+export async function appendUsage(r: UsageRecord) {
+  await invoke<void>('usage_append', { line: JSON.stringify(r) })
+  usageEvents.dispatchEvent(new Event('change'))
+}
 export const readUsage = async () => parseUsage(await invoke<string>('usage_read'))
 
 // 自绘标题栏用的窗口操作（窗口没有系统标题栏，见 tauri.conf.json 的 decorations）
