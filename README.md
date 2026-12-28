@@ -17,10 +17,10 @@
 
 ## 可以用它做什么
 
-- 把本地教程视频或录音转成 Markdown 笔记，核对转写稿，并手动截取视频中的关键画面。
+- 选取一段视频或录音整理成笔记。转写稿带有时间戳时，点击文字就能回听原声。还可以把相关视频画面插入正文。
 - 提取截图中指定范围的文字，逐张对照原图，确认后保存。
 - 把可提取文字的 PDF 或 Word 文档整理成笔记，保存到 Obsidian 或本地文件夹。
-- 在收藏库里按领域、标签找回笔记，继续标注重点、插图和修改。
+- 按时间、素材类型、领域或标签筛选笔记。搜原文、转写稿或收藏时的想法，点击匹配的句子回到原处。
 
 ## 为什么做它
 
@@ -36,7 +36,7 @@ ContentToMd 想缩短这段距离：**把散落的内容放进来，让 AI 帮�
 - **知识库会自己长结构。** 笔记按领域归档，也能添加标签；没有合适的领域时，AI 会建议新领域，你点头才创建。
 - **核对后才入库。** 原文和笔记并排，改好再存，库里留下的是你确认过的东西。
 - **直接接上 Obsidian。** 笔记是普通 Markdown 加附件，存进 Obsidian 库就能用，可以继续链接、搜索、整理。不用注册 ContentToMd 账号，软件没有自己的服务器，文件永远是你的。
-- **用自己的密钥，按量付费。** 软件免费，AI 服务按用量计费，费用取决于所选模型和素材长度。
+- **AI 服务可选。** 不配置密钥也能收藏文字、图片和文档。设置页可以查看收藏热力图、收藏分布和 AI 调用次数。填写模型单价后，可按月查看预估费用。
 - **提取图片文字。** 框选想保留的范围，提取后逐张对照原图。
 - **手动截取视频画面。** 截图随笔记保存。选择保留原视频后，重开笔记还可以补截。
 - **收藏库里继续编辑。** 按领域、标签筛选和搜索笔记；正文可以标注重点（高亮、下划线或波浪线），插入、粘贴和拖动图片。文件在别处被改过、或有上次没保存的修改时，可以对比两版再决定留哪一版。
@@ -49,8 +49,8 @@ ContentToMd 想缩短这段距离：**把散落的内容放进来，让 AI 帮�
 
    **Mac 第一次打开会被系统拦住**，提示无法验证。点「完成」，然后打开「系统设置」→「隐私与安全性」，往下拉，点「仍要打开」。只需要一次。
 
-2. **配置。** 跟随引导选择收藏库、填写 AI 密钥。[DeepSeek](https://platform.deepseek.com/api_keys) 用于文字和看图，[硅基流动](https://cloud.siliconflow.cn/account/ak) 用于音视频转写：注册登录 → 按需充值 → 创建并复制密钥。也可在设置中配置其他兼容服务。
-3. **整理。** 拖入、粘贴或选择内容，选用要点提炼、原文精修、视觉收藏或提取内容，检查后保存。支持图片、音视频、MD/TXT、可提取文字的 PDF 和 DOCX。
+2. **选择保存位置。** 可以跳过 AI 配置，直接收藏文字、图片和文档。需要 AI 时，在设置中分别选择文字整理、看图理解和语音转写服务。转写可选硅基流动、腾讯云等。测试连接、保存时的验证和实际使用都可能产生费用。
+3. **添加内容。** 拖入文件或粘贴内容，核对后保存。关闭「AI 整理」可在本地保留文字和原图、提取 PDF 和 DOCX 中的文字。处理音视频需开启「AI 整理」，可以先选择片段再开始处理。
 
 **从手机传到电脑。** 苹果手机传到 Mac 用隔空投送；其他情况用微信的文件传输助手（图片选原图）、数据线或网盘，再把文件拖进软件。
 
@@ -58,7 +58,7 @@ ContentToMd 想缩短这段距离：**把散落的内容放进来，让 AI 帮�
 
 ## 数据与隐私
 
-处理时，本次内容、文件名、整理要求和领域、标签名称会发给你配置的 AI 服务；不发送其他笔记正文。密钥只保存在本机：Windows 存在凭据管理器里，Mac 加密后存在软件自己的配置文件夹里。
+本地收藏不会把素材发给 AI。使用 AI 整理时，所选内容、文件名、整理要求和领域、标签名称可能发给配置的服务商。其他笔记的正文和「收藏时的想法」不会发送。密钥只保存在本机：Windows 存在凭据管理器里，Mac 加密后存在软件自己的配置文件夹里。
 
 笔记和附件在你选择的收藏库。软件配置在 Windows 的 `%APPDATA%\ContentToMd\`、Mac 的 `~/Library/Application Support/ContentToMd/`。升级会保留数据。Windows 卸载时保留收藏库，清除软件自身数据和密钥；Mac 把软件移到废纸篓即可，配置文件夹不会自动删除，不再需要时可以手动删掉。
 
@@ -82,7 +82,7 @@ ContentToMd is a desktop tool for Windows and Mac that turns saved content into 
 It supports local video and audio files, screenshots, text-based PDFs, DOCX documents, and Markdown or plain text files.
 Review and edit the generated notes alongside the source before saving them.
 Save notes and attachments directly to an Obsidian vault or a local folder.
-Use your own API keys for compatible AI services, with usage billed by your provider.
+Saving text, images, and documents locally requires no API key. Optional AI services are billed by the provider.
 Full English README: [README.en.md](README.en.md).
 
 ## 许可证

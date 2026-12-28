@@ -1,4 +1,4 @@
 {
-  "windows": { "recommendedBelow": "1.4.0", "requiredBelow": "1.4.0" },
-  "macos": { "recommendedBelow": "1.4.0", "requiredBelow": "1.4.0" }
+  "windows": { "recommendedBelow": "1.5.0", "requiredBelow": "1.4.0" },
+  "macos": { "recommendedBelow": "1.5.0", "requiredBelow": "1.4.0" }
 }

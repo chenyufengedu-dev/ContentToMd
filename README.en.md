@@ -19,10 +19,10 @@ Turn local videos, audio, screenshots, and documents into Markdown notes on Wind
 
 ## What you can do
 
-- Turn local tutorial videos or recordings into Markdown notes, review the transcript, and manually capture key frames from video.
+- Choose a clip from a local video or recording. Click a timestamped transcript to replay the original audio, or insert a related video frame into the note.
 - Extract text from a selected area of a screenshot, review it against the original image, and save it.
 - Turn text-based PDFs or Word documents into notes and save them to Obsidian or a local folder.
-- Find notes in your library by domain or tag, then keep annotating, adding images, and editing.
+- Filter by date, file type, domain, or tag. Search the source text, transcript, or thoughts you saved with a note and click a match to jump to it.
 
 ## Why
 
@@ -38,7 +38,7 @@ ContentToMd shortens that distance: **drop scattered content in, let AI organize
 - **A knowledge base that grows its own structure.** Notes are filed by domain and can carry tags. When no domain fits, AI suggests a new one; it's created only if you approve.
 - **Review before saving.** The source and the note sit side by side. Edit, then save, so everything in your library is something you've checked.
 - **Works directly with Obsidian.** Notes are plain Markdown plus attachments. Save them into an Obsidian vault and keep linking, searching, and organizing. No ContentToMd account, no server of ours; your files stay yours.
-- **Your own API keys, pay as you go.** The app is free. AI service costs depend on the model you choose and the amount of content you process.
+- **Optional AI services.** Save text, images, and documents without an API key. Settings shows a heatmap, a breakdown of your library, and AI usage counts. Enter model prices to see monthly cost estimates.
 - **Extract text from images.** Select the part you want and compare the extracted text with the original image.
 - **Capture key frames from video.** Save frames with your note. Keep the original video if you want to capture more later.
 - **Keep editing in your library.** Filter and search notes by domain and tag. Annotate the text (highlight, underline, or wavy line), and insert, paste, or drag images. If a file was changed elsewhere, or you have unsaved edits from last time, compare the two versions before choosing one.
@@ -51,8 +51,8 @@ ContentToMd shortens that distance: **drop scattered content in, let AI organize
 
    **The first time you open it on a Mac, macOS blocks it** because Apple can't verify it. Click "Done", then open System Settings → Privacy & Security, scroll down, and click "Open Anyway". You only need to do this once.
 
-2. **Set up.** Follow the onboarding to choose a library folder and enter AI keys. [DeepSeek](https://platform.deepseek.com/api_keys) handles text and images; [SiliconFlow](https://cloud.siliconflow.cn/account/ak) handles audio and video transcription: sign up → top up as needed → create and copy a key. Other compatible services can be configured in Settings.
-3. **Organize.** Drag in, paste, or choose content; pick Key Points, Refine Original, Visual Collection, or Extract Content; review and save. Supports images, audio and video, MD/TXT, text-based PDFs, and DOCX.
+2. **Choose a library folder.** Skip AI setup to save text, images, and documents locally. In Settings, you can choose separate services for text, images, and transcription. Transcription options include SiliconFlow and Tencent Cloud. Providers may charge for connection tests, verification when saving settings, and actual use.
+3. **Add content.** Drag in files or paste content, then review and save. With AI off, you can keep text and original images or extract text from PDFs and DOCX files locally. For audio or video, enable AI and optionally select a clip before processing.
 
 **From phone to computer.** From an iPhone to a Mac, use AirDrop. Otherwise use a messaging app (send images in original quality), a USB cable, or cloud storage, then drag the files into the app.
 
@@ -60,7 +60,7 @@ ContentToMd shortens that distance: **drop scattered content in, let AI organize
 
 ## Data and privacy
 
-When processing, the current content, your instructions, and your domain and tag names are sent to the AI service you configured. The text of your other notes is not sent. Keys are stored only on your computer: in Windows Credential Manager on Windows, and encrypted in the app's own settings folder on Mac.
+Saving locally with AI off keeps your material on your computer. When you use AI, your selected content, file name, instructions, domain names, and tags may go to your configured providers. Your thoughts saved with the note and the text of other notes are excluded. Keys are stored only on your computer: in Windows Credential Manager on Windows, and encrypted in the app's own settings folder on Mac.
 
 Notes and attachments live in the library you choose. App settings are in `%APPDATA%\ContentToMd\` on Windows and `~/Library/Application Support/ContentToMd/` on Mac. Upgrading keeps your data. Uninstalling on Windows keeps your library and removes the app's own data and keys. On Mac, move the app to the Trash; the settings folder is not removed automatically, so delete it yourself if you no longer need it.
 
