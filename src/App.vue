@@ -401,6 +401,11 @@ watch(watchedRoot, (root, _old, cleanup) => {
     })
 })
 
+function returnOrganized(path: string) {
+  activeNote.value = undefined
+  noteDirty.value = false
+  void library.value?.returnOrganized(path)
+}
 function closeNote() {
   activeNote.value = undefined
   noteDirty.value = false
@@ -711,11 +716,13 @@ async function markCelebrated() {
           :key="notePath"
           :config="config"
           :path="notePath"
+          :prompts="prompts ?? DEFAULT_PROMPTS"
           :initial-tags="activeNote?.tags"
           :search-target="activeNote?.target"
           :close-notice="closeNotice"
           :before-close="beforeClose"
           @back="closeNote"
+          @organized="returnOrganized"
           @deleted="onNoteDeleted"
           @dirty="(v) => (noteDirty = v)"
           @go-settings="page = 'settings'"
@@ -752,6 +759,7 @@ async function markCelebrated() {
           @edit-prompt="editFailedPrompt"
           @config-changed="(c) => (config = c)"
           @open-note="openSavedNote"
+          @collected="navigate('library')"
           @show="navigate('home')"
           @reveal-for-close="revealCollectForClose"
           @close-cancelled="cancelCollectClose"

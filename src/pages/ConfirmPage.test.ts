@@ -5,6 +5,7 @@ import type { Editor } from '@tiptap/core'
 import type * as TiptapVue from '@tiptap/vue-3'
 import ConfirmPage, { type EditInfo } from './ConfirmPage.vue'
 import { defaultConfig } from '../core/config'
+import * as pipeline from '../core/pipeline'
 import type { Job, JobImage } from '../core/pipeline'
 import { parseNoteBody, type NoteImage } from '../core/note'
 import { fromDraft, toDraft } from '../core/draft'
@@ -52,6 +53,8 @@ vi.mock('@tiptap/vue-3', async (importOriginal) => {
   }
 })
 vi.mock('../shell/tauri', () => ({
+  httpFetch: vi.fn(),
+  appendUsage: vi.fn(),
   ensureSubfolder: vi.fn().mockResolvedValue(undefined),
   openLink: vi.fn(),
   readCover: vi.fn(),
@@ -1248,6 +1251,14 @@ it('提取内容的视频确认页只显示口播稿和属性信息，不再显�
   expect(view.root.textContent).not.toContain('原文对照')
   expect(view.root.textContent).not.toContain('原图对照')
   expect(view.editor.getText()).toContain('大家好，今天讲三个重点。')
+})
+it('首次裁剪本地收藏图片后原图仍可用', async () => {
+  const view = await mount('正文', true, picture(), undefined, undefined, '', '本地收藏', '图片')
+  await cropFirst(view.root)
+  vi.mocked(saveNote).mockResolvedValue('为人处世/旧标题.md')
+  view.save.click()
+  await view.flush()
+  expect(decodeURIComponent(vi.mocked(saveNote).mock.calls[0][4])).toContain('../附件/原图.png')
 })
 it('编辑页仅裁剪图片也触发待保存，另存附件并同步正文与封面，旧附件由保存入口清理', async () => {
   const pictures = picture()
@@ -2983,4 +2994,129 @@ it('源码模式选中具体字符，迟到的图片不拉回用户主动滚动�
   await v.flush()
   expect(paper.scrollTop).toBe(410)
   expect(v.dirty).not.toHaveBeenCalledWith(true)
+})
+
+it('本地笔记只发当前正文，先对照，撤销恢复手改标题，最后才更新同一篇笔记', async () => {
+  const page = await mount('会议正文', true, undefined, undefined, undefined, '', '本地收藏')
+  page.config.services.text.apiKey = 'isolated-test'
+  await page.setTitle('手改标题')
+  const run = vi.spyOn(pipeline, 'runJob').mockImplementation(async (job) => {
+    expect(job.transcript).toBe('会议正文')
+    job.draft = { ...page.job.draft!, title: '会议纪要', body: '整理结果' }
+  })
+  const click = async (label: string) => {
+    const button = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.trim() === label)
+    if (!button) throw new Error('缺少' + label)
+    button.click()
+    await page.flush()
+  }
+  await click('AI 整理')
+  expect(run).not.toHaveBeenCalled()
+  await click('开始整理')
+  expect(page.root.querySelector('.tab[aria-selected=true]')?.textContent).toContain('原笔记')
+  expect(page.root.querySelector('.old-note')?.textContent).toContain('手改标题')
+  expect(page.root.querySelector('.reading-bar')?.textContent).toContain('整理结果')
+  expect(page.editor.getText()).toContain('整理结果')
+  await click('应用整理结果')
+  expect(saveNote).not.toHaveBeenCalled()
+  expect(writeAttachment).not.toHaveBeenCalled()
+  await click('撤销整理')
+  expect(page.editor.getText()).toContain('会议正文')
+  expect(page.root.querySelector<HTMLTextAreaElement>('textarea.title')?.value).toBe('手改标题')
+  await click('AI 整理')
+  await click('开始整理')
+  await click('应用整理结果')
+  vi.mocked(saveNote).mockResolvedValue('为人处世/会议纪要.md')
+  page.root.querySelector<HTMLButtonElement>('.action-row .btn-primary')!.click()
+  await page.flush()
+  expect(saveNote).toHaveBeenCalledOnce()
+  const call = vi.mocked(saveNote).mock.calls[0]
+  expect(call[1]).toBe('为人处世/旧标题.md')
+  expect(call[4]).toContain('整理结果')
+  expect(call[4]).toContain('mode: 要点提炼')
+  expect(call[5]).toBe('打开时完整文件')
+  expect(writeNote).not.toHaveBeenCalled()
+  expect(writeAttachment).toHaveBeenCalledOnce()
+  // 保存成功后仍留在编辑页时，下一次手改不能退回本地收藏。
+  await page.setTitle('会议纪要（补记）')
+  page.root.querySelector<HTMLButtonElement>('.action-row .btn-primary')!.click()
+  await page.flush()
+  expect(vi.mocked(saveNote).mock.calls[1][4]).toContain('mode: 要点提炼')
+  expect(writeAttachment).toHaveBeenCalledOnce()
+})
+
+it('恢复整理前附件时，整理后才添加的文件不会混入原笔记', async () => {
+  const view = await mount('手改正文', true, undefined, undefined, undefined, '', '本地收藏')
+  view.config.services.text.apiKey = 'isolated-test'
+  vi.spyOn(pipeline, 'runJob').mockImplementation(async (job) => {
+    job.draft = { ...view.job.draft!, title: '生成的标题', body: '新稿' }
+  })
+  async function add(name: string) {
+    const input = view.root.querySelector<HTMLInputElement>('.attachment-heading input')!
+    Object.defineProperty(input, 'files', { value: [new File(['内容'], name)], configurable: true })
+    input.dispatchEvent(new Event('change'))
+    await view.flush()
+  }
+  async function click(label: string, selector = 'button') {
+    const button = Array.from(document.querySelectorAll<HTMLButtonElement>(selector)).find(
+      (b) => b.textContent?.trim() === label,
+    )
+    if (!button) throw new Error('缺少' + label)
+    button.click()
+    await view.flush()
+  }
+  await add('原附件.docx')
+  await click('AI 整理')
+  await click('开始整理')
+  await click('应用整理结果')
+  await add('新附件.pdf')
+  await new Promise((r) => setTimeout(r, 850))
+  const [record, media] = vi.mocked(saveEditRecovery).mock.calls.at(-1)!
+  const recovered = NoteRecoverySchema.parse(record)
+  app.unmount()
+  const reopened = await mount(
+    '手改正文',
+    true,
+    undefined,
+    recovered,
+    undefined,
+    '',
+    '本地收藏',
+    '文字',
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    media,
+  )
+  await reopened.flush()
+  expect(reopened.root.querySelector('.note-attachments')?.children.length).toBe(2)
+  await click('撤销整理')
+  if (document.querySelector('[role=alertdialog]')) await click('撤销整理', '[role=alertdialog] button')
+  expect(reopened.editor.getText()).toBe('手改正文')
+  expect(reopened.root.textContent).toContain('原附件.docx')
+  expect(reopened.root.textContent).not.toContain('新附件.pdf')
+})
+
+it('重新整理保留原文中引用的本地图片、插图和附件，不复制代码里的示例', async () => {
+  const page = await mount(
+    '记录\n\n![插图](../附件/图.png)\n\n[计划](<../附件/安排.pdf>)\n\n`![示例](../附件/示例.png)`',
+    true,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '本地收藏',
+  )
+  page.config.services.text.apiKey = 'isolated-test'
+  vi.spyOn(pipeline, 'runJob').mockImplementation(async (job) => {
+    job.draft = { ...page.job.draft!, body: '要点' }
+  })
+  page.root.querySelector<HTMLButtonElement>('.organize')!.click()
+  await page.flush()
+  document.querySelector<HTMLButtonElement>('.organize-pop .primary')!.click()
+  await page.flush()
+  expect(page.editor.getMarkdown()).toContain('图.png')
+  expect(page.editor.getMarkdown()).toContain('安排.pdf')
+  expect(page.editor.getMarkdown()).not.toContain('示例.png')
 })

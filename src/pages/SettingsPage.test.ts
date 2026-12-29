@@ -805,6 +805,10 @@ it.each([undefined, 'Arial'])('撤销字体修改后恢复已保存的字体 %s'
 })
 
 it('正文标注可预览、取消和撤销，保存样式时保留旧颜色', async () => {
+  // 弹窗捕获点击后，Vue 会忽略时间戳不晚于按钮绑定时间的事件。给连续操作各自的时间。
+  let now = Date.now()
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => ++now)
+  onTestFinished(() => clock.mockRestore())
   const { root, vm } = await mount(undefined, (config) => {
     config.highlightColor = 'blue'
     config.annotationColor = '#bb5577'

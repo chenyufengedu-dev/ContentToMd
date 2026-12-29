@@ -255,18 +255,36 @@ it('手动关闭后收起 AI 选项与耗时，切回恢复要求，重开记住
 it.each([
   ['mp4', '视频'],
   ['mp3', '音频'],
-])('关闭 AI 放入 %s 时保留文件并拦住按钮和快捷键', async (ext, type) => {
+])('关闭 AI 时保留 %s 完整原文件，下一步不转写，保存才写入附件', async (ext, type) => {
   const { root, pick, goSettings } = await mount(true, false)
   pick('访谈.' + ext)
   await flush()
-  expect(root.textContent).toContain('整理' + type + '需要开启 AI 整理。')
-  expect(startButton(root).disabled).toBe(true)
+  expect(root.textContent).toContain('将完整' + type + '保存到收藏库附件中')
+  expect(startButton(root).disabled).toBe(false)
   primaryKey('Enter')
   await flush()
-  expect(root.querySelector('[role=alertdialog]')).toBeNull()
+  expect(root.querySelector('[role=alertdialog]')).not.toBeNull()
+  clickButton(root, '继续收藏')
+  await flush()
+  const job = vi.mocked(saveDraft).mock.calls[0][0]
+  expect(job).toMatchObject({ mode: '本地收藏', type, steps: [], fileName: '访谈.' + ext, mediaIdentity: { size: 0 } })
+  expect(root.querySelector('.media-summary')?.textContent).toContain('访谈.' + ext)
+  expect(writeAttachment).not.toHaveBeenCalled()
   expect(goSettings).not.toHaveBeenCalled()
-  expect(saveDraft).not.toHaveBeenCalled()
+  const path = '附件/2026-12/访谈-原' + type + '.' + ext
+  vi.mocked(writeAttachment).mockResolvedValueOnce(path)
+  root.querySelector<HTMLButtonElement>('.action-row .btn-primary')!.click()
+  await vi.waitFor(() => expect(writeNote).toHaveBeenCalledOnce())
+  expect(vi.mocked(writeAttachment).mock.calls[0][3]).toMatchObject({ name: '访谈.' + ext })
+  expect(vi.mocked(writeNote).mock.calls[0][3]).toContain('../' + path)
   expect(runJob).not.toHaveBeenCalled()
+  expect(httpFetch).not.toHaveBeenCalled()
+})
+
+it.each(['mp4', 'mp3'])('本地放入 %s 再切换 AI 后保留文件和缺配置入口', async (ext) => {
+  const { root, pick, goSettings } = await mount(true, false)
+  pick('访谈.' + ext)
+  await flush()
   aiSwitch(root).click()
   await flush()
   expect(root.querySelector('.item-name')?.textContent).toBe('访谈.' + ext)
@@ -424,6 +442,12 @@ it('本地收藏 Markdown 沿用缺图提示，重开草稿也不自动使用 AI
   clickButton(again.root, '继续')
   await flush()
   expect(again.root.querySelector<HTMLTextAreaElement>('textarea.title')?.value).toBe('课堂')
+  clickButton(again.root, '返回修改')
+  await flush()
+  clickButton(again.root, '放弃并返回')
+  await flush()
+  expect(again.root.textContent).toContain('4 字')
+  expect(startButton(again.root).disabled).toBe(false)
   expect(runJob).not.toHaveBeenCalled()
 })
 it('隐藏页有未处理内容时，先请求App显示新增页，再显示关闭询问', async () => {

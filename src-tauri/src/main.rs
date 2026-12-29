@@ -1916,6 +1916,9 @@ struct NoteFile {
     cover: String,
     transcript: String,
     video: String,
+    audio: String,
+    media_size: Option<u64>,
+    media_range: Option<serde_json::Value>,
     extra: String,
     property_issues: Vec<String>,
     content: String,
@@ -1953,11 +1956,17 @@ struct NoteHead {
     cover: String,
     #[serde(default)]
     video: String,
+    #[serde(default, rename = "contenttomd_audio")]
+    audio: String,
+    #[serde(default, rename = "contenttomd_range")]
+    media_range: Option<serde_json::Value>,
     #[serde(default)]
     transcript: String,
 }
 
-const KNOWN_KEYS: [&str; 16] = [
+const KNOWN_KEYS: [&str; 18] = [
+    "contenttomd_audio",
+    "contenttomd_range",
     "collection_thought",
     "transcript",
     "video",
@@ -2052,6 +2061,19 @@ fn read_note_at(root: &std::path::Path, rel: &str) -> Result<NoteFile, String> {
         .and_then(|metadata| metadata.modified().ok())
         .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
         .and_then(|duration| u64::try_from(duration.as_millis()).ok());
+    let media = if note.kind == "音频" {
+        &note.audio
+    } else {
+        &note.video
+    };
+    if !media.is_empty() {
+        let rel = media.trim_start_matches("../").trim_start_matches("./");
+        note.media_size = attachment_path(&root.to_string_lossy(), rel)
+            .ok()
+            .and_then(|p| fs::metadata(p).ok())
+            .filter(|m| m.is_file())
+            .map(|m| m.len());
+    }
     note.assets_revision = Some(
         attachment_refs(&note.original_text)
             .iter()
@@ -2099,7 +2121,7 @@ fn parse_note_snapshot(rel: &str, text: String) -> Result<NoteFile, String> {
                     "tags" | "keywords" => value
                         .as_array()
                         .is_some_and(|values| values.iter().all(Value::is_string)),
-                    "schema" | "extract_texts" => continue,
+                    "contenttomd_range" | "schema" | "extract_texts" => continue,
                     _ => value.is_string(),
                 };
                 if !valid {
@@ -2166,6 +2188,9 @@ fn parse_note_snapshot(rel: &str, text: String) -> Result<NoteFile, String> {
         collected_at: head.collected_at,
         cover: head.cover,
         video: head.video,
+        audio: head.audio,
+        media_size: None,
+        media_range: head.media_range,
         transcript: head.transcript,
         extra,
         property_issues,
@@ -2684,7 +2709,7 @@ fn attachment_links(text: &str, markdown: &str) -> Vec<String> {
             .parse::<serde_json::Value>(text.trim_start_matches('\u{feff}'))
         {
             if let Some(props) = parsed.data {
-                for key in ["cover", "video", "transcript"] {
+                for key in ["cover", "video", "transcript", "contenttomd_audio"] {
                     if let Some(link) = props.get(key).and_then(serde_json::Value::as_str) {
                         add(link);
                     }
@@ -5437,6 +5462,16 @@ aliases:
         .unwrap_err()
         .contains("已被其他程序修改"));
         assert_eq!(fs::read_to_string(file).unwrap(), "外部版本");
+    }
+
+    #[test]
+    fn retained_media_and_selection_survive_reopen() {
+        let md = "---\ncontenttomd_audio: ../附件/访谈.m4a\ncontenttomd_range: [2.5, 10]\n---\n"
+            .to_owned();
+        let note = parse_note_snapshot("设计/访谈.md", md.clone()).unwrap();
+        assert_eq!(note.audio, "../附件/访谈.m4a");
+        assert_eq!(note.media_range, Some(serde_json::json!([2.5, 10])));
+        assert!(note_uses_attachment(&md, "附件/访谈.m4a"));
     }
 
     #[test]

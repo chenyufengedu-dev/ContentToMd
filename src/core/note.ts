@@ -1,3 +1,4 @@
+import type { MediaRange } from './audio'
 import { trimMarkdownEnd } from './markdownEnd'
 import { FRAME_LINKS, type FrameLink } from './frameLinks'
 import { MAX_IMAGES, type Rect } from './image'
@@ -341,7 +342,9 @@ export interface OriginalNoteFields {
   collectionThought?: string
   source: string
   cover: string
+  mode?: NoteMode
   video: string
+  audio?: string
   transcript: string
 }
 
@@ -382,6 +385,8 @@ export interface NoteMeta {
   created: string // YYYY-MM-DD
   collectedAt?: string
   video?: string
+  audio?: string
+  mediaRange?: MediaRange
   transcript?: string
   mediaSource?: MediaSource
   legacySpeechNote?: boolean
@@ -507,6 +512,10 @@ function patchFrontmatter(d: NoteDraft, m: NoteMeta): string | null {
 
   const orig = m.originalDraft
   const updates: { key: string; line: string; addIfMissing: boolean }[] = []
+  if (orig.mode && m.mode !== orig.mode)
+    updates.push({ key: 'mode', line: `mode: ${yamlScalar(m.mode)}`, addIfMissing: true })
+  if (m.audio && m.audio !== orig.audio)
+    updates.push({ key: 'contenttomd_audio', line: `contenttomd_audio: ${q(m.audio)}`, addIfMissing: true })
   if (d.title !== orig.title) updates.push({ key: 'title', line: `title: ${q(d.title)}`, addIfMissing: !!d.title })
   if (m.domain !== orig.domain)
     updates.push({ key: 'domain', line: `domain: ${q(m.domain)}`, addIfMissing: !!m.domain })
@@ -685,6 +694,8 @@ export function buildMarkdown(d: NoteDraft, m: NoteMeta, images: NoteImage[] = [
       ...(m.collectedAt ? [`collected_at: ${q(m.collectedAt)}`] : []),
       ...(had('cover', !!m.cover) ? [`cover: ${q(m.cover)}`] : []),
       ...(m.transcript ? [`transcript: ${q(m.transcript)}`] : []),
+      ...(m.audio ? [`contenttomd_audio: ${q(m.audio)}`] : []),
+      ...(m.mediaRange ? [`contenttomd_range: [${m.mediaRange.start}, ${m.mediaRange.end}]`] : []),
       ...(m.video ? [`video: ${q(m.video)}`] : []),
       ...(had('schema') ? ['schema: 1'] : []),
       ...(extra ? [extra] : []),
@@ -742,6 +753,13 @@ const NoteFileSchema = z.object({
   author: z.string().catch(''),
   created: z.string().catch(''),
   video: z.string().catch(''),
+  audio: z.string().catch(''),
+  mediaSize: z.number().nullish(),
+  mediaRange: z
+    .tuple([z.number(), z.number()])
+    .nullish()
+    .transform((r) => (r ? { start: r[0], end: r[1] } : undefined))
+    .catch({ start: -1, end: -1 }),
   transcript: z.string().catch(''),
   cover: z.string().catch(''),
   extra: z.string().catch(''),
@@ -773,6 +791,7 @@ export function parseNoteFile(raw: unknown) {
   const appNote = !!splitFrontmatter(f.originalText)?.lines.some((line) => /^schema:\s*1\s*$/.test(line))
   return {
     ...f,
+    appNote,
     title: appNote ? noteTitle(f.title, f.stem) : f.title,
     kind: SOURCE_TYPES.find((t) => t === f.kind) ?? ('文字' as SourceType),
     mode: NOTE_MODES.find((m) => m === f.mode) ?? ('要点提炼' as NoteMode),

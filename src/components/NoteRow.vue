@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import NoteDate from './NoteDate.vue'
 // 收藏库页列表显示的一行（设计稿：设计稿/收藏库页/状态-列表.webp）：序号；标题、一行摘录、“领域 · 日期”和标签；最右边的缩略图。
 // 鼠标放上去（usePull，和方块卡片同一套弹簧）：像选中了这一条——淡灰底出现，序号、标题、摘录一起放大，
 // “领域 · 日期”那一行往下滑开并淡出，摘录的第二行从左往右一点点写出来占住它的位置，缩略图变清楚并放大，旁边出现 ↗。
@@ -8,7 +9,7 @@ import { vPress } from './pressFeedback'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { animate, motionValue } from 'motion'
 import { ArrowUpRight } from './icons'
-import { cardDate, noteExcerpt, type LibraryNote } from '../core/library'
+import { noteExcerpt, type LibraryNote } from '../core/library'
 import { clamp01, usePull } from './usePull'
 import { useCover } from './useCover'
 import ExcerptText from './ExcerptText.vue'
@@ -41,11 +42,12 @@ const { thumbUrl, blurredUrl } = useCover(
 /** 按抽出程度 p 摆好各部分；只写 transform 和 opacity */
 function apply(p: number) {
   const r = clamp01(p)
+  const movement = props.note.mode === '本地收藏' ? 0 : p
   if (bg.value) bg.value.style.opacity = String(r)
-  if (content.value) content.value.style.transform = `scale(${1 + TEXT_GROW * r})`
+  if (content.value) content.value.style.transform = `scale(${1 + TEXT_GROW * clamp01(movement)})`
   if (metaEl.value) {
-    metaEl.value.style.opacity = String(1 - clamp01(p * 2.5))
-    metaEl.value.style.transform = `translateY(${SLIDE * p}px)`
+    metaEl.value.style.opacity = String(1 - clamp01(movement * 2.5))
+    metaEl.value.style.transform = `translateY(${SLIDE * movement}px)`
   }
   if (thumb.value) thumb.value.style.transform = `scale(${1 + GROW * p})`
   if (sharp.value) sharp.value.style.opacity = String(clamp01((p - 0.1) * 2))
@@ -62,6 +64,10 @@ let lineW = 0
 writing.on('change', (w) => excerptEl.value?.style.setProperty('--write', `${w * lineW}px`))
 function pull(out: boolean) {
   pullRow(out)
+  if (props.note.mode === '本地收藏') {
+    writing.jump(0)
+    return
+  }
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) writing.jump(out ? 1 : 0)
   // 写出来慢一点（0.5 秒），收回快一点
   else animate(writing, out ? 1 : 0, out ? { duration: 0.5, ease: 'easeOut', delay: 0.08 } : { duration: 0.15 })
@@ -85,7 +91,7 @@ onBeforeUnmount(() => {
   writing.destroy()
 })
 // 缩略图是这一行出现后才加载进来的，进来后按当前抽出程度摆一次
-watch(thumbUrl, () => apply(now()), { flush: 'post' })
+watch([thumbUrl, () => props.note.mode], () => apply(now()), { flush: 'post' })
 </script>
 
 <template>
@@ -111,7 +117,7 @@ watch(thumbUrl, () => apply(now()), { flush: 'post' })
             <span ref="excerptEl" class="excerpt"><ExcerptText :parts="excerpt" /></span>
             <span ref="metaEl" class="meta">
               <span class="domain">{{ note.domain }}</span>
-              <span>{{ cardDate(note.created) }}</span>
+              <NoteDate :note="note" />
               <span v-for="t in tags" :key="t">#{{ t }}</span>
             </span>
           </span>

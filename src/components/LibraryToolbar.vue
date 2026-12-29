@@ -5,6 +5,8 @@ import type { SourceType } from '../core/note'
 import { hasPrimaryModifier } from '../shell/platform'
 import {
   CalendarDays,
+  Check,
+  Unorganized,
   FileText,
   Folder,
   Hash,
@@ -22,6 +24,7 @@ import LibraryFilterChip from './LibraryFilterChip.vue'
 const props = defineProps<{ day: string; domain: string | null; tags: string[]; hiddenForNote?: boolean }>()
 const query = defineModel<string>('query', { required: true })
 const period = defineModel<LibraryPeriod>('period', { required: true })
+const localOnly = defineModel<boolean>('localOnly', { default: false })
 const types = defineModel<LibraryKind[]>('types', { required: true })
 const emit = defineEmits<{ removeDomain: []; removeTag: [tag: string]; clear: [] }>()
 
@@ -127,6 +130,15 @@ const chips = computed(() => {
         label: kind,
         remove: () => (types.value = types.value.filter((t) => t !== kind)),
       })
+  if (localOnly.value)
+    items.push({
+      id: 'local',
+      kind: 'local',
+      description: '整理状态',
+      icon: Unorganized,
+      label: '未用 AI 整理',
+      remove: () => (localOnly.value = false),
+    })
   return items
 })
 async function removeChip(index: number) {
@@ -297,11 +309,11 @@ watch(panel, (current, _, cleanup) => {
       ref="trigger"
       v-press
       class="filter-anchor"
-      :class="{ applied: period !== 'all' || types.length }"
+      :class="{ applied: period !== 'all' || types.length || localOnly }"
       aria-label="筛选"
       :aria-expanded="panel === 'filters'"
       :aria-controls="menuId"
-      :title="panel === 'filters' ? '收起筛选' : '按收藏时间和素材类型筛选'"
+      :title="panel === 'filters' ? '收起筛选' : '按收藏时间、素材类型和整理状态筛选'"
       @click="togglePanel('filters')"
     >
       <SlidersHorizontal :size="17" aria-hidden="true" />
@@ -337,6 +349,13 @@ watch(panel, (current, _, cleanup) => {
           </label>
         </div>
       </section>
+      <div class="local-filter">
+        <button v-press type="button" :aria-pressed="localOnly" @click="localOnly = !localOnly">
+          <Unorganized :size="15" aria-hidden="true" />只看未用 AI 整理的笔记<span
+            ><Check v-if="localOnly" :size="13" aria-hidden="true"
+          /></span>
+        </button>
+      </div>
     </div>
     <slot />
   </div>
@@ -515,6 +534,43 @@ watch(panel, (current, _, cleanup) => {
   width: min(100%, var(--library-filter-width));
   line-height: 1.5;
   user-select: none;
+}
+.local-filter {
+  margin-top: var(--sp-4);
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--line);
+}
+.local-filter button {
+  display: flex;
+  width: 100%;
+  height: var(--h-dialog);
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 0 var(--sp-2);
+  font-size: var(--fs-sm);
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--muted);
+  background: none;
+}
+.local-filter button:hover {
+  background: var(--hover);
+}
+.local-filter button[aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.local-filter span {
+  margin-left: auto;
+  display: grid;
+  place-items: center;
+  width: var(--fs-md);
+  height: var(--fs-md);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--sp-1);
+}
+.local-filter [aria-pressed='true'] span {
+  border-color: currentColor;
 }
 .section-heading {
   display: flex;

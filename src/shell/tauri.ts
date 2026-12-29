@@ -113,11 +113,15 @@ export async function readEditRecoveryMedia(record: NoteRecovery, signal?: Abort
   if (!record.pendingAttachments?.length && !record.frames?.length && !record.inlineImages?.length) return media
   const folder = await recoveryMediaPath(record.root, record.path)
   const files = new Map<File, RecoveryAsset>()
+  const byPath = new Map<string, File>()
   async function read(asset: RecoveryAsset) {
+    const cached = byPath.get(asset.path)
+    if (cached) return cached
     try {
       const data = await readVideoAttachment(folder, asset.path, signal)
       const file = new File([data], asset.name, { type: asset.type })
       files.set(file, asset)
+      byPath.set(asset.path, file)
       return file
     } catch {
       throw new Error(`无法恢复「${asset.name}」。你的恢复副本仍保留。`)
@@ -435,6 +439,9 @@ export async function readVideoAttachment(root: string, relPath: string, signal?
   }
   const ext = relPath.split('.').at(-1)?.toLowerCase() ?? ''
   const types: Record<string, string> = {
+    mp3: 'audio/mpeg',
+    m4a: 'audio/mp4',
+    wav: 'audio/wav',
     mp4: 'video/mp4',
     mov: 'video/quicktime',
     webm: 'video/webm',

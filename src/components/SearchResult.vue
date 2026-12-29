@@ -1,7 +1,7 @@
 <script setup lang="ts">
+import NoteDate from './NoteDate.vue'
 import { computed, ref } from 'vue'
 import {
-  cardDate,
   highlightExcerpt,
   previewLines,
   searchHit,
@@ -122,7 +122,7 @@ function locate() {
       <div class="details">
         <div class="who">
           <span>{{ note.domain }}</span
-          ><span v-if="note.created">{{ cardDate(note.created) }}</span>
+          ><NoteDate :note="note" />
         </div>
         <div v-if="note.tags.length" class="topic">
           <span v-for="t in note.tags.slice(0, 3)" :key="t">#{{ t }}</span>
@@ -282,9 +282,7 @@ function locate() {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.who span:last-child {
-  flex: none;
-}
+
 .entry:focus-visible,
 .jump:focus-visible {
   outline: calc(var(--sp-1) / 2) solid var(--accent);

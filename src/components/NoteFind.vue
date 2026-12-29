@@ -221,6 +221,7 @@ defineExpose({ open, close })
     <span class="reading-title"
       ><span v-if="moved">{{ title }}</span></span
     >
+    <slot v-if="!visible" name="status" />
     <button
       v-if="!visible"
       ref="trigger"

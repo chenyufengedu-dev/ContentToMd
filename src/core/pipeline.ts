@@ -143,7 +143,7 @@ export interface Job {
   /** 音视频的补充材料。原文对照、转写时间和转写附件始终只用 transcript。 */
   supplement?: string
   /** 收起或切到提取内容时的本地输入，不进入模型或成品。 */
-  postDraft?: { text: string; enabled: boolean }
+  postDraft?: { text: string; enabled: boolean; name?: string }
   /** 各音频段在完整转写中的起始位置，不重复保存原文。 */
   transcriptOffsets?: number[]
   timing?: Cue[]
@@ -719,7 +719,7 @@ function keepImported({ imported, draft }: Job) {
 /** 本地收藏直接生成可编辑的草稿。没有识别选区、压缩或待执行的 AI 步骤。 */
 export function localCollection(input: {
   fileName: string
-  type: '文字' | '文档' | '图片'
+  type: SourceType
   text: string
   pictures?: File[]
   imported?: ImportedFacts

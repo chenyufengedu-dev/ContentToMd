@@ -84,6 +84,10 @@ export const ChevronRight = icon(
 export const ArrowUpRight = icon('ArrowUpRight', '<g class="a shoot"><path d="M5 13L13 5M6.5 5H13v6.5"/></g>')
 export const Minus = icon('Minus', '<path d="M4.5 9h9"/>')
 export const Square = icon('Square', '<rect x="4" y="4" width="10" height="10" rx="2.5"/>')
+export const Unorganized = icon(
+  'Unorganized',
+  '<path stroke-width="1.55" d="M2 2l14 14M7.2 4.7l.45-1.83q.15-.7.66-.7t.68.7l.74 2.84q.38 1.56 1.99 1.97l2.7.72q.69.16.69.66t-.69.7l-1.69.42M10 12.7l-.95 3.23q-.15.55-.68.55t-.68-.55l-.82-3.1q-.39-1.64-2.02-2L1.93 10q-.61-.15-.61-.69t.61-.69l3.36-.96M13.9 1.25v3.5M12.15 3h3.5"/>',
+)
 export const Check = icon('Check', '<path class="check-mark" pathLength="1" d="M4.25 9.5l3.25 3.25 6.25-7.5"/>')
 export const Circle = icon('Circle', '<circle cx="9" cy="9" r="7"/>')
 export const Undo2 = icon(

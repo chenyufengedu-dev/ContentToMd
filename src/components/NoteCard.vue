@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import NoteDate from './NoteDate.vue'
 // 收藏库页的方块卡片（设计稿：设计稿/收藏库页/基准.webp）：像一份存起来的文档，鼠标放上去就“抽出来”一点。
 // 外面一圈粗边框；里面两层：下层是封面图或正文，平时是模糊的；
 // 上层是左上角带梯形标签的白色一整块，标签里是序号，下面标题和三行正文摘录；领域 · 日期和标签在卡片底部。
@@ -11,7 +12,7 @@
 import { vPress } from './pressFeedback'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ArrowUpRight } from './icons'
-import { cardDate, noteExcerpt, previewLines, type LibraryNote } from '../core/library'
+import { noteExcerpt, previewLines, type LibraryNote } from '../core/library'
 import { NOTE_TAB as tab, NOTE_TAB_HEIGHT as TAB_H } from './tabShape'
 import { clamp01, usePull } from './usePull'
 import { useCover } from './useCover'
@@ -22,7 +23,7 @@ const emit = defineEmits<{ open: [] }>()
 
 const MAX_TAGS = 3
 const num = computed(() => String(props.index + 1).padStart(2, '0'))
-const date = computed(() => cardDate(props.note.created))
+const marked = computed(() => props.note.mode === '本地收藏')
 const tags = computed(() => props.note.tags.slice(0, MAX_TAGS))
 /** 上层标题下面的三行正文（第一行通常是“这条讲什么”） */
 const excerpt = computed(() => noteExcerpt(props.note.body, props.query ?? ''))
@@ -56,7 +57,7 @@ function apply(p: number) {
   // 预览窗口随纸面移动，里面的封面反向平移，保持原来的取景位置。
   if (back.value) back.value.style.transform = `translateY(${-offset}px)`
   if (excerptEl.value) excerptEl.value.style.opacity = String(clamp01(1 - p * 3))
-  if (tagsEl.value) tagsEl.value.style.opacity = String(clamp01(1 - (p - 0.1) * 3))
+  if (tagsEl.value) tagsEl.value.style.opacity = String(marked.value ? 1 : clamp01(1 - (p - 0.1) * 3))
   if (foot.value) foot.value.style.transform = `translateY(${p * shift}px)`
   if (sharp.value) {
     sharp.value.style.opacity = String(clamp01((p - 0.1) * 2))
@@ -82,7 +83,10 @@ function fitExcerpt() {
 function measure() {
   fitExcerpt()
   move = (clipEl.value?.clientHeight ?? 0) * MOVE
-  shift = tagsEl.value ? tagsEl.value.offsetHeight + 4 : 0
+  if (marked.value && foot.value && front.value && excerptEl.value) {
+    move = Math.min(move, Math.max(0, foot.value.offsetTop - front.value.offsetTop - excerptEl.value.offsetTop - 4))
+  }
+  shift = !marked.value && tagsEl.value ? tagsEl.value.offsetHeight + 4 : 0
   apply(now())
 }
 onMounted(() => {
@@ -93,7 +97,7 @@ onMounted(() => {
 onBeforeUnmount(() => sizer?.disconnect())
 // 封面图是卡片出现后才加载进来的，进来后按当前抽出程度摆一次（不然清楚的那张会一直盖在模糊图上面）
 watch(thumbUrl, () => apply(now()), { flush: 'post' })
-watch(() => [props.note.title, excerpt.value, tags.value.length], measure, { flush: 'post' })
+watch(() => [props.note.title, marked.value, excerpt.value, tags.value.length], measure, { flush: 'post' })
 </script>
 
 <template>
@@ -140,7 +144,7 @@ watch(() => [props.note.title, excerpt.value, tags.value.length], measure, { flu
       <span ref="foot" class="foot">
         <span class="meta">
           <span v-if="note.domain">{{ note.domain }}</span>
-          <span v-if="date">{{ date }}</span>
+          <NoteDate :note="note" />
         </span>
         <span v-if="tags.length" ref="tagsEl" class="tags">
           <span v-for="t in tags" :key="t">#{{ t }}</span>
@@ -332,14 +336,12 @@ watch(() => [props.note.title, excerpt.value, tags.value.length], measure, { flu
   white-space: nowrap;
   overflow: hidden;
 }
-.meta span:first-child {
+.meta > span:not(:last-child) {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.meta span:last-child {
-  flex: none;
-}
+
 /* 只露出一行；放不下的标签换到第二行，整个藏起来，不切断文字 */
 .tags {
   display: flex;

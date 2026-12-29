@@ -71,6 +71,7 @@ export interface LibraryFilter {
   tags: string[]
   range?: LibraryRange
   types?: LibraryKind[]
+  localOnly?: boolean
   query: string
 }
 
@@ -183,6 +184,7 @@ export function filterNotes(
   const inTitle = new Set<LibraryNote>()
   return notes
     .filter((n) => {
+      if (f.localOnly && n.mode !== '本地收藏') return false
       if (f.domain !== null && n.domain !== f.domain) return false
       if (f.types?.length && !f.types.includes(n.kind ?? UNKNOWN_KIND)) return false
       if (f.range && (n.created < f.range.start || n.created > f.range.end || !validDay(n.created))) return false

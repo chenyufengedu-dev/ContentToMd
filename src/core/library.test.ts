@@ -398,3 +398,17 @@ describe('收藏库匹配位置', () => {
     expect(searchHit({ ...pics, body: pics.body + '### 第 3 张\n\n日落时间' }, '日落')?.image).toBeUndefined()
   })
 })
+
+it('仅本地收藏可与搜索和素材类型叠加，不猜测导入或缺少整理方式的笔记', () => {
+  const local = note({ path: '其他/口述历史.md', title: '口述历史', kind: '音频', mode: '本地收藏' })
+  const notes = [
+    local,
+    { ...local, mode: undefined },
+    note({ ...local, mode: '导入笔记' }),
+    note({ ...local, mode: '原文精修' }),
+    note({ ...local, kind: '文字' }),
+  ]
+  expect(filterNotes(notes, { localOnly: true, tags: [], domain: null, query: '口述', types: ['音频'] })).toEqual([
+    local,
+  ])
+})

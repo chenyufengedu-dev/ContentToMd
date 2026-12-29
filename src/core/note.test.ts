@@ -257,6 +257,18 @@ describe('buildMarkdown', () => {
     cover: '',
   }
 
+  it('应用 AI 结果只更新整理方式和原文，保留自定义字段与注释', () => {
+    const originalText = '---\nmode: 本地收藏 # 整理方式\naliases: [讲座]\n---\n原稿'
+    const md = buildMarkdown(draft, {
+      ...meta,
+      originalText,
+      originalDraft: { ...draft, ...meta, mode: '本地收藏', video: '', transcript: '' },
+      transcript: '../附件/讲座.txt',
+    })
+    expect(md).toContain('mode: 要点提炼 # 整理方式')
+    expect(md).toContain('aliases: [讲座]')
+    expect(md).toContain('transcript: "../附件/讲座.txt"')
+  })
   it('外部笔记没有日期时不写入空日期字段', () => {
     expect(buildMarkdown(draft, { ...meta, created: '' })).not.toMatch(/^created:/m)
   })

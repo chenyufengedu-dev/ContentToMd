@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef, useId, watch } from 'vue'
-import { cueTime, formatDuration, spanLabel, type MediaRange } from '../core/audio'
+import { waveformOutline, cueTime, formatDuration, spanLabel, type MediaRange } from '../core/audio'
 import { previewVideoFrames } from '../core/videoFrames'
 import { Pause, Play, Volume, VolumeMute } from './icons'
 import { vPress } from './pressFeedback'
@@ -67,41 +67,7 @@ async function preview(signal: AbortSignal) {
   }
 }
 
-// 合并同一像素覆盖的采样，外层保留瞬时峰值，内层表现声音强弱。拖动只改变渐变边界。
-const outline = computed(() => {
-  const data = wave.value
-  if (!data) return
-  const bins = data.length / 3
-  const n = Math.min(bins, Math.round(width.value * 2))
-  if (n < 2) return
-  const upper: string[] = [],
-    lower: string[] = [],
-    body: string[] = [],
-    base: string[] = []
-  for (let i = 0; i < n; i++) {
-    const from = Math.floor((i * bins) / n),
-      to = Math.floor(((i + 1) * bins) / n)
-    let high = 0,
-      low = 0,
-      power = 0
-    for (let j = from * 3; j < to * 3; j += 3) {
-      high = Math.max(high, data[j])
-      low = Math.max(low, data[j + 1])
-      power += data[j + 2] ** 2
-    }
-    const energy = Math.sqrt(power / (to - from)) * 1.53
-    const point = (value: number) => i + ',' + Math.round(value * 1000)
-    upper.push(point(-high))
-    lower.push(point(low))
-    body.push(point(-Math.min(high, energy)))
-    base.push(point(Math.min(low, energy)))
-  }
-  return {
-    box: '0 -1160 ' + (n - 1) + ' 2320',
-    peaks: upper.concat(lower.reverse()).join(' '),
-    energy: body.concat(base.reverse()).join(' '),
-  }
-})
+const outline = computed(() => waveformOutline(wave.value, width.value))
 
 let raf = 0
 let timer = 0

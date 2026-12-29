@@ -1,6 +1,20 @@
 <script setup lang="ts">
+import OrganizeMenu from '../components/OrganizeMenu.vue'
+import MediaSummary from '../components/MediaSummary.vue'
+import { mediaSize, type OrganizeSource } from '../core/organize'
+import type { Organization } from '../core/noteRecovery'
+import { EditorState } from '@tiptap/pm/state'
+import { Editor } from '@tiptap/vue-3'
 import { vPress } from '../components/pressFeedback'
-import { formatDuration, playbackTime, cueTime, rangeLabel } from '../core/audio'
+import {
+  waveformEnvelope,
+  waveformOutline,
+  decodeTo16kMono,
+  formatDuration,
+  playbackTime,
+  cueTime,
+  rangeLabel,
+} from '../core/audio'
 import { currentRow, transcriptRows } from '../core/transcript'
 import { captureReference, frameSeconds, previewVideoFrames } from '../core/videoFrames'
 import { FRAME_LINKS, verifiedFrameLinks } from '../core/frameLinks'
@@ -49,7 +63,7 @@ import {
   originalArea,
   type SearchTarget,
 } from '../core/library'
-import { isLocalPath } from '../core/importNote'
+import { isLocalPath, keepBodyAttachments } from '../core/importNote'
 import {
   buildMarkdown,
   INLINE_IMAGE_FILE_PREFIX,
@@ -59,6 +73,7 @@ import {
   numberedNote,
   today,
   type NoteDraft,
+  type Prompts,
   type NoteImage,
   type NoteMeta,
 } from '../core/note'
@@ -111,6 +126,8 @@ import { dismiss, toast } from '../components/useToast'
 
 /** 打开已有笔记修改（F22）：和确认页是同一个界面，保存时改原来的文件，不是新建 */
 export interface EditInfo {
+  mediaSize?: number | null
+  appNote?: boolean
   attachments?: string[]
   /** 打开时的完整文件，保存前用于检查外部修改 */
   originalText: string
@@ -133,6 +150,7 @@ export interface EditInfo {
 const props = withDefaults(
   defineProps<{
     config: Config
+    prompts?: Prompts
     job: Job
     videoFile?: File
     audioFile?: File
@@ -146,6 +164,7 @@ const props = withDefaults(
     recoveryPaused?: boolean
   }>(),
   {
+    prompts: undefined,
     active: true,
     edit: undefined,
     searchTarget: undefined,
@@ -173,6 +192,7 @@ const emit = defineEmits<{
   sourceChanged: [string]
   configChanged: [Config]
   updated: [string, string]
+  organized: [string]
   fileConflict: []
   /** 撤销期内保存：等于确认用刚打开的版本 */
   acceptVersion: []
@@ -196,7 +216,21 @@ const form = reactive({
 })
 const created = props.edit?.meta.created || today()
 // 编辑旧笔记时，转写附件和用户手动截取的图片都不能证明当初分析了哪些材料。
-const mediaSource = computed(() => (props.edit ? props.edit.meta.mediaSource : jobMediaSource(props.job)))
+const organization = ref<Organization>()
+const organizing = ref(false)
+const reviewing = computed(() => !!organization.value && !organization.value.applied)
+const oldTab = ref(false)
+// 保存副本、部分成功或保存时仍有输入时，编辑器会继续使用刚写入的版本。
+const savedOrganization = ref<Pick<Organization, 'mode' | 'mediaSource' | 'original'>>()
+const activeOrganization = computed(() => organization.value ?? savedOrganization.value)
+const noteMode = computed(() => activeOrganization.value?.mode ?? props.job.mode)
+const mediaSource = computed(() =>
+  activeOrganization.value
+    ? activeOrganization.value.mediaSource
+    : props.edit
+      ? props.edit.meta.mediaSource
+      : jobMediaSource(props.job),
+)
 const attachmentPicker = ref<HTMLInputElement>()
 const inlineImagePicker = ref<HTMLInputElement>()
 const inlineImages = new Map<string, { file: File; stored?: string; frame?: number }>(
@@ -288,13 +322,27 @@ const hasAssociations = frameLinks.length > 0
 let originalFrames: LocatedFrame[] = []
 const keepPlayer = mediaPreview || hasAssociations
 /** 提取内容：图片显示原图对照；视频只显示口播稿，不出现原图对照 */
-const extracting = computed(() => props.job.mode === '提取内容')
-const imageCompare = computed(() => extracting.value && comparisonImages.value.length > 0)
+const extracting = computed(() => noteMode.value === '提取内容')
+const savedOriginal = computed(() => savedOrganization.value?.original || transcript)
+const contrastText = computed(() => organization.value?.original || savedOriginal.value)
+// 第一次整理时「原笔记」已包含当前正文或原图，不重复显示相同的对照。
+const firstReview = computed(() => !!organization.value && !savedOrganization.value && props.job.mode === '本地收藏')
+const imageCompare = computed(
+  () =>
+    !firstReview.value &&
+    (extracting.value || (props.edit && noteMode.value !== '本地收藏')) &&
+    comparisonImages.value.length > 0,
+)
 // 提取内容可以临时对照原稿，但保存时仍只保留用户确认的正文。
 const keepTranscript = computed(
   () => !extracting.value && props.job.mode !== '导入笔记' && !!transcript && !imageCompare.value,
 )
-const textCompare = computed(() => mediaPreview || keepTranscript.value)
+const textCompare = computed(
+  () =>
+    mediaPreview ||
+    keepTranscript.value ||
+    (!!props.edit && !!contrastText.value && !imageCompare.value && (!firstReview.value || isMedia.value)),
+)
 const imageTexts = computed(() => props.job.draft?.image_texts ?? [])
 const alignedImages = computed(() => imageTexts.value.length === pics.length)
 const missingImages = computed(() =>
@@ -529,6 +577,7 @@ function releaseVideoPlayer() {
 }
 
 function switchFromVideo(compare: boolean) {
+  oldTab.value = false
   if (!keepPlayer) releaseVideoPlayer()
   videoPanel.value = false
   setComparing(compare)
@@ -545,6 +594,7 @@ function confirmVideoSave() {
 }
 
 async function showVideo() {
+  oldTab.value = false
   setComparing(false)
   videoPanel.value = true
   const edit = props.edit
@@ -667,6 +717,7 @@ let savedCrops = pics.map((p) => (p.crop ? { ...p.crop } : null))
 let savedCover = props.edit?.meta.cover ?? ''
 let savedTranscript = props.edit?.meta.transcript
 const savedVideo = ref(props.edit?.meta.video)
+const savedAudio = ref(props.edit?.meta.audio)
 let savedFileContent = props.edit?.originalText ?? ''
 let savedFrontmatterText = props.edit?.meta.originalText
 let savedFrontmatterDraft = props.edit?.meta.originalDraft
@@ -1247,6 +1298,253 @@ function needsSource(body: string) {
   })
   return source
 }
+// 整理始终使用独立任务。原文、附件和属性不从模型生成的正文反推。
+const localFile = computed(() =>
+  !props.edit && props.job.mode === '本地收藏' ? (props.audioFile ?? props.videoFile) : undefined,
+)
+const cachedSpeech = ref('')
+const isMedia = computed(() => props.job.type === '视频' || props.job.type === '音频')
+const retainedPath = computed(() => {
+  const e = props.edit
+  if (!e || !isMedia.value || e.mediaSize === null || e.mediaSize === 0) return ''
+  const rel = props.job.type === '视频' ? savedVideo.value : savedAudio.value
+  const path = rel ? resolveAttachment(e.path, rel) : ''
+  return path.startsWith('附件/') ? path : ''
+})
+const mediaName = computed(() => localFile.value?.name ?? retainedPath.value.split('/').at(-1))
+const preview = shallowRef<{ poster?: string; wave?: ReturnType<typeof waveformOutline>; seconds?: number }>({})
+const mediaInfo = computed(() => ({
+  name: mediaName.value,
+  size: localFile.value?.size ?? props.edit?.mediaSize,
+  video: props.job.type === '视频',
+  seconds: props.job.duration ?? preview.value.seconds,
+  ...preview.value,
+}))
+// 预览只在本地生成。打开笔记时不为缩略图整段载入大附件，也不重新转写。
+onMounted(async () => {
+  const file = localFile.value
+  const { size, video } = mediaInfo.value
+  if (!size || !mediaName.value || (!file && (!props.edit?.appNote || size > 30 * 1024 ** 2))) return
+  if (!video && (size > 10 * 1024 ** 2 || (props.job.duration ?? 0) > 600)) return
+  const signal = videoLoading.signal
+  try {
+    const blob = file ?? (await readVideoAttachment(notesRoot(props.config), retainedPath.value, signal))
+    signal.throwIfAborted()
+    if (video) {
+      const url = URL.createObjectURL(blob)
+      try {
+        const time = props.job.mediaRange?.start ?? 0.1
+        await previewVideoFrames(url, [time], signal, (_, poster) => {
+          preview.value = { poster }
+        })
+      } finally {
+        URL.revokeObjectURL(url)
+      }
+    } else {
+      const { samples, duration } = await decodeTo16kMono(await blob.arrayBuffer(), signal)
+      const wave = waveformOutline(await waveformEnvelope(samples, signal, 1200), 600)
+      if (!signal.aborted) preview.value = { wave, seconds: duration }
+    }
+  } catch {
+    // 解不开时保留文件名、大小和原文件，不阻止整理或保存。
+  }
+})
+const organizeSource = computed<OrganizeSource>(() => {
+  const type = props.job.type
+  const local = noteMode.value === '本地收藏'
+  const e = props.edit
+  const trusted = e?.appNote !== false
+  void bodyTick.value
+  const original = trusted && type !== '图片' ? savedOriginal.value || (isMedia.value ? cachedSpeech.value : '') : ''
+  const body = local && !original && (type === '文字' || type === '文档') ? bodyToSave() : ''
+  return {
+    type,
+    local,
+    original,
+    body,
+    images: type === '图片' && trusted ? pics.filter((_, i) => pictureVisible(i)).map((p) => p.file) : [],
+    media: trusted ? retainedPath.value : '',
+    range: props.job.mediaRange,
+  }
+})
+const oldEditor = shallowRef<Editor>()
+watch(
+  () => organization.value?.before,
+  (before, _, cleanup) => {
+    if (!before || needsSource(before.body)) return
+    const preview = new Editor({
+      extensions: editorExtensions(loadInlineImage),
+      content: before.body,
+      contentType: 'markdown',
+      editable: false,
+    })
+    oldEditor.value = preview
+    cleanup(() => {
+      oldEditor.value = undefined
+      preview.destroy()
+    })
+  },
+)
+const revertQuestion = ref(false)
+let generatedSnapshot = ''
+function rememberOrganizationState() {
+  return {
+    editor: editor.value?.view.state,
+    sourceMode: sourceMode.value,
+    blockBaseline,
+    originalBody,
+    originalEditorBody,
+    renamed: renamed.value,
+    name: nameInput.value,
+  }
+}
+let priorState: ReturnType<typeof rememberOrganizationState> | undefined
+// 前后两稿共用恢复目录，同一个 File 只写一次。数组尾部另记原稿引用，撤销时才恢复。
+let priorFiles: RecoveryMedia | undefined
+function frameSnapshot() {
+  return videoFrames.value.map((frame) => {
+    const pic = pics.find((picture) => picture.file === frame.file)
+    return { ...frame, crop: pic?.crop ? { ...pic.crop } : null, displayWidth: pic?.width }
+  })
+}
+function showOldNote() {
+  switchFromVideo(false)
+  oldTab.value = true
+}
+function setDraft(draft: NoteDraft, restore?: typeof priorState) {
+  const e = editor.value
+  if (!e) return
+  hidePasteUndo()
+  hideFrameUndo()
+  const { title, domainId, tags, keywords, summary, body } = draft
+  Object.assign(form, {
+    title,
+    domainId,
+    tags: [...tags],
+    keywords: [...keywords],
+    summary,
+    collectionThought: draft.collectionThought ?? '',
+  })
+  nameInput.value = restore?.name ?? null
+  renamed.value = restore?.renamed ?? false
+  sourceMode.value = restore?.sourceMode ?? needsSource(body)
+  sourceBody.value = body
+  // 分开编辑历史，正文的撤销不能跨过「应用」把旧文塞进新稿。恢复原稿时连同原先的撤销历史一起还原。
+  if (!sourceMode.value) {
+    if (!restore?.editor)
+      e.chain().setMeta('addToHistory', false).setContent(body, { contentType: 'markdown', emitUpdate: false }).run()
+    const view = e.view
+    const state = restore?.editor ?? EditorState.create({ doc: view.state.doc, plugins: view.state.plugins })
+    // Tiptap 的 Vue 适配层在 beforeTransaction 里同步工具栏使用的状态。
+    e.emit('beforeTransaction', { editor: e, transaction: state.tr, nextState: state })
+    view.updateState(state)
+  }
+  e.setEditable(!sourceMode.value, false)
+  blockBaseline = restore ? restore.blockBaseline : sourceMode.value ? null : buildBlockBaseline(e, body)
+  lastBody = undefined
+  originalBody = restore?.originalBody ?? body
+  originalEditorBody = restore?.originalEditorBody ?? editorBody()
+  bodyTick.value++
+  saveError.value = null
+  if (paperEl.value) paperEl.value.scrollTop = 0
+}
+function previewOrganization(result: Job, original: string) {
+  if (!props.edit || !result.draft || props.fileBlocked || result.mode === '导入笔记' || result.mode === '本地收藏')
+    return
+  applySourceLink()
+  const before = { ...d, ...form, tags: [...form.tags], keywords: [...form.keywords], body: bodyToSave() }
+  priorState = rememberOrganizationState()
+  priorFiles = { attachments: [...pendingAttachments.value], frames: frameSnapshot() }
+  const draft = result.draft
+  const local = noteMode.value === '本地收藏'
+  const extra = '\n\n### 补充文字\n\n'
+  const pos = before.body.lastIndexOf(extra)
+  const supplement =
+    isMedia.value || props.job.type === '图片'
+      ? local
+        ? before.body
+        : pos < 0
+          ? ''
+          : before.body.slice(pos + extra.length)
+      : ''
+  organization.value = {
+    mode: result.mode,
+    original,
+    mediaSource: jobMediaSource(result),
+    before,
+    sourceLink: sourceLink.value,
+    applied: false,
+    previous: {
+      attachments: [...savedAttachments.value],
+      removed: [...removedFrames.value],
+      pictures: pics.flatMap((p, i) => {
+        const index = p.noteImageIndex ?? i
+        return index < 0 ? [] : [{ index, width: p.width, crop: p.crop ? { ...p.crop } : null }]
+      }),
+      name: priorState.name,
+      renamed: priorState.renamed,
+      pendingCount: priorFiles.attachments.length,
+      frameCount: priorFiles.frames.length,
+    },
+  }
+  setDraft({
+    ...draft,
+    domainId: before.domainId,
+    collectionThought: before.collectionThought,
+    tags: before.tags.length ? before.tags : draft.tags,
+    keywords: before.keywords.length ? before.keywords : draft.keywords,
+    body: keepBodyAttachments(before.body, supplement.trim() ? draft.body + extra + supplement : draft.body),
+  })
+  generatedSnapshot = snapshot()
+  showOldNote()
+}
+function applyOrganization() {
+  if (!organization.value || titleMissing.value) return
+  organization.value.applied = true
+  switchFromVideo(false)
+}
+function askRevert() {
+  if (snapshot() !== generatedSnapshot) revertQuestion.value = true
+  else revertOrganization()
+}
+function revertOrganization() {
+  const prior = organization.value
+  if (!prior) return
+  revertQuestion.value = false
+  switchFromVideo(false)
+  sourceEdit.value = null
+  sourceLink.value = prior.sourceLink
+  organization.value = undefined
+  setDraft(prior.before, priorState)
+  const previous = prior.previous
+  if (previous && priorFiles) {
+    nameInput.value = previous.name
+    renamed.value = previous.renamed
+    removedFrames.value = [...previous.removed]
+    savedAttachments.value = [...previous.attachments]
+    pendingAttachments.value = priorFiles.attachments
+    for (const [i, p] of pics.entries()) {
+      const saved = previous.pictures.find((item) => item.index === (p.noteImageIndex ?? i))
+      if (saved) {
+        p.width = saved.width
+        p.crop = saved.crop
+      }
+    }
+    videoFrames.value = []
+    for (const frame of priorFiles.frames) {
+      const pic = pics.find((p) => p.file === frame.file)
+      if (!pic) addVideoFrame(frame)
+      else {
+        pic.crop = frame.crop
+        pic.width = frame.displayWidth
+        videoFrames.value.push(frame)
+      }
+    }
+  }
+  priorState = undefined
+  priorFiles = undefined
+  toast('已恢复整理前的笔记')
+}
 // 编辑器读进去再导出的 Markdown 可能和文件里写的有细微差别，所以以刚读好时的为准
 watch(
   editor,
@@ -1287,8 +1585,16 @@ watch(
       if (recovery.sourceLink !== undefined) sourceLink.value = recovery.sourceLink
       if (recovery.savedAttachments) savedAttachments.value = [...recovery.savedAttachments]
       if (recovery.removedFrames) removedFrames.value = [...recovery.removedFrames]
-      pendingAttachments.value = [...(props.recoveryMedia?.attachments ?? [])]
-      for (const frame of props.recoveryMedia?.frames ?? []) addVideoFrame(frame)
+      const attachments = [...(props.recoveryMedia?.attachments ?? [])]
+      const frames = [...(props.recoveryMedia?.frames ?? [])]
+      const previous = recovery.organization?.previous
+      if (previous)
+        priorFiles = {
+          attachments: attachments.splice(attachments.length - previous.pendingCount),
+          frames: frames.splice(frames.length - previous.frameCount),
+        }
+      pendingAttachments.value = attachments
+      for (const frame of frames) addVideoFrame(frame)
       sourceMode.value = needsSource(recovery.draft.body)
       sourceBody.value = recovery.draft.body
       e.setEditable(!sourceMode.value, false)
@@ -1303,6 +1609,11 @@ watch(
       }
       // 外部修改时仍使用恢复副本原先的基线，保存沿用原有冲突拒绝保护。
       savedFileContent = recovery.originalText
+      organization.value = recovery.organization ? { ...recovery.organization } : undefined
+      if (organization.value) {
+        oldTab.value = reviewing.value
+        if (isMedia.value) cachedSpeech.value = organization.value.original
+      }
       bodyTick.value++
     }
   },
@@ -1310,7 +1621,11 @@ watch(
 )
 // 正文每改一次 bodyTick 加一，让这里重新比对（编辑器里的内容本身不是响应式的）
 const dirty = computed(
-  () => !!props.edit && baseline.value !== null && bodyTick.value >= 0 && snapshot() !== baseline.value,
+  () =>
+    !!props.edit &&
+    baseline.value !== null &&
+    bodyTick.value >= 0 &&
+    (!!organization.value || snapshot() !== baseline.value),
 )
 watch(dirty, (v) => emit('dirty', v))
 
@@ -1330,14 +1645,19 @@ function currentMedia() {
     if (image && !pending.some((item) => item.src === src)) pending.push({ src, file: image.file, frame: image.frame })
     return src
   })
+  // 原笔记里的未保存插图也要跟着对照稿恢复。
+  if (organization.value)
+    inlineImageLinks(organization.value.before.body, (src) => {
+      const image = inlineImages.get(src)
+      if (image && !pending.some((item) => item.src === src))
+        pending.push({ src, file: image.file, frame: image.frame })
+      return src
+    })
   return {
     body,
     media: {
       inlineImages: pending.length ? pending : undefined,
-      frames: videoFrames.value.map((frame) => {
-        const pic = pics.find((picture) => picture.file === frame.file)
-        return { ...frame, crop: pic?.crop ? { ...pic.crop } : null, displayWidth: pic?.width }
-      }),
+      frames: frameSnapshot(),
     },
   }
 }
@@ -1359,6 +1679,7 @@ function persistRecovery(): Promise<void> {
           originalText: savedFileContent,
           fileId: props.edit.fileId,
           draft: { ...d, ...form, tags: [...form.tags], keywords: [...form.keywords], body },
+          organization: organization.value,
           domainName: domainName.value,
           sourceLink: sourceLink.value,
           savedAttachments: [...savedAttachments.value],
@@ -1378,8 +1699,9 @@ function persistRecovery(): Promise<void> {
           }),
         },
         {
-          attachments: [...pendingAttachments.value],
           ...media,
+          attachments: [...pendingAttachments.value, ...(priorFiles?.attachments ?? [])],
+          frames: [...media.frames, ...(priorFiles?.frames ?? [])],
         },
       )
     : clearEditRecovery(root, recoveryPath)
@@ -1392,7 +1714,7 @@ function persistRecovery(): Promise<void> {
   })
 }
 watch(
-  () => [bodyTick.value, snapshot()],
+  () => [bodyTick.value, snapshot(), organization.value?.applied],
   () => {
     if (!props.edit || recoveryDiscarded || saving.value || recoveryTimer !== undefined) return
     // 连续输入也定期写检查点，不因每次按键重置计时而一直推迟。
@@ -1500,7 +1822,7 @@ function bodyBlocks(): HTMLElement[] {
   ]
 }
 
-const matcher = computed(() => createSourceMatcher(transcript, mediaPreview ? rows.value : undefined))
+const matcher = computed(() => createSourceMatcher(contrastText.value, mediaPreview ? rows.value : undefined))
 // 没有播放器时，笔记内查找在打开对照之前也需要原句。
 const coverage = shallowRef(mediaPreview ? matchToSource([], '') : matcher.value([]))
 let matchedTick = -1
@@ -1771,6 +2093,7 @@ defineExpose({
   flushDraft,
   discardRecovery,
   saving,
+  organizing,
   saveChanges: () => save(),
   overwriteFile: (expected: string, fileId?: string | null) => save(undefined, false, { expected, fileId }),
   currentDraft: () => ({
@@ -1902,14 +2225,24 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
   }))
   const meta = {
     ...e.meta,
+    ...(activeOrganization.value
+      ? {
+          mode: activeOrganization.value.mode,
+          rawMode: undefined,
+          mediaSource: activeOrganization.value.mediaSource,
+          legacySpeechNote: false,
+        }
+      : {}),
     domain,
     cover: savedCover,
     video: savedVideo.value,
+    audio: savedAudio.value,
     transcript: savedTranscript,
     source: sourceLink.value,
     originalText: savedFrontmatterText,
     originalDraft: savedFrontmatterDraft,
   }
+  let newOriginal = organization.value?.original && !savedOriginal.value ? organization.value.original : ''
   const written: string[] = []
   const folder = folderOf(e.path)
   const oldPrefix = attachmentPrefix(folder)
@@ -1934,7 +2267,7 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
         written.push(rel)
         path = oldPrefix + rel
       }
-      const originalPath = previous.original ?? (imageCompare.value && p.crop ? previous.path : undefined)
+      const originalPath = previous.original ?? (props.job.type === '图片' && p.crop ? previous.path : undefined)
       images[p.index] = {
         ...previous,
         path,
@@ -1969,6 +2302,7 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
       const link = (relative: string) => attachmentLink(e.path, relative, prefix)
       meta.cover = link(meta.cover)
       if (meta.video) meta.video = link(meta.video)
+      if (meta.audio) meta.audio = link(meta.audio)
       if (meta.transcript) meta.transcript = link(meta.transcript)
       images.forEach((image) => {
         if (!image.wiki) {
@@ -1992,10 +2326,17 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
       written.push(rel)
       newInlineImages.set(src, rel)
     }
-    submitted.body = rebaseBodyAttachments(submitted.body, (src) => {
+    const storedLink = (src: string) => {
       const stored = inlineImages.get(src)?.stored ?? newInlineImages.get(src)
       return stored ? `${prefix}${stored}` : src
-    })
+    }
+    submitted.body = rebaseBodyAttachments(submitted.body, storedLink)
+    if (newOriginal) {
+      newOriginal = rebaseBodyAttachments(newOriginal, storedLink)
+      const rel = await writeOriginal(root, today(), title, newOriginal)
+      written.push(rel)
+      meta.transcript = prefix + rel
+    }
     let md = buildMarkdown(submitted, meta, images, attachments)
     // 文件名跟着标题走；标题没改过就不动文件名（笔记可能重名时加过日期，或在 Obsidian 里改过名）
     const keepStem = title === savedTitle.value && !renamed.value
@@ -2038,6 +2379,8 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
       source: meta.source,
       cover: meta.cover,
       video: meta.video ?? '',
+      mode: meta.mode,
+      audio: meta.audio,
       transcript: meta.transcript ?? '',
     }
     const previousRecoveryPath = recoveryPath
@@ -2082,6 +2425,7 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
     savedCrops = submittedCrops
     savedCover = meta.cover
     savedVideo.value = meta.video
+    savedAudio.value = meta.audio
     savedTranscript = meta.transcript
     if (form.title.trim() === title) form.title = submitted.title
     savedTitle.value = submitted.title
@@ -2098,6 +2442,18 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
       baseline.value = JSON.stringify([submitted.title, ...submittedFields.slice(1, -1), false]) + originalEditorBody
     } else {
       originalEditorBody = submittedEditorBody
+    }
+    if (organization.value) {
+      const { mode, mediaSource, original } = organization.value
+      savedOrganization.value = { mode, mediaSource, original: newOriginal || original }
+      organization.value = undefined
+      priorState = undefined
+      priorFiles = undefined
+      if (!dirty.value && !copy && typeof result === 'string') {
+        emit('updated', rel, md)
+        emit('organized', rel)
+        return true
+      }
     }
     // 点完保存告诉用户结果：改了领域就说移到了哪里，改了文件名就说新名字
     toast(
@@ -2139,8 +2495,20 @@ async function appendVideoFrames(root: string, title: string, images: NoteImage[
   }
 }
 
+async function writeOriginal(root: string, date: string, title: string, text: string) {
+  return writeAttachment(
+    root,
+    date.slice(0, 7),
+    `${date}-${cutText(safeFileTitle(title), 20)}-原文.txt`,
+    new Blob([text], { type: 'text/plain' }),
+  )
+}
 async function save(videoChoice?: boolean, copy = false, overwrite?: { expected: string; fileId?: string | null }) {
-  if (saving.value || capturing.value || titleMissing.value || !editor.value) return
+  if (organizing.value || saving.value || capturing.value || titleMissing.value || !editor.value) return
+  if (reviewing.value) {
+    toast('请先应用整理结果，再保存笔记。')
+    return
+  }
   hideFrameUndo()
   if (needsDomain.value) {
     toast('保存位置已变更，请重新选择领域。', { kind: 'error' })
@@ -2152,6 +2520,13 @@ async function save(videoChoice?: boolean, copy = false, overwrite?: { expected:
   if (props.fileBlocked && !copy && !overwrite) {
     emit('fileConflict')
     return
+  }
+  if (!props.edit && props.job.mode === '本地收藏' && (props.job.type === '视频' || props.job.type === '音频')) {
+    if (!props.videoFile && !props.audioFile) {
+      toast('请重新导入原文件。', { kind: 'error' })
+      return
+    }
+    videoChoice = !!props.videoFile
   }
   if (!props.edit && props.videoFile && videoChoice === undefined) {
     if (!videoPlayer.value?.paused) videoPlayer.value?.pause()
@@ -2201,7 +2576,7 @@ async function save(videoChoice?: boolean, copy = false, overwrite?: { expected:
             width: p.width ?? defaultPicWidth(p.crop ?? naturals.value[i]),
             caption: d.image_captions[i] ?? '',
             // AI 估的范围偶尔会裁掉正文，留一份原图，以后能恢复。
-            retainOriginal: !!p.region || !!p.autoCrop || imageCompare.value,
+            retainOriginal: props.job.mode === '本地收藏' || !!p.region || !!p.autoCrop || imageCompare.value,
           },
         ],
   )
@@ -2210,26 +2585,24 @@ async function save(videoChoice?: boolean, copy = false, overwrite?: { expected:
     if (videoFrames.value.length) await appendVideoFrames(root, title, images, written)
     let transcriptPath = ''
     if (keepTranscript.value) {
-      const rel = await writeAttachment(
-        root,
-        created.slice(0, 7),
-        `${created}-${cutText(safeFileTitle(title), 20)}-原文.txt`,
-        new Blob([transcript], { type: 'text/plain' }),
-      )
+      const rel = await writeOriginal(root, created, title, transcript)
       written.push(rel)
       transcriptPath = `../${rel}`
     }
     let video = ''
-    if (videoChoice && props.videoFile) {
-      const ext = /[^.]([.][^.]+)$/.exec(props.videoFile.name)?.[1] ?? ''
+    let audio = ''
+    const retained = videoChoice ? props.videoFile : props.job.mode === '本地收藏' ? props.audioFile : undefined
+    if (retained) {
+      const ext = /[^.]([.][^.]+)$/.exec(retained.name)?.[1] ?? ''
       const rel = await writeAttachment(
         root,
         created.slice(0, 7),
-        `${created}-${cutText(safeFileTitle(title), 20)}-原视频${ext}`,
-        props.videoFile,
+        `${created}-${cutText(safeFileTitle(title), 20)}-原${props.job.type}${ext}`,
+        retained,
       )
       written.push(rel)
-      video = `../${rel}`
+      if (props.audioFile) audio = `../${rel}`
+      else video = `../${rel}`
     }
     const destination = await noteDestination(root, domain)
     // 正文里粘贴、拖入的新图：只写还在用的，链接按笔记所在层级改成真实路径
@@ -2249,6 +2622,7 @@ async function save(videoChoice?: boolean, copy = false, overwrite?: { expected:
     if (!destination) {
       const atRoot = (relative: string) => relative.replace(/^\.\.\//, '')
       video = atRoot(video)
+      audio = atRoot(audio)
       transcriptPath = atRoot(transcriptPath)
       for (const img of images) {
         img.path = atRoot(img.path)
@@ -2267,6 +2641,8 @@ async function save(videoChoice?: boolean, copy = false, overwrite?: { expected:
       cover: images[0]?.path ?? '',
       mediaSource: mediaSource.value,
       video,
+      audio,
+      mediaRange: props.job.mediaRange,
       transcript: transcriptPath,
     }
     const md = buildMarkdown(submitted, meta, images)
@@ -2321,7 +2697,7 @@ const confirmingDiscard = ref(false)
 
 // Esc 优先收起局部状态，笔记编辑模式再复用返回入口。
 function onKey(e: KeyboardEvent) {
-  if (!props.active || videoExpanded.value || e.defaultPrevented || e.isComposing) return
+  if (!props.active || organizing.value || videoExpanded.value || e.defaultPrevented || e.isComposing) return
   if (finder.value && hasPrimaryModifier(e) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'f') {
     e.preventDefault()
     void finder.value.open()
@@ -2335,7 +2711,8 @@ function onKey(e: KeyboardEvent) {
     if (e.repeat || failDialog.value) return
     e.preventDefault()
     if (finder.value?.close()) return
-    if (comparing.value) setComparing(false)
+    if (oldTab.value) oldTab.value = false
+    else if (comparing.value) setComparing(false)
     else if (confirmingDiscard.value) confirmingDiscard.value = false
     else if (props.edit) emit('back')
   }
@@ -2365,14 +2742,15 @@ onBeforeUnmount(() => {
     :data-highlight-color="config.highlightColor"
     :data-annotation-style="config.annotationStyle"
     :style="annotationCss(config)"
-    :inert="saving && !edit"
+    :inert="saving && (!edit || !!organization)"
     :aria-busy="saving"
   >
     <article ref="paperEl" class="paper" @scroll="updateLink">
-      <div class="paper-inner">
+      <div class="paper-inner" :class="{ organizing }">
         <NoteFind
           v-if="edit"
           ref="finder"
+          :inert="organizing"
           :root="confirmEl"
           :target="searchTarget"
           :ready="!!editor"
@@ -2384,8 +2762,13 @@ onBeforeUnmount(() => {
           <button v-press class="back" @click="emit('back')">
             <ChevronLeft :size="18" aria-hidden="true" />收藏库
           </button>
+          <template #status>
+            <span v-if="organization || dirty" class="draft-label" role="status">{{
+              reviewing ? '整理结果 · 可编辑' : organization ? '已应用，尚未保存' : '尚未保存'
+            }}</span>
+          </template>
         </NoteFind>
-        <label class="editable title-line" style="view-transition-name: note-title">
+        <label class="editable title-line" :inert="organizing" style="view-transition-name: note-title">
           <textarea
             v-model="form.title"
             class="title"
@@ -2400,7 +2783,12 @@ onBeforeUnmount(() => {
         </label>
         <p v-if="titleMissing" class="field-error">请填写标题。</p>
 
-        <label v-if="!extracting" class="editable summary" style="view-transition-name: note-summary">
+        <label
+          v-if="!extracting"
+          class="editable summary"
+          :inert="organizing"
+          style="view-transition-name: note-summary"
+        >
           <textarea v-model="form.summary" rows="1" aria-label="这条讲什么" placeholder="用一句话概括内容" />
           <Pencil class="edit-hint" :size="16" duotone aria-hidden="true" />
         </label>
@@ -2426,7 +2814,7 @@ onBeforeUnmount(() => {
           >
         </button>
 
-        <div v-if="pics.length" class="pics">
+        <div v-if="pics.length" class="pics" :inert="organizing">
           <figure
             v-for="(p, i) in pics"
             v-show="pictureVisible(i)"
@@ -2530,18 +2918,34 @@ onBeforeUnmount(() => {
         </div>
 
         <p v-if="recoveryError" class="body-notice" role="alert">{{ recoveryError }}</p>
-        <div class="toolbar-row">
+        <div class="toolbar-row" :class="{ canOrganize: !!edit }">
           <EditorToolbar
             v-if="editor && !sourceMode"
             :editor="editor"
+            :inert="organizing"
             :can-insert-image="true"
             @insert-image="inlineImagePicker?.click()"
           />
+          <OrganizeMenu
+            v-if="edit && !organization"
+            :config="config"
+            :prompts="prompts"
+            :tags="existingTags"
+            :source="organizeSource"
+            :current="noteMode"
+            :urls="comparisonImages.map((image) => image.url)"
+            :blocked="saving || fileBlocked || capturing || !active"
+            @transcribed="cachedSpeech = $event"
+            @busy="organizing = $event"
+            @result="previewOrganization"
+            ><MediaSummary v-bind="mediaInfo"
+          /></OrganizeMenu>
           <input ref="inlineImagePicker" type="file" accept="image/*" multiple hidden @change="pickInlineImages" />
         </div>
 
         <p v-if="sourceMode" class="body-notice">正文含暂不支持的 HTML，可在下方编辑 Markdown 源码。</p>
-        <div ref="bodyWrap" class="body-wrap" style="view-transition-name: note-body">
+        <div ref="bodyWrap" class="body-wrap" :inert="organizing" style="view-transition-name: note-body">
+          <MediaSummary v-if="mediaName && noteMode === '本地收藏'" v-bind="mediaInfo" />
           <p v-if="showNoSpeech" class="body-notice body-notice-video">没识别到视频里的说话内容。</p>
           <textarea
             v-if="sourceMode"
@@ -2554,6 +2958,7 @@ onBeforeUnmount(() => {
             @input="onSourceInput"
           />
           <EditorContent v-else :editor="editor" class="body" @click="onBodyClick" />
+          <MediaSummary v-if="mediaName && noteMode !== '本地收藏'" v-bind="mediaInfo" />
           <Transition name="paste-undo">
             <button
               v-if="pasteUndo"
@@ -2576,9 +2981,11 @@ onBeforeUnmount(() => {
       </div>
     </article>
 
-    <aside class="side">
+    <aside class="side" :inert="organizing">
       <div class="tabs" role="tablist" aria-label="右栏">
-        <!-- 提取内容的图片用完整原图和选区对照；普通图片没有对照页，只有属性信息 -->
+        <button v-if="organization" v-press role="tab" class="tab" :aria-selected="oldTab" @click="showOldNote">
+          原笔记
+        </button>
         <button
           v-if="imageCompare"
           v-press
@@ -2602,7 +3009,7 @@ onBeforeUnmount(() => {
           v-press
           role="tab"
           class="tab"
-          :aria-selected="!comparing && !videoPanel"
+          :aria-selected="!oldTab && !comparing && !videoPanel"
           @click="switchFromVideo(false)"
         >
           属性信息
@@ -2620,6 +3027,21 @@ onBeforeUnmount(() => {
       </div>
 
       <div class="tab-panels">
+        <section v-if="oldTab && organization" class="side-main old-note">
+          <h3>{{ organization.before.title }}</h3>
+          <p v-if="organization.before.summary">{{ organization.before.summary }}</p>
+          <button
+            v-for="image in comparisonImages"
+            :key="image.url"
+            class="old-image"
+            @click="openPreview(image.url, $event)"
+          >
+            <img :src="image.url" :alt="image.name" />
+          </button>
+          <MediaSummary v-if="retainedPath" v-bind="mediaInfo" />
+          <EditorContent v-if="oldEditor" :editor="oldEditor" class="body" />
+          <div v-else class="old-source">{{ organization.before.body }}</div>
+        </section>
         <Transition name="sidebar-tab">
           <div v-if="keepPlayer || videoPanel" v-show="showPlayer" class="side-main video-panel" :inert="!showPlayer">
             <dialog
@@ -3073,7 +3495,11 @@ onBeforeUnmount(() => {
           </div>
         </Transition>
         <Transition name="sidebar-tab">
-          <div v-show="!videoPanel && !comparing" :inert="videoPanel || comparing" class="side-main props-area">
+          <div
+            v-show="!oldTab && !videoPanel && !comparing"
+            :inert="oldTab || videoPanel || comparing"
+            class="side-main props-area"
+          >
             <!-- 文件名就是标题：两边改的是同一个东西（文件名里不允许的字符保存时换成“-”） -->
             <label class="file-field">
               <h3>文件名</h3>
@@ -3123,13 +3549,17 @@ onBeforeUnmount(() => {
                   <dt><User :size="16" />作者</dt>
                   <dd class="file" data-note-field="作者">{{ edit.meta.author }}</dd>
                 </div>
+                <div v-if="edit && retainedPath" class="fact">
+                  <dt><component :is="sourceIcon" :size="16" />{{ job.type }}文件</dt>
+                  <dd class="file" :title="retainedPath.split('/').at(-1)">{{ retainedPath.split('/').at(-1) }}</dd>
+                </div>
                 <div v-if="duration" class="fact">
                   <dt><Clock :size="16" />{{ job.mediaRange ? '所选片段' : '时长' }}</dt>
                   <dd>{{ duration }}</dd>
                 </div>
                 <div v-if="!edit?.meta.presentKeys || edit.meta.presentKeys.includes('mode')" class="fact">
                   <dt><FileText :size="16" />整理方式</dt>
-                  <dd>{{ job.mode }}</dd>
+                  <dd>{{ noteMode }}</dd>
                 </div>
                 <div v-if="mediaSource" class="fact">
                   <dt><Mic :size="16" />分析依据</dt>
@@ -3260,8 +3690,8 @@ onBeforeUnmount(() => {
             :inert="!comparing || videoPanel"
             class="side-main"
             :area="originalArea(job.type)"
-            :missing-media="originalArea(job.type) === '转写稿' && !audioFile && !videoFile && !savedVideo"
-            :original="edit ? transcript : undefined"
+            :missing-media="originalArea(job.type) === '转写稿' && !audioFile && !videoFile && !retainedPath"
+            :original="edit ? contrastText : undefined"
             :sentences="coverage.sentences"
             :unused="coverage.unused"
             :active="activeMatch"
@@ -3275,6 +3705,10 @@ onBeforeUnmount(() => {
           <CircleAlert :size="14" aria-hidden="true" />
           <span><b>保存失败：</b>{{ saveError.reason }}</span>
           <button v-if="saveError.toSettings" v-press class="link" @click="emit('goSettings')">去设置</button>
+        </p>
+        <p v-else-if="reviewing" class="save-to" role="status">应用后仍可撤销，保存后才会更新笔记</p>
+        <p v-else-if="localFile && !confirmingDiscard" class="save-to">
+          <Folder :size="14" />保留完整原{{ job.type }} {{ mediaSize(localFile.size) }}
         </p>
         <!-- 保存前就知道会存到哪：跟着领域变 -->
         <component
@@ -3308,8 +3742,23 @@ onBeforeUnmount(() => {
             }}</span>
           </span>
         </component>
-        <div v-if="edit" class="action-row">
-          <button v-press="'tactile'" class="btn btn-secondary btn-delete" :disabled="saving" @click="requestRemove">
+        <div v-if="reviewing" class="action-row">
+          <button v-press class="btn btn-secondary" @click="askRevert">放弃整理</button>
+          <button v-press class="btn btn-primary" :disabled="titleMissing" @click="applyOrganization">
+            应用整理结果
+          </button>
+        </div>
+        <div v-else-if="edit" class="action-row">
+          <button v-if="organization" v-press class="btn btn-secondary" :disabled="saving" @click="askRevert">
+            <Undo2 :size="16" />撤销整理
+          </button>
+          <button
+            v-else
+            v-press="'tactile'"
+            class="btn btn-secondary btn-delete"
+            :disabled="saving"
+            @click="requestRemove"
+          >
             <Trash2 :size="16" aria-hidden="true" />删除
           </button>
           <button
@@ -3329,14 +3778,17 @@ onBeforeUnmount(() => {
           </div>
         </template>
         <div v-else class="action-row">
-          <button v-press class="btn btn-secondary" :disabled="saving" @click="confirmingDiscard = true">放弃</button>
+          <button v-press class="btn btn-secondary" :disabled="saving" @click="confirmingDiscard = true">
+            {{ job.mode === '本地收藏' ? '返回修改' : '放弃' }}
+          </button>
           <button
             v-press="'tactile'"
             class="btn btn-primary"
             :disabled="saving || titleMissing || needsDomain"
             @click="save()"
           >
-            {{ saving ? '保存中…' : saveError ? '重新保存' : '保存' }}<span class="kbd">{{ saveShortcut }}</span>
+            {{ saving ? '保存中…' : saveError ? '重新保存' : job.mode === '本地收藏' ? '保存到收藏库' : '保存'
+            }}<span class="kbd">{{ saveShortcut }}</span>
           </button>
         </div>
       </footer>
@@ -3432,6 +3884,16 @@ onBeforeUnmount(() => {
       <p v-if="saveError.backup">{{ saveError.backup }}</p>
     </NoticeDialog>
 
+    <NoticeDialog
+      v-if="revertQuestion"
+      :title="reviewing ? '放弃整理？' : '撤销整理？'"
+      :ok-text="reviewing ? '放弃整理' : '撤销整理'"
+      cancel-text="继续编辑"
+      danger
+      @cancel="revertQuestion = false"
+      @ok="revertOrganization"
+      >对整理结果所做的修改也会一并放弃。</NoticeDialog
+    >
     <NoticeDialog
       v-if="newDomain.open"
       title="新增领域"
@@ -3840,6 +4302,44 @@ onBeforeUnmount(() => {
   margin: 0;
   font-size: var(--fs-xs);
   color: var(--faint);
+}
+.toolbar-row.canOrganize {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.draft-label {
+  font-size: var(--fs-sm);
+  color: var(--accent);
+  white-space: nowrap;
+}
+.old-note {
+  padding: var(--sp-5);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.old-note h3 {
+  font-size: var(--fs-lg);
+  margin: 0 0 var(--sp-3);
+}
+.old-note p {
+  color: var(--muted);
+  line-height: 1.6;
+}
+.old-source {
+  white-space: pre-wrap;
+}
+.old-image {
+  width: 45%;
+  height: auto;
+  vertical-align: middle;
+  overflow: hidden;
+  padding: 0;
+  margin: var(--sp-1);
+}
+.old-image img {
+  width: 100%;
+  display: block;
 }
 .toolbar-row {
   margin-top: var(--sp-4);
@@ -4721,10 +5221,11 @@ button.reference-add:hover:not(:disabled) {
 }
 /* 右栏顶部的两个标签页：当前那个深色字、下面一条强调色细线 */
 .tabs {
+  --tab-gap: var(--sp-5);
   position: relative;
   flex: none;
   display: flex;
-  gap: var(--sp-5);
+  gap: var(--tab-gap);
   margin: 0 var(--sp-5);
   padding-top: var(--sp-3);
   border-bottom: 1px solid var(--line);
@@ -4809,11 +5310,17 @@ button.reference-add:hover:not(:disabled) {
   background: var(--accent);
   pointer-events: none;
 }
+.tabs:has(.tab:nth-child(4)) {
+  --tab-gap: var(--sp-3);
+}
+.tabs:has(.tab:nth-child(4)[aria-selected='true']) .tab-indicator {
+  transform: translateX(calc(300% + var(--tab-gap) * 3));
+}
 .tabs:has(.tab:nth-child(2)[aria-selected='true']) .tab-indicator {
-  transform: translateX(calc(100% + var(--sp-5)));
+  transform: translateX(calc(100% + var(--tab-gap)));
 }
 .tabs:has(.tab:nth-child(3)[aria-selected='true']) .tab-indicator {
-  transform: translateX(calc(200% + var(--sp-5) * 2));
+  transform: translateX(calc(200% + var(--tab-gap) * 2));
 }
 @media (prefers-reduced-motion: no-preference) {
   .tab-indicator {

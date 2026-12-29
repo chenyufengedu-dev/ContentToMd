@@ -76,6 +76,31 @@ export function localImagePaths(body: string): string[] {
   return [...paths]
 }
 
+/** 模型只收到脱敏的本地路径。保留它没带回的笔记附件，避免保存后被当成废弃文件清理。 */
+export function keepBodyAttachments(before: string, after: string) {
+  if (!before.includes('附件/') && !before.includes('%')) return after
+  const keep = new Map<string, string>()
+  function collect(body: string, old: boolean) {
+    imageParser.walkTokens(imageParser.lexer(body), (token) => {
+      const src =
+        token.type === 'image' || token.type === 'link'
+          ? token.href
+          : token.type === 'html'
+            ? readImageHtml(token.raw)?.src
+            : undefined
+      if (!src) return
+      const path = imageFilePath(src)
+      if (!/^(?:\.\.?\/)*附件\//.test(path)) return
+      if (old) keep.set(path, token.raw)
+      else keep.delete(path)
+    })
+  }
+  collect(before, true)
+  if (!keep.size) return after
+  collect(after, false)
+  return [after, ...keep.values()].join('\n\n')
+}
+
 /** 仅处理发给模型的副本，先处理完整 Markdown，再截断或分段。 */
 export function modelText(input: string) {
   const text = withoutThoughtMetadata(input)

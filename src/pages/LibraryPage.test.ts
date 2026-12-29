@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { defaultConfig } from '../core/config'
 import { parseNoteList, type LibraryPreview, type NoteList } from '../core/library'
 import { listNotes, readCover, originalVersions } from '../shell/tauri'
+import { current, dismiss } from '../components/useToast'
 import LibraryPage from './LibraryPage.vue'
 
 vi.mock('../shell/tauri', () => ({
@@ -323,6 +324,30 @@ describe('筛选和搜索', () => {
     await search('江岸')
     expect(readCover).toHaveBeenCalledTimes(1)
     localStorage.clear()
+  })
+
+  it('整理后保留筛选，打开下一篇时收起上一条提示', async () => {
+    const page = shallowRef<InstanceType<typeof LibraryPage>>()
+    const local = { ...note('湖边', '摄影', [], '2026-01-03'), mode: '本地收藏' }
+    const other = { ...local, title: '城里', path: '摄影/城里.md' }
+    const open = vi.fn()
+    vi.mocked(listNotes).mockResolvedValue(parseNoteList({ notes: [local, other] }))
+    await mount({ ref: page, onOpen: open })
+    await press('.filter-anchor', '筛选')
+    await press('.local-filter button', '只看未用 AI')
+    expect(titles()).toHaveLength(2)
+    vi.mocked(listNotes).mockResolvedValue(parseNoteList({ notes: [{ ...local, mode: '要点提炼' }, other] }))
+    await page.value?.returnOrganized(local.path)
+    await settle()
+    try {
+      expect(titles()).toEqual(['城里'])
+      expect(current.value?.action?.label).toBe('查看全部')
+      host.querySelector('.grid > div')?.dispatchEvent(new Event('open'))
+      expect(open).toHaveBeenCalled()
+      expect(current.value).toBeNull()
+    } finally {
+      dismiss()
+    }
   })
 
   it('同库刷新复用未变的原文，换附件时不展示旧摘录，同名附件重写后重新读', async () => {

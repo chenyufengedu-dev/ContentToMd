@@ -18,6 +18,7 @@ import {
   type LibraryNote,
   type LibraryPreview,
 } from '../core/library'
+import { dismiss, toast } from '../components/useToast'
 import SearchResult from '../components/SearchResult.vue'
 import LibraryToolbar from '../components/LibraryToolbar.vue'
 import { today } from '../core/note'
@@ -136,6 +137,7 @@ const domain = ref<string | null>(initial && 'domain' in initial ? initial.domai
 const tags = ref<string[]>([])
 const query = ref('')
 const searching = computed(() => !!query.value.trim())
+const localOnly = ref(false)
 const types = ref<LibraryKind[]>(initial && 'types' in initial ? [...initial.types] : [])
 const period = ref<LibraryPeriod>(initial && 'range' in initial ? initial.range : 'all')
 const day = ref(today())
@@ -227,7 +229,9 @@ const tagList = computed(() =>
   domain.value === null ? allTags.value : tagCounts(notes.value.filter((n) => n.domain === domain.value)),
 )
 // 预览只有首批卡片。用户已经开始筛选时，等完整结果，避免误报没有匹配。
-const hasFilters = computed(() => domain.value !== null || !!tags.value.length || !!range.value || !!types.value.length)
+const hasFilters = computed(
+  () => domain.value !== null || !!tags.value.length || !!range.value || !!types.value.length || localOnly.value,
+)
 const filtered = computed(() => hasFilters.value || !!query.value)
 const waiting = computed(
   () => (loading.value && (!preview.value || filtered.value)) || (reading.value && !shown.value.length),
@@ -249,7 +253,14 @@ const shown = computed(() => {
   return filtered.value
     ? filterNotes(
         notes.value,
-        { domain: domain.value, tags: tags.value, range: range.value, types: types.value, query: query.value },
+        {
+          domain: domain.value,
+          tags: tags.value,
+          range: range.value,
+          types: types.value,
+          localOnly: localOnly.value,
+          query: query.value,
+        },
         originals.value,
       )
     : allNotes.value
@@ -266,6 +277,7 @@ function clearFilters() {
   tags.value = []
   period.value = 'all'
   types.value = []
+  localOnly.value = false
 }
 function toggleTag(t: string) {
   tags.value = tags.value.includes(t) ? tags.value.filter((x) => x !== t) : [...tags.value, t]
@@ -274,7 +286,7 @@ function toggleTag(t: string) {
 // ---- 按需加载：一次放 60 张，滚到底再放（方案：超过 200 条时按需加载） ----
 const PAGE = 60
 const limit = ref(PAGE)
-watch([domain, tags, query, range, types], () => (limit.value = PAGE))
+watch([domain, tags, query, range, types, localOnly], () => (limit.value = PAGE))
 const sentinel = ref<HTMLElement>()
 let observer: IntersectionObserver | undefined
 onMounted(() => {
@@ -330,8 +342,19 @@ function setView(v: View) {
   }
 }
 
+let gone = false
+let organizedNotice: number | undefined
+function clearOrganizedNotice() {
+  if (organizedNotice !== undefined) dismiss(organizedNotice)
+  organizedNotice = undefined
+}
+onBeforeUnmount(() => {
+  gone = true
+  clearOrganizedNotice()
+})
 /** 点一条笔记：进软件里的笔记页（F22） */
 function open(n: LibraryNote, index: number, target?: SearchTarget) {
+  clearOrganizedNotice()
   const restore = rememberPosition(index)
   const active = document.activeElement
   restoreOnReturn = () => {
@@ -345,7 +368,22 @@ function open(n: LibraryNote, index: number, target?: SearchTarget) {
     target,
   )
 }
-defineExpose({ load })
+async function returnOrganized(path: string) {
+  await load(true)
+  if (props.hiddenForNote || gone) return
+  if (filtered.value && notes.value.some((n) => n.path === path) && !shown.value.some((n) => n.path === path)) {
+    organizedNotice = toast('已保存，这篇笔记不再符合当前筛选条件', {
+      action: {
+        label: '查看全部',
+        run: () => {
+          query.value = ''
+          clearFilters()
+        },
+      },
+    })
+  } else organizedNotice = toast('已保存修改')
+}
+defineExpose({ load, returnOrganized })
 </script>
 
 <template>
@@ -389,6 +427,7 @@ defineExpose({ load })
         v-model:query="query"
         v-model:period="period"
         v-model:types="types"
+        v-model:local-only="localOnly"
         :hidden-for-note="hiddenForNote"
         :day="day"
         :domain="domain"

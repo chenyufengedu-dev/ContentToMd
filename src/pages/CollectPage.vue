@@ -1,10 +1,12 @@
 <script setup lang="ts">
 // 投放页：放入内容 → 处理中 / 失败 → 确认页 → 保存成功（方案第 6、11 节）。
 // 图片、视频和音频可附一份文字。补充文字不替换音视频转写。
+import { mediaSize } from '../core/organize'
 import { retryImages } from '../shell/noteImages'
 import { vPageFade } from '../components/pageFade'
 import { useImageSort } from '../components/useImageSort'
 import { vImportSize } from '../components/importSize'
+import { MODE_ICONS } from '../components/modeIcons'
 import { vPress } from '../components/pressFeedback'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
 import {
@@ -46,7 +48,6 @@ import { parseShareText, type ShareInfo } from '../core/shareText'
 import {
   formatDuration,
   probeVideoSound,
-  readAudioInput,
   sameRange,
   validRange,
   rangeLabel,
@@ -56,7 +57,7 @@ import {
 } from '../core/audio'
 import MediaRangeEditor from '../components/MediaRangeEditor.vue'
 import { decodeText } from '../core/textFile'
-import { m4aAudioSeconds } from '../core/m4aDuration'
+import { audioInput as makeAudioInput } from '../shell/audioInput'
 import FileTypeIcon from '../components/FileTypeIcon.vue'
 import { kindOfName, type FileKind } from '../components/fileKind'
 import { isScanned, LONG_TEXT_CHARS, pageRanges, readDocx, readPdf, setPdfWorker, type DocText } from '../core/docText'
@@ -77,10 +78,10 @@ import {
   listVaultTags,
   loadDraft,
   prepareImportNote,
-  readMovieAudio,
+  type readMovieAudio,
   saveDraft,
 } from '../shell/tauri'
-import { collectShortcut, hasPrimaryModifier, isMac, isWindows, shortcutLabel } from '../shell/platform'
+import { collectShortcut, hasPrimaryModifier, isWindows, shortcutLabel } from '../shell/platform'
 import { fromDraft, toDraft, type DraftData } from '../core/draft'
 import { estimateTextCost, formatYuan } from '../core/cost'
 import NoticeDialog from '../components/NoticeDialog.vue'
@@ -97,10 +98,6 @@ import {
   FilePlus2,
   ImportNote,
   Link2,
-  ModeExtract,
-  ModeKeyPoints,
-  ModeRefine,
-  ModeVisual,
   Pencil,
   TextInput,
   Upload,
@@ -124,6 +121,7 @@ const emit = defineEmits<{
   editPrompt: [Mode]
   configChanged: [Config]
   openNote: [path: string]
+  collected: []
   /** 在别的页面点「查看」：回到新增页 */
   show: []
   revealForClose: []
@@ -181,7 +179,6 @@ const SUPPORTED: { kind: FileKind; label: string }[] = [
 const MAX_AUDIO_BYTES = 1024 ** 3
 const MAX_VIDEO_BYTES = 500 * 1024 ** 2
 const MAX_TEXT_BYTES = 10 * 1024 ** 2
-const MODE_ICONS = { 要点提炼: ModeKeyPoints, 原文精修: ModeRefine, 视觉收藏: ModeVisual, 提取内容: ModeExtract }
 
 const file = shallowRef<File | null>(null)
 const fileType = ref<SourceType | null>(null)
@@ -203,7 +200,7 @@ function toggleRange() {
   rangePanel.value = rangeOpen.value ? 'closed' : 'open'
 }
 let videoHasPicture: Promise<boolean> | undefined
-const isM4a = (f: File) => f.name.toLowerCase().endsWith('.m4a')
+
 /** 放入的 MD / TXT / PDF / Word：放入时就解出文字（F07、F15、F16），认不出的不加入 */
 const textFile = shallowRef<
   | (DocText & {
@@ -992,11 +989,7 @@ const itemInfo = computed(() =>
       ].filter((x): x is string => !!x)
     : [
         duration.value ? formatDuration(Math.ceil(duration.value)) : '',
-        file.value
-          ? file.value.size < 1024 ** 2
-            ? `${Math.ceil(file.value.size / 1024)} KB`
-            : `${(file.value.size / 1048576).toFixed(0)} MB`
-          : '',
+        file.value ? mediaSize(file.value.size) : '',
       ].filter(Boolean),
 )
 
@@ -1093,7 +1086,19 @@ const serviceHint = computed(() => {
     return usePost.value ? '整理语音和补充文字，不分析画面。' : '仅按语音整理，不分析画面。'
   return ''
 })
-const blockedMedia = computed(() => !aiEnabled.value && (kind.value === '音频' || kind.value === '视频'))
+watch(aiEnabled, (on) => {
+  if (!on) {
+    if (rangePlayer.value && !rangePlayer.value.paused) rangePlayer.value.pause()
+    rangePanel.value = 'closed'
+    rangeInvalid.value = false
+  }
+})
+const localHint = computed(() => {
+  if (aiEnabled.value || !hasContent.value) return ''
+  if (file.value) return `将完整${kind.value}保存到收藏库附件中，占用 ${itemInfo.value.at(-1)}。暂不转写。`
+  if (images.value.length) return `将 ${images.value.length} 张原图存入同一篇笔记，稍后可用 AI 整理。`
+  return kind.value === '文档' ? '只保存提取出的文字，稍后可用 AI 整理。' : '保留原文，稍后可用 AI 整理。'
+})
 
 // ---------------- 处理 ----------------
 const error = ref<{ code?: ErrorCode; message: string; detail?: string } | null>(null)
@@ -1185,17 +1190,27 @@ function hiddenPost() {
 
 function confirmLocal(note?: Awaited<ReturnType<typeof prepareImportNote>>) {
   const type = kind.value
-  if (aiEnabled.value || (type !== '文字' && type !== '文档' && type !== '图片')) return
+  if (aiEnabled.value || !type) return
   const input = textFile.value
   const pictures = images.value.length ? images.value.map((x) => x.file) : undefined
   const local = localCollection({
     type,
-    fileName: pictures?.[0].name ?? input?.name ?? PASTED_TEXT,
-    text: pictures && !usePost.value ? '' : (note?.body ?? input?.text ?? ''),
+    fileName: file.value?.name ?? pictures?.[0].name ?? input?.name ?? PASTED_TEXT,
+    text:
+      hasMaterial.value && !usePost.value
+        ? ''
+        : (note?.body ?? (file.value ? mediaText.value : undefined) ?? input?.text ?? ''),
     pictures,
     imported: note?.facts,
   })
-  if (pictures) local.postDraft = hiddenPost()
+  if (hasMaterial.value) local.postDraft = hiddenPost()
+  // Markdown 解析会拆出标题和属性。返回修改时仍应拿到导入时的原文件内容。
+  if (input && markdownFile.value) local.postDraft = { text: input.text, enabled: postOpen.value, name: input.name }
+  if (file.value) {
+    local.mediaIdentity = { size: file.value.size, lastModified: file.value.lastModified }
+    local.duration = duration.value ?? undefined
+    local.supplement = usePost.value ? mediaText.value : undefined
+  }
   local.source = source.value.trim()
   local.platform = share.value?.platform ?? ''
   local.author = share.value?.author || note?.author || ''
@@ -1222,7 +1237,6 @@ async function start(localConfirmed = false) {
     starting.value ||
     readingPost.value ||
     !hasContent.value ||
-    blockedMedia.value ||
     rangeInvalid.value ||
     askLocal.value ||
     askImportImages.value ||
@@ -1360,26 +1374,13 @@ const customPromptFailed = ref(false)
 
 // 波形只在用户展开时本地读取，沿用处理时对长录音、系统解码和时长的检查。
 function audioInput(f: File | null, type: SourceType, cancel: AbortSignal) {
-  const longVideo = type === '视频' && (isMac || isWindows) && (duration.value ?? 0) >= (isMac ? 5 : 2) * 60
-  const recording = type === '音频' && !!f && isM4a(f)
-  const systemFirst = longVideo || (isMac && recording)
-  return {
-    readFile: () => readAudioInput(f!, cancel),
-    systemAudio:
-      isTauri() && f && (systemFirst || (isMac && f.name.toLowerCase().endsWith('.mov')))
-        ? {
-            preferred: systemFirst,
-            read: () => {
-              const task = readMovieAudio(f, cancel).finally(() => {
-                if (movieRead === task) movieRead = undefined
-              })
-              movieRead = task
-              return task
-            },
-          }
-        : undefined,
-    audioSeconds: recording ? m4aAudioSeconds(f) : undefined,
-  }
+  return makeAudioInput(f, type, cancel, duration.value, (task) => {
+    movieRead = task
+    const clear = () => {
+      if (movieRead === task) movieRead = undefined
+    }
+    void task.then(clear, clear)
+  })
 }
 async function readWave(signal: AbortSignal) {
   const { samples } = await decodeAudio({ ...audioInput(file.value, '音频', signal), cancel: signal })
@@ -1573,8 +1574,9 @@ async function resumeDraft(media?: File) {
   pendingDraft.value = null
   clearContent(true)
   mediaRange.value = j.mediaRange
-  if (j.mode === '导入笔记') chooseImport()
-  else if (j.mode !== '本地收藏') chooseMode(j.mode)
+  if (j.mode === '本地收藏') aiEnabled.value = false
+  else if (j.mode === '导入笔记') chooseImport()
+  else chooseMode(j.mode)
   source.value = j.source ?? ''
   share.value =
     j.platform || j.author || j.shareText
@@ -1585,22 +1587,24 @@ async function resumeDraft(media?: File) {
     file.value = media
     fileType.value = j.type
     fileUrl.value = URL.createObjectURL(media)
-    if (!j.draft && (j.type === '视频' || j.type === '音频')) {
+    if ((!j.draft || j.mode === '本地收藏') && (j.type === '视频' || j.type === '音频')) {
       importController = new AbortController()
       probeMedia(media, j.type, importController.signal)
     }
   }
+  const localBody = j.mode === '本地收藏' ? j.draft?.body : undefined
   if (j.images) {
     images.value = j.images.map((i) => ({ file: i.file, url: URL.createObjectURL(i.file), region: i.region }))
     if (j.postDraft) {
-      postBody.value = j.postDraft.text
+      if (j.postDraft.name) textFile.value = { name: j.postDraft.name, text: j.postDraft.text, type: '文字' }
+      else postBody.value = j.postDraft.text
       postOpen.value = j.postDraft.enabled
-    } else if (j.transcript) postBody.value = j.transcript
+    } else if (localBody || j.transcript) postBody.value = localBody || j.transcript!
   } else if (j.type === '音频' || j.type === '视频') {
     mediaText.value = j.postDraft?.text ?? j.supplement ?? ''
     postOpen.value = j.postDraft?.enabled ?? !!j.supplement
   } else if (j.type === '文字' || j.type === '文档') {
-    textFile.value = { name: j.fileName, text: j.transcript ?? '', type: j.type }
+    textFile.value = { name: j.fileName, text: j.postDraft?.text ?? localBody ?? j.transcript ?? '', type: j.type }
     postOpen.value = j.fileName === PASTED_TEXT
   }
   job.value = reactive(j) as Job
@@ -1678,7 +1682,13 @@ function onSaved(note: SavedNote) {
   if (note.partial && job.value) {
     job.value.partial = note.partial
     keepDraft()
-  } else dropDraft()
+  } else {
+    if (job.value?.mode === '本地收藏' && props.active) {
+      void next()
+      emit('collected')
+      toast('已保存到收藏库，稍后可用 AI 整理')
+    } else dropDraft()
+  }
 }
 const retrying = ref(false)
 async function retryMissingImages() {
@@ -1797,7 +1807,7 @@ onBeforeUnmount(() => {
       @source-changed="onSourceChanged"
       @go-settings="emit('goSettings')"
       @config-changed="(c) => emit('configChanged', c)"
-      @discard="next"
+      @discard="job.mode === '本地收藏' ? backToEdit() : next()"
     />
 
     <main v-else-if="phase === 'saved' && saved" class="proc-page" @dragover.prevent @drop.prevent="onDrop">
@@ -1937,8 +1947,10 @@ onBeforeUnmount(() => {
               v-if="fileType === '视频'"
               class="thumb video-thumb"
               :class="{ previewing: rangeOpen }"
-              :aria-label="!rangeOpen ? '选择片段' : rangePanel === 'large' ? '缩小视频' : '放大视频'"
-              :disabled="!duration || starting"
+              :aria-label="
+                !aiEnabled ? file!.name : !rangeOpen ? '选择片段' : rangePanel === 'large' ? '缩小视频' : '放大视频'
+              "
+              :disabled="!aiEnabled || !duration || starting"
               @click="rangePanel = rangePanel === 'open' ? 'large' : 'open'"
             >
               <video ref="rangePlayer" :src="fileUrl" playsinline preload="auto" @loadedmetadata="mediaReady" />
@@ -1953,12 +1965,12 @@ onBeforeUnmount(() => {
               <span class="item-info"
                 ><span v-for="part in itemInfo" :key="part">{{ part }}</span></span
               >
-              <span v-if="mediaRange && !rangeOpen" class="range-summary"
+              <span v-if="aiEnabled && mediaRange && !rangeOpen" class="range-summary"
                 >已选择 {{ rangeLabel(mediaRange) }}，共 {{ spanLabel(mediaRange.end - mediaRange.start) }}</span
               >
             </span>
             <button
-              v-if="file && duration"
+              v-if="aiEnabled && file && duration"
               v-press
               class="link range-toggle"
               :aria-expanded="rangeOpen"
@@ -2003,7 +2015,7 @@ onBeforeUnmount(() => {
             </span>
           </div>
           <MediaRangeEditor
-            v-if="file && duration && rangePlayer"
+            v-if="aiEnabled && file && duration && rangePlayer"
             ref="rangeEditor"
             :key="fileUrl"
             v-model="mediaRange"
@@ -2021,7 +2033,7 @@ onBeforeUnmount(() => {
                 images.length > 1 ? '拖动排序，点击可框选范围。' : '点击图片可框选处理范围。'
               }}</template>
               <template v-else-if="images.length > 1">拖动排序。</template>
-              <span v-if="images.length > 1" class="merge-hint"
+              <span v-if="aiEnabled && images.length > 1" class="merge-hint"
                 >这些图片将合并为一篇笔记，不相关的内容请分开导入。</span
               >
             </p>
@@ -2156,11 +2168,11 @@ onBeforeUnmount(() => {
             aria-controls="ai-options"
           />
         </label>
-        <p v-if="blockedMedia || draftNeedsAi" role="status" class="notice">
+        <p v-if="draftNeedsAi" role="status" class="notice">
           <CircleAlert :size="15" aria-hidden="true" />
-          <span v-if="draftNeedsAi">继续处理草稿需要开启 AI 整理。</span>
-          <span v-else>整理{{ kind }}需要开启 AI 整理。</span>
+          <span>继续处理草稿需要开启 AI 整理。</span>
         </p>
+        <p v-else-if="localHint" class="hint" role="status">{{ localHint }}</p>
         <div id="ai-options" v-import-size="String(aiEnabled)" class="ai-options" :inert="aiEnabled ? undefined : true">
           <div class="ai-mode-group">
             <span class="field-label"
@@ -2252,7 +2264,6 @@ onBeforeUnmount(() => {
               starting ||
               readingPost ||
               !hasContent ||
-              blockedMedia ||
               rangeInvalid ||
               (!missingService && !!lengthNotice)
             "

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { NoteDraftSchema } from './note'
+import { NoteDraftSchema, MODES, MEDIA_SOURCE } from './note'
 
 const rect = z.object({
   x: z.number().nonnegative(),
@@ -16,6 +16,32 @@ const recoveryFrame = z.object({
   crop: rect.nullish(),
   displayWidth: z.number().positive().optional(),
 })
+const organizationSchema = z.object({
+  mode: z.enum(MODES),
+  before: NoteDraftSchema,
+  sourceLink: z.string(),
+  original: z.string(),
+  mediaSource: z.enum(MEDIA_SOURCE).optional(),
+  applied: z.boolean(),
+  previous: z
+    .object({
+      attachments: z.array(z.string()),
+      removed: z.array(z.number().int().nonnegative()),
+      pictures: z.array(
+        z.object({
+          index: z.number().int().nonnegative(),
+          width: z.number().positive().optional(),
+          crop: rect.nullable(),
+        }),
+      ),
+      name: z.string().nullable(),
+      renamed: z.boolean(),
+      pendingCount: z.number().int().nonnegative(),
+      frameCount: z.number().int().nonnegative(),
+    })
+    .optional(),
+})
+export type Organization = z.infer<typeof organizationSchema>
 export const NoteRecoverySchema = z.object({
   version: z.literal(1),
   root: z.string(),
@@ -24,6 +50,7 @@ export const NoteRecoverySchema = z.object({
   originalText: z.string(),
   fileId: z.string().nullish(),
   draft: NoteDraftSchema,
+  organization: organizationSchema.optional(),
   domainName: z.string().optional(),
   sourceLink: z.string().optional(),
   savedAttachments: z.array(z.string()).optional(),

@@ -25,7 +25,7 @@ import {
 import { describeError, ShellError } from '../core/errors'
 import CopyErrorButton from '../components/CopyErrorButton.vue'
 import { resolveAttachment, topFolder, type SearchTarget } from '../core/library'
-import { frontmatterKeys, parseNoteBody } from '../core/note'
+import { type Prompts, frontmatterKeys, parseNoteBody } from '../core/note'
 import { imageFilePath } from '../core/imageMarkup'
 import { editorExtensions } from '../editor/extensions'
 import type { Job, JobImage } from '../core/pipeline'
@@ -54,6 +54,7 @@ import SelectBox from '../components/SelectBox.vue'
 
 const props = defineProps<{
   config: Config
+  prompts?: Prompts
   path: string
   initialTags?: string[]
   searchTarget?: SearchTarget
@@ -65,6 +66,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   /** deleted：笔记已经删了，收藏库页要重新读 */
   back: [changed: boolean]
+  organized: [string]
   /** 删除成功：笔记和图片已放进回收站，由外面给“撤销”的提示 */
   deleted: [info: { root: string; path: string; recoveryFailed: boolean } & DeletedNote]
   configChanged: [Config]
@@ -140,6 +142,7 @@ function recoveryMatchesFile(record: NoteRecovery, file: FileVersion) {
   const draft = record.draft
   const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
   return (
+    !record.organization &&
     draft.title === file.title &&
     draft.body === disk.body &&
     draft.summary === disk.summary &&
@@ -760,6 +763,7 @@ async function loadVersion(f: FileVersion, accept = () => !loading.signal.aborte
   existingTags.value = [...new Set([...existingTags.value, ...f.tags])]
   job.value = {
     transcript,
+    mediaRange: f.mediaRange,
     fileName: f.stem,
     type: f.kind,
     mode: f.mode,
@@ -778,6 +782,8 @@ async function loadVersion(f: FileVersion, accept = () => !loading.signal.aborte
   }
   edit.value = {
     originalText: f.originalText,
+    mediaSize: f.mediaSize,
+    appNote: f.appNote,
     fileId: f.fileId,
     assetsRevision: f.assetsRevision,
     path: relative,
@@ -794,6 +800,8 @@ async function loadVersion(f: FileVersion, accept = () => !loading.signal.aborte
       created: f.created,
       cover: f.cover,
       video: f.video,
+      audio: f.audio,
+      mediaRange: f.mediaRange,
       transcript: f.transcript,
       mediaSource,
       legacySpeechNote,
@@ -810,6 +818,8 @@ async function loadVersion(f: FileVersion, accept = () => !loading.signal.aborte
         source: f.source,
         cover: f.cover,
         video: f.video,
+        audio: f.audio,
+        mode: f.mode,
         transcript: f.transcript,
       },
     },
@@ -1154,7 +1164,7 @@ async function saveAndClose() {
 // ---- 删除 ----
 const askDelete = ref(false)
 const deleting = ref(false)
-const busy = computed(() => deleting.value || !!editorPage.value?.saving)
+const busy = computed(() => deleting.value || !!editorPage.value?.saving || !!editorPage.value?.organizing)
 defineExpose({ discardEdits, saveEdits, busy, refreshFile })
 const deleteError = ref('')
 async function remove() {
@@ -1180,7 +1190,8 @@ async function remove() {
 
 /** 笔记引用了附件但附件文件夹不在原处时，在正文上方说明原因；被挪进领域文件夹时可一键移回 */
 async function checkAttachmentsHome(opened: EditInfo, location: string, file: FileVersion) {
-  if (![file.content, file.cover, file.video, file.transcript].some((value) => value.includes('附件/'))) return
+  if (![file.content, file.cover, file.video, file.audio, file.transcript].some((value) => value.includes('附件/')))
+    return
   try {
     const home = await locateAttachments(location)
     if (edit.value === opened && home.kind !== 'ok') opened.attachmentsHome = home
@@ -1220,11 +1231,13 @@ async function moveAttachmentsBack(folder: string) {
     :recovery-paused="recoveryPaused"
     :config="cfg"
     :job="job"
+    :prompts="prompts"
     :search-target="searchTarget"
     :edit="edit"
     :file-blocked="!!external || propertyIssues.length > 0"
     :existing-tags="existingTags"
     @updated="onUpdated"
+    @organized="emit('organized', $event)"
     @file-conflict="openFileSaveDialog"
     @accept-version="finalizeFileChoice?.()"
     @back="back"
