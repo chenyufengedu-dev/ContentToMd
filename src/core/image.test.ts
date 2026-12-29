@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   autoCrop,
   checkImages,
@@ -8,7 +8,56 @@ import {
   MAX_IMAGES,
   MAX_IMAGE_BYTES,
   readingSlices,
+  toAiDataUrls,
 } from './image'
+
+it('小截图从选区无损编码；输出过大、需缩小或原图是照片时沿用 JPEG', async () => {
+  const crop = { x: 30, y: 50, w: 640, h: 320 }
+  const bitmap = vi.fn(async () => ({ width: crop.w, height: crop.h, close: vi.fn() }))
+  vi.stubGlobal('createImageBitmap', bitmap)
+  let pngSize: number | null = 50 * 1024
+  vi.stubGlobal(
+    'OffscreenCanvas',
+    class {
+      getContext() {
+        return { fillRect() {}, drawImage() {} }
+      }
+      async convertToBlob({ type }: ImageEncodeOptions) {
+        const size = type === 'image/png' ? pngSize : 1024
+        if (size === null) throw new Error('无法编码 PNG')
+        return new Blob([new Uint8Array(size)], { type })
+      }
+    },
+  )
+  vi.stubGlobal(
+    'FileReader',
+    class {
+      result = ''
+      onload = () => {}
+      readAsDataURL(blob: Blob) {
+        this.result = blob.type + ':' + blob.size
+        this.onload()
+      }
+    },
+  )
+  try {
+    const send = (blob: Blob) => toAiDataUrls(blob, crop, 1, new AbortController().signal)
+    const screenshot = new Blob(['original'], { type: 'image/png' })
+    expect(await send(screenshot)).toEqual(['image/png:51200'])
+    expect(bitmap).toHaveBeenCalledWith(screenshot, 30, 50, 640, 320)
+    expect(await send(new Blob(['photo'], { type: 'image/jpeg' }))).toEqual(['image/jpeg:1024'])
+    const large = new Blob([new Uint8Array(129 * 1024)], { type: 'image/png' })
+    expect(await send(large)).toEqual(['image/jpeg:1024'])
+    bitmap.mockResolvedValueOnce({ width: 1800, height: 800, close: vi.fn() })
+    expect(await send(screenshot)).toEqual(['image/jpeg:1024'])
+    pngSize = 129 * 1024
+    expect(await send(screenshot)).toEqual(['image/jpeg:1024'])
+    pngSize = null
+    expect(await send(screenshot)).toEqual(['image/jpeg:1024'])
+  } finally {
+    vi.unstubAllGlobals()
+  }
+})
 
 it('只拆压缩后难读的长图，覆盖首尾和交界处，受剩余张数限制', () => {
   const parts = readingSlices(1080, 7200, 2)
