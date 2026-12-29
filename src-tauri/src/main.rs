@@ -299,13 +299,12 @@ fn ensure_prompts(defaults: HashMap<String, String>) -> Result<HashMap<String, S
 fn is_legacy_default_prompt(name: &str, current: &str) -> bool {
     let current = current.replace("\r\n", "\n");
     // 只升级与历史内置文件逐字一致的指令，保留用户改写的版本。
-    use sha2::{Digest, Sha256};
     // 与分段草稿续做共用一份历史指令清单。只登记曾经实际写入的旧版。
     static KNOWN: std::sync::LazyLock<HashMap<&str, Vec<&str>>> = std::sync::LazyLock::new(|| {
         serde_json::from_str(include_str!("../../src/prompts/legacy.json"))
             .expect("内置的旧版整理指令清单格式有误")
     });
-    let hash = format!("{:x}", Sha256::digest(current.as_bytes()));
+    let hash = text_digest(&current);
     if KNOWN
         .get(name)
         .is_some_and(|hashes| hashes.contains(&hash.as_str()))
@@ -631,7 +630,7 @@ fn split_legacy_recoveries(dir: &Path) -> Result<(), String> {
         return Ok(());
     };
     for (key, json) in records {
-        let target = dir.join(format!("{}.json", recovery_id(&key)));
+        let target = dir.join(format!("{}.json", text_digest(&key)));
         if !target.exists() {
             write_durable(&target, json.as_bytes())?;
         }
@@ -639,13 +638,13 @@ fn split_legacy_recoveries(dir: &Path) -> Result<(), String> {
     fs::remove_file(&legacy).map_err(|e| io_msg(&legacy, e))
 }
 
-fn recovery_id(key: &str) -> String {
+fn text_digest(key: &str) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(key.as_bytes()))
 }
 
 fn edit_recovery_id(root: &str, path: &str) -> Result<String, String> {
-    Ok(recovery_id(&edit_recovery_key(root, path)?))
+    Ok(text_digest(&edit_recovery_key(root, path)?))
 }
 
 fn edit_recovery_key(root: &str, path: &str) -> Result<String, String> {
@@ -1531,6 +1530,7 @@ fn relative_path(root: &Path, path: &Path) -> String {
 #[serde(rename_all = "camelCase")]
 struct NoteEntry {
     path: String,
+    version: String,
     title: String,
     /// 本软件写的笔记，标题跟着文件名走（见前端 noteTitle）
     app_note: bool,
@@ -1554,6 +1554,9 @@ struct NoteEntry {
 #[derive(serde::Serialize)]
 struct NoteList {
     notes: Vec<NoteEntry>,
+    /// 增量刷新按本次遍历顺序组装，数字指向上次的笔记，空位按顺序取本次新读的笔记。
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    order: Vec<Option<usize>>,
     /// 读不出来的文件（相对路径），收藏库页底部提示“有 N 个文件无法读取”
     failed: Vec<String>,
 }
@@ -1628,14 +1631,62 @@ fn collection_facts(root: String) -> Result<CollectionFacts, String> {
     })
 }
 
+// 同步工具可能恢复修改时间，只有同时拿到高精度的状态变更时间和文件标识才跳过正文。
+#[cfg(unix)]
+fn library_version(file: &fs::File) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let m = file.metadata().ok()?;
+    if m.ctime_nsec() == 0 || m.ino() == 0 {
+        return None;
+    }
+    Some(format!(
+        "{:x}:{:x}:{}:{}:{}:{}:{}",
+        m.dev(),
+        m.ino(),
+        m.len(),
+        m.mtime(),
+        m.mtime_nsec(),
+        m.ctime(),
+        m.ctime_nsec()
+    ))
+}
+
+// Windows 稳定版标准库尚不能取得文件状态变更时间。
+#[cfg(not(unix))]
+fn library_version(_file: &fs::File) -> Option<String> {
+    None
+}
+
 /// 领域按最外层文件夹算，用户在 Obsidian 里挪过文件也对得上
 #[tauri::command(async)]
-fn list_notes(root: String) -> Result<NoteList, String> {
+fn list_notes(
+    root: String,
+    known: Option<HashMap<String, (String, usize)>>,
+) -> Result<NoteList, String> {
     let mut notes = Vec::new();
+    let mut order = Vec::new();
     let failed = visit_notes(Path::new(&root), |path, rel, domain| {
-        let text = fs::read_to_string(path).ok()?;
+        let file = fs::File::open(path).ok()?;
+        let (version, content) = if let Some(version) = library_version(&file) {
+            (version, None)
+        } else {
+            // 无可靠元数据时读一次核对内容，仍可跳过重复解析和传输。
+            let text = std::io::read_to_string(&file).ok()?;
+            (text_digest(&text), Some(text))
+        };
+        if let Some((saved, index)) = known.as_ref().and_then(|entries| entries.get(rel)) {
+            if &version == saved {
+                order.push(Some(*index));
+                return Some(());
+            }
+        }
+        let text = content.or_else(|| std::io::read_to_string(file).ok())?;
         let note = parse_note_snapshot(rel, text).ok()?;
+        if known.is_some() {
+            order.push(None);
+        }
         notes.push(NoteEntry {
+            version,
             path: rel.to_owned(),
             title: note.title,
             app_note: split_frontmatter(&note.original_text)
@@ -1661,7 +1712,11 @@ fn list_notes(root: String) -> Result<NoteList, String> {
         });
         Some(())
     })?;
-    Ok(NoteList { notes, failed })
+    Ok(NoteList {
+        notes,
+        failed,
+        order,
+    })
 }
 
 /// 封面图只能从存放文件夹的“附件”里读，路径里不能有“..”
@@ -3667,7 +3722,7 @@ fn nested_vault() -> tempfile::TempDir {
 fn notes_in_subfolders_are_listed_under_their_domain() {
     let vault = nested_vault();
     let root = vault.path().to_string_lossy().into_owned();
-    let list = list_notes(root.clone()).unwrap();
+    let list = list_notes(root.clone(), None).unwrap();
     let mut found: Vec<_> = list
         .notes
         .iter()
@@ -3710,7 +3765,7 @@ fn an_unreadable_subfolder_is_reported_without_blocking_the_rest() {
     let root = vault.path().to_string_lossy().into_owned();
     let locked = vault.path().join("工作/项目A/存档");
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
-    let list = list_notes(root.clone());
+    let list = list_notes(root.clone(), None);
     let info = inspect_collection(root);
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
     let list = list.unwrap();
@@ -3808,7 +3863,7 @@ fn external_disk_supports_the_whole_note_lifecycle() {
     assert!(fs::read_to_string(root.join("新领域a/乙.md"))
         .unwrap()
         .contains("新领域a"));
-    let listed = list_notes(vault).unwrap();
+    let listed = list_notes(vault, None).unwrap();
     assert_eq!((listed.notes.len(), listed.failed.len()), (2, 0));
     let hidden = fs::read_dir(root.join("新领域a"))
         .unwrap()
@@ -4322,7 +4377,7 @@ fn collection_refreshes_when_a_domain_is_moved_outside() {
     let note = "---\ntitle: 样本\ndomain: 阅读\n---\n\n正文\n";
     fs::write(domain.join("样本.md"), note).unwrap();
     let root_name = root.to_string_lossy().into_owned();
-    assert_eq!(list_notes(root_name.clone()).unwrap().notes.len(), 1);
+    assert_eq!(list_notes(root_name.clone(), None).unwrap().notes.len(), 1);
     let (send, recv) = std::sync::mpsc::channel();
     let _watch = collection_watcher(&root, move |directories| {
         let _ = send.send(directories);
@@ -4335,7 +4390,10 @@ fn collection_refreshes_when_a_domain_is_moved_outside() {
         .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
         .expect("未收到目录变化通知")
     {}
-    assert!(list_notes(root_name.clone()).unwrap().notes.is_empty());
+    assert!(list_notes(root_name.clone(), None)
+        .unwrap()
+        .notes
+        .is_empty());
     assert!(list_subfolders(root_name).is_empty());
     assert_eq!(fs::read_to_string(moved.join("样本.md")).unwrap(), note);
 }
@@ -4430,7 +4488,7 @@ fn sync_folder_late_arrival_conflict_and_lock() {
         .unwrap();
     assert_eq!(read_note_at(root, "笔记.md").unwrap().content, "云盘晚到");
     fs::write(&other, "其他设备的内容").unwrap();
-    let entries = list_notes(root.to_string_lossy().into_owned()).unwrap();
+    let entries = list_notes(root.to_string_lossy().into_owned(), None).unwrap();
     assert_eq!(entries.notes.len(), 2);
     let locked = fs::OpenOptions::new()
         .read(true)
@@ -5203,7 +5261,7 @@ mod tests {
             vec![]
         )
         .is_err());
-        assert!(list_notes(root.to_string_lossy().into_owned())
+        assert!(list_notes(root.to_string_lossy().into_owned(), None)
             .unwrap()
             .notes
             .is_empty());
@@ -5600,7 +5658,7 @@ aliases:
         let original = "![](附件/共享.png)\n\n原正文";
         fs::write(root.join("笔记.md"), original).unwrap();
         fs::write(root.join("设计/项目/另一个引用.md"), "![[共享.png|240]]").unwrap();
-        let collection = list_notes(root.to_string_lossy().into_owned()).unwrap();
+        let collection = list_notes(root.to_string_lossy().into_owned(), None).unwrap();
         assert_eq!(collection.notes.len(), 2);
         let at_root = collection.notes.iter().find(|n| n.path == "笔记.md");
         assert_eq!(at_root.unwrap().domain, "其他");
@@ -6502,6 +6560,61 @@ cover: \"../附件/2026-10/a.png\"
     }
 
     #[test]
+    fn list_reuses_only_unchanged_readable_notes() {
+        let v = TempVault::new("note-refresh");
+        for name in ["未变", "修改", "移走", "删除", "损坏"] {
+            fs::write(v.0.join(format!("{name}.md")), "第一版").unwrap();
+        }
+        let first = list_notes(v.path(), None).unwrap();
+        let known: HashMap<_, _> = first
+            .notes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.path.clone(), (n.version.clone(), i)))
+            .collect();
+        let same = list_notes(v.path(), Some(known.clone())).unwrap();
+        assert!(same.notes.is_empty());
+        assert_eq!(same.order.iter().flatten().count(), 5);
+        // 同步工具原位改成等长内容后，有时会把修改时间恢复到原值。
+        let path = v.0.join("修改.md");
+        let time = path.metadata().unwrap().modified().unwrap();
+        fs::write(&path, "第二版").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        fs::rename(v.0.join("移走.md"), v.0.join("新名.md")).unwrap();
+        fs::remove_file(v.0.join("删除.md")).unwrap();
+        fs::write(v.0.join("损坏.md"), [0xff]).unwrap();
+        fs::write(v.0.join("新增.md"), "新正文").unwrap();
+        let diff = list_notes(v.path(), Some(known)).unwrap();
+        let reused: Vec<_> = diff
+            .order
+            .iter()
+            .flatten()
+            .map(|&i| first.notes[i].path.as_str())
+            .collect();
+        assert_eq!(reused, ["未变.md"]);
+        assert_eq!(diff.failed, ["损坏.md"]);
+        assert_eq!(diff.order.len(), 4);
+        let changed: HashMap<_, _> = diff
+            .notes
+            .iter()
+            .map(|n| (n.path.as_str(), n.body.trim()))
+            .collect();
+        assert_eq!(
+            changed,
+            HashMap::from([
+                ("修改.md", "第二版"),
+                ("新名.md", "第一版"),
+                ("新增.md", "新正文")
+            ])
+        );
+    }
+
+    #[test]
     fn collection_facts_match_list_without_private_content() {
         let v = TempVault::new("collection-facts");
         write(
@@ -6512,7 +6625,7 @@ cover: \"../附件/2026-10/a.png\"
         )
         .unwrap();
         let facts = collection_facts(v.path()).unwrap();
-        let list = list_notes(v.path()).unwrap();
+        let list = list_notes(v.path(), None).unwrap();
         assert_eq!(facts.failed, list.failed.len());
         assert_eq!(facts.notes.len(), 1);
         let n = &list.notes[0];
@@ -6537,7 +6650,7 @@ cover: \"../附件/2026-10/a.png\"
             thought
         );
         assert_eq!(note.extra.trim(), "aliases: [别名]");
-        let list = list_notes(v.path()).unwrap();
+        let list = list_notes(v.path(), None).unwrap();
         assert_eq!(
             serde_json::to_value(&list.notes[0]).unwrap()["collectionThought"],
             thought
@@ -6563,7 +6676,7 @@ cover: \"../附件/2026-10/a.png\"
         fs::write(v.0.join("最外层.md"), "不在领域文件夹里").unwrap();
         fs::write(v.0.join("设计UI").join("坏的.md"), [0xff, 0xfe, 0x00]).unwrap();
 
-        let list = list_notes(v.path()).unwrap();
+        let list = list_notes(v.path(), None).unwrap();
         let mut notes = list.notes;
         notes.sort_by(|a, b| a.path.cmp(&b.path));
         assert_eq!(notes.len(), 3);
@@ -6588,7 +6701,7 @@ cover: \"../附件/2026-10/a.png\"
         assert_eq!(n.cover, "附件/2026-10/a.png");
         assert_eq!(n.body.trim(), "正文第一段");
         assert_eq!(list.failed, ["设计UI/坏的.md"]);
-        assert!(list_notes(v.0.join("不存在").to_string_lossy().into_owned()).is_err());
+        assert!(list_notes(v.0.join("不存在").to_string_lossy().into_owned(), None).is_err());
     }
 
     #[test]

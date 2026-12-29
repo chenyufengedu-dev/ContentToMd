@@ -99,6 +99,14 @@ const activeNote = shallowRef<{ path: string; tags?: string[]; target?: SearchTa
 const notePath = computed(() => activeNote.value?.path)
 const noteDirty = ref(false)
 const libraryPreview = shallowRef<LibraryPreview>()
+// 仅照顾短时间内切回收藏库的情况，之后只留下原有首屏预览。
+watch(libraryPreview, (preview, _, cleanup) => {
+  if (!preview?.cached?.length) return
+  const timer = window.setTimeout(() => {
+    preview.cached = undefined
+  }, 60_000)
+  cleanup(() => window.clearTimeout(timer))
+})
 const library = ref<InstanceType<typeof LibraryPage>>()
 const notePage = ref<InstanceType<typeof NotePage>>()
 const settings = ref<InstanceType<typeof SettingsPage>>()

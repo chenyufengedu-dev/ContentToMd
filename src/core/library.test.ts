@@ -10,6 +10,7 @@ import {
   originalPath,
   folderOf,
   parseNoteList,
+  reusableNotes,
   noteExcerpt,
   previewLines,
   resolveAttachment,
@@ -411,4 +412,30 @@ it('仅本地收藏可与搜索和素材类型叠加，不猜测导入或缺少�
   expect(filterNotes(notes, { localOnly: true, tags: [], domain: null, query: '口述', types: ['音频'] })).toEqual([
     local,
   ])
+})
+
+it('增量结果保留目录顺序和未变笔记，不带回已删、改名或读取失败的旧内容', () => {
+  const previous = ['旧名', '未变', '已删', '失败'].map((title) =>
+    note({ path: title + '.md', body: title, version: 'v' }),
+  )
+  const result = parseNoteList(
+    {
+      notes: [note({ path: '新名.md', body: '新正文' })],
+      order: [null, 1],
+      failed: ['失败.md'],
+    },
+    previous,
+  )
+  expect(result.notes.map((n) => n.body)).toEqual(['新正文', '未变'])
+  expect(result.notes[1]).toBe(previous[1])
+  expect(result.failed).toEqual(['失败.md'])
+  expect(() => parseNoteList({ notes: [], order: [9] }, previous)).toThrow()
+})
+
+it('离开收藏库只短暂保留有版本的小笔记，超出容量的仍能在下次读回', () => {
+  const a = note({ path: '短.md', body: '短文', version: '1' })
+  const large = note({ path: '长.md', body: '原'.repeat(9_000_000), version: '2' })
+  const keep = reusableNotes([large, note({ path: '无版本.md' }), a])
+  expect(keep).toEqual([a])
+  expect(keep[0]).toBe(a)
 })

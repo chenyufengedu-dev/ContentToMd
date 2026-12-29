@@ -16,7 +16,7 @@ import type { Job } from '../core/pipeline'
 import { DRAFT_JSON, toDraft, type DraftData } from '../core/draft'
 import { ShellError } from '../core/errors'
 import { parseUsage, type UsageRecord } from '../core/cost'
-import { CollectionFactsSchema, parseNoteList } from '../core/library'
+import { CollectionFactsSchema, parseNoteList, type LibraryNote } from '../core/library'
 import { parseNoteFile } from '../core/note'
 import { imageMimeType, takeLeadingTitle } from '../core/importNote'
 import { NoteRecoverySchema, type NoteRecovery, type RecoveryAsset, type RecoveryMedia } from '../core/noteRecovery'
@@ -339,7 +339,13 @@ export const listObsidianVaults = () => invoke<{ name: string; path: string }[]>
 // 收藏库页（F21）
 export const collectionFacts = async (root: string) =>
   CollectionFactsSchema.parse(await invoke<unknown>('collection_facts', { root }))
-export const listNotes = async (root: string) => parseNoteList(await invoke<unknown>('list_notes', { root }))
+export async function listNotes(root: string, previous: LibraryNote[] = []) {
+  const known: Record<string, [string, number]> = {}
+  previous.forEach((note, index) => {
+    if (note.version) known[note.path] = [note.version, index]
+  })
+  return parseNoteList(await invoke<unknown>('list_notes', { root, known: previous.length ? known : null }), previous)
+}
 export const originalVersions = (root: string, paths: string[]) =>
   invoke<(string | null)[]>('original_versions', { root, paths })
 export const readCover = async (root: string, relPath: string) =>

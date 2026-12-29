@@ -51,6 +51,7 @@ it('收藏库首次读取不报零，同库先显示第一页，搜索等全文�
   const result = parseNoteList({
     notes: Array.from({ length: 61 }, (_, i) => ({
       title: '笔记' + i,
+      version: 'v' + i,
       path: String(i).padStart(2, '0') + '.md',
       domain: '设计',
       body: i === 60 ? '最后一篇' : '摘要',
@@ -64,6 +65,7 @@ it('收藏库首次读取不报零，同库先显示第一页，搜索等全文�
     await nextTick()
     app.unmount()
     app = mount()
+    expect(vi.mocked(listNotes).mock.calls.at(-1)?.[1]?.[60]).toBe(result.notes[60])
     expect(host.querySelector('.count')?.textContent).toBe('61')
     expect(host.querySelector('.grid')?.childElementCount).toBe(60)
     const input = host.querySelector('input')!
@@ -78,6 +80,7 @@ it('收藏库首次读取不报零，同库先显示第一页，搜索等全文�
     config.value = { ...config.value, vaultPath: '/other' }
     await nextTick()
     expect(host.querySelector('.count, .grid, .empty')).toBeNull()
+    expect(vi.mocked(listNotes).mock.calls.at(-1)?.[1]).toEqual([])
     finish({ notes: [], failed: [] })
     await nextTick()
     await nextTick()
@@ -146,6 +149,23 @@ describe('筛选和搜索', () => {
     host.remove()
     host.innerHTML = ''
     vi.unstubAllGlobals()
+  })
+
+  it('同库两次刷新交错，旧结果晚到不能恢复已删除的笔记', async () => {
+    const page = shallowRef<InstanceType<typeof LibraryPage>>()
+    const load = vi.mocked(listNotes)
+    load.mockResolvedValueOnce(list)
+    await mount({ ref: page })
+    let finish!: (value: NoteList) => void
+    load.mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+    const first = page.value!.load(true)
+    load.mockResolvedValueOnce(parseNoteList({ notes: [], order: [2] }, list.notes))
+    await page.value!.load(true)
+    expect(load.mock.calls.at(-1)?.[1]).toBe(list.notes)
+    finish(list)
+    await first
+    await settle()
+    expect(titles()).toEqual(['配色'])
   })
 
   const selectFilter = async (selector: string) => {

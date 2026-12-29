@@ -6,6 +6,7 @@ import { splitSentences } from './sourceMatch'
 
 const NoteSchema = z.object({
   path: z.string(), // 相对存放文件夹：领域/文件名.md
+  version: z.string().optional(),
   title: z.string(),
   appNote: z.boolean().optional(),
   author: z.string().optional().catch(undefined),
@@ -26,17 +27,46 @@ const NoteSchema = z.object({
 const NoteListSchema = z.object({
   notes: z.array(NoteSchema),
   failed: z.array(z.string()).catch([]),
+  order: z.array(z.int().nonnegative().nullable()).optional(),
 })
 
 export type LibraryNote = z.infer<typeof NoteSchema>
-export type NoteList = z.infer<typeof NoteListSchema>
+export type NoteList = Pick<z.infer<typeof NoteListSchema>, 'notes' | 'failed'>
 
 /** 外壳 list_notes 的结果 */
-export function parseNoteList(raw: unknown): NoteList {
-  const list = NoteListSchema.parse(raw)
-  for (const note of list.notes)
+export function parseNoteList(raw: unknown, previous: LibraryNote[] = []): NoteList {
+  const { notes, failed, order } = NoteListSchema.parse(raw)
+  for (const note of notes)
     if (note.appNote) note.title = noteTitle(note.title, note.path.split('/').at(-1)!.replace(/\.md$/i, ''))
-  return list
+  if (!order) return { notes, failed }
+  // 以本轮实际读到的目录为准，避免把已移走或不可读的旧条目合并回来。
+  let next = 0
+  const merged = order.map((index) => {
+    const note = index === null ? notes[next++] : previous[index]
+    if (!note) throw new Error('收藏库刷新结果不完整')
+    return note
+  })
+  if (next !== notes.length) throw new Error('收藏库刷新结果不完整')
+  return { notes: merged, failed }
+}
+
+/** 离开时仅借用已有对象，按字符总量和条目数限制占用。长文装不下时仍可保留后续短笔记。 */
+export function reusableNotes(notes: LibraryNote[]) {
+  let remaining = 8 * 1024 * 1024
+  const kept: LibraryNote[] = []
+  for (const n of notes) {
+    if (!n.version) continue
+    let size = 0
+    for (const field of Object.values(n)) {
+      if (typeof field === 'string') size += field.length
+      else if (Array.isArray(field)) for (const value of field) size += value.length + 1
+    }
+    if (size > remaining) continue
+    remaining -= size
+    kept.push(n)
+    if (kept.length === 8192) break
+  }
+  return kept
 }
 
 export const CollectionFactsSchema = z.object({
@@ -190,13 +220,20 @@ export function filterNotes(
       if (f.range && (n.created < f.range.start || n.created > f.range.end || !validDay(n.created))) return false
       if (!f.tags.every((t) => n.tags.includes(t))) return false
       if (!words.length) return true
-      // 正文里包括“图片中的文字”（方案 US10）
-      const text = [n.title, ...Array.from(attributes(n), (a) => a.text), n.body].join('\n').toLowerCase()
-      const original = originals?.get(n.path)?.toLowerCase()
-      if (!words.every((w) => text.includes(w) || original?.includes(w) || matchesFormatted(n, text, w))) return false
       const title = n.title.toLowerCase()
-      if (words.every((w) => title.includes(w))) inTitle.add(n)
-      return true
+      if (words.every((w) => title.includes(w))) {
+        inTitle.add(n)
+        return true
+      }
+      // 分字段查找，避免每次输入都把每篇笔记的全文再拼成一个长字符串。
+      const body = n.body.toLowerCase()
+      const original = originals?.get(n.path)?.toLowerCase()
+      const missing = words.filter((word) => {
+        if (title.includes(word) || body.includes(word) || original?.includes(word)) return false
+        for (const { text } of attributes(n)) if (text.toLowerCase().includes(word)) return false
+        return true
+      })
+      return !missing.length || matchesFormatted(n.body, body, missing)
     })
     .sort(
       (a, b) =>
@@ -207,10 +244,12 @@ export function filterNotes(
     )
 }
 
-/** 同一收藏库再次进入时的首屏。正文只有卡片摘要，不参与搜索。 */
+/** 同一收藏库再次进入时的首屏。展示用的短摘录不参与搜索。 */
 export interface LibraryPreview {
   root: string
   notes: LibraryNote[]
+  /** 仅供下一次文件核对，核对前不参与搜索和筛选。 */
+  cached?: LibraryNote[]
   total: number
   domains: Count[]
   tags: Count[]
@@ -301,21 +340,23 @@ function readableLines(body: string, formattedOnly = false) {
   return blockLines(new Lexer().blockTokens(body.replace(/\r\n?/g, '\n')), formattedOnly)
 }
 
-// 只在原文没找到时补查被格式拆开的词。笔记刷新后旧缓存随对象释放。
-const formattedCache = new WeakMap<LibraryNote, { body: string; text: string }>()
-function matchesFormatted(note: LibraryNote, raw: string, word: string) {
-  const cached = formattedCache.get(note)
-  if (cached?.body === note.body) return cached.text.includes(word)
+// 只在原文没找到时补查被格式拆开的词。命中即停，不在笔记之外再保留一份去格式的正文。
+function matchesFormatted(body: string, lower: string, missing: string[]) {
   // 去掉格式不会调换文字顺序。连按顺序都找不齐时，不必解析整篇笔记。
-  let start = 0
-  for (const char of word) {
-    const at = raw.indexOf(char, start)
-    if (at === -1) return false
-    start = at + char.length
+  for (const word of missing) {
+    let start = 0
+    for (const char of word) {
+      const at = lower.indexOf(char, start)
+      if (at === -1) return false
+      start = at + char.length
+    }
   }
-  const text = [...readableLines(note.body, true)].join('\n').toLowerCase()
-  formattedCache.set(note, { body: note.body, text })
-  return text.includes(word)
+  for (const line of readableLines(body, true)) {
+    const text = line.toLowerCase()
+    missing = missing.filter((word) => !text.includes(word))
+    if (!missing.length) return true
+  }
+  return false
 }
 
 /** 卡片背面的正文：最多取 max 行读得懂的文字 */

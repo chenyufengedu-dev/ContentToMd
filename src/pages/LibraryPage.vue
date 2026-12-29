@@ -12,6 +12,7 @@ import {
   type LibraryKind,
   type LibrarySelection,
   filterNotes,
+  reusableNotes,
   tagCounts,
   originalPath,
   type SearchTarget,
@@ -97,7 +98,8 @@ async function load(quiet = false) {
   if (!quiet) loading.value = true
   loadError.value = ''
   try {
-    const r = await listNotes(location)
+    const cached = props.preview?.root === location ? props.preview.cached : undefined
+    const r = await listNotes(location, notes.value.length ? notes.value : (cached ?? []))
     if (request !== loadRequest || location !== root.value) return
     const restore = quiet || preview.value ? rememberPosition() : undefined
     loading.value = false
@@ -117,7 +119,10 @@ async function load(quiet = false) {
       if (!quiet) loadError.value = `暂时无法读取收藏库：${location}。`
     }
   } finally {
-    if (request === loadRequest) loading.value = false
+    if (request === loadRequest) {
+      loading.value = false
+      if (props.preview) emit('preview', undefined)
+    }
   }
 }
 onMounted(load)
@@ -306,9 +311,10 @@ onBeforeUnmount(() => {
     emit('preview', undefined)
     return
   }
-  // 只在离开时留一页，不保留图片、全文或上一次的筛选条件。
+  // 首屏只展示一页短摘录，文件核对单独复用已读的笔记，不保留附件或筛选条件。
   emit('preview', {
     root: root.value,
+    cached: reusableNotes(notes.value),
     notes: allNotes.value.slice(0, PAGE).map((note) => ({
       ...note,
       keywords: [],
