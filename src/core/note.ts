@@ -21,6 +21,8 @@ import {
 import type { Domain } from './config'
 import { OTHER_DOMAIN_ID, checkDomainName, reservedDevice } from './config'
 import domainSuggestion from '../prompts/_领域建议.md?raw'
+import scopedSummary from '../prompts/_条件摘要.md?raw'
+import legacy from '../prompts/legacy.json'
 
 export type Mode = '原文精修' | '要点提炼' | '视觉收藏' | '提取内容'
 export const MODES: Mode[] = ['要点提炼', '原文精修', '视觉收藏', '提取内容']
@@ -46,6 +48,11 @@ export type Prompts = Record<'_通用' | Mode, string>
 
 const aiDomain = (domain: Domain) => !domain.missing && !domain.folderIssue
 
+/** 只替换需要压缩条件的默认摘要，不改写落盘指令或草稿的分段复用依据。 */
+export function withScopedSummary(system: string) {
+  return system.replace(/^- summary：.*$/m, scopedSummary.trim())
+}
+
 export function buildSystemPrompt(prompts: Prompts, mode: Mode, domains: Domain[], existingTags: string[]): string {
   const output = mode === '提取内容' && usesDefaultPrompt(prompts, mode) ? 'images' : 'note'
   return commonPrompt(prompts, domains, existingTags, output) + '\n\n' + prompts[mode]
@@ -68,18 +75,55 @@ export function buildMetaPrompt(prompts: Prompts, domains: Domain[], existingTag
   return commonPrompt(prompts, domains, existingTags, spoken ? 'transcript' : 'meta') + '\n\n' + lines.join('\n')
 }
 
-function commonPrompt(
-  prompts: Prompts,
-  domains: Domain[],
-  existingTags: string[],
-  output: 'note' | 'images' | 'meta' | 'transcript',
-): string {
+function promptLists(domains: Domain[], existingTags: string[]) {
   const domainList = domains
     .filter(aiDomain)
     .map((d) => `${d.id} ${d.name}`)
     .join('，')
   // 已有标签只附最常用的一部分，避免指令过长
   const tags = existingTags.length ? existingTags.slice(0, 200).join('、') : '（还没有）'
+  return { domainList, tags }
+}
+
+/** 旧草稿保存的是拼好的指令。仅当变化来自内置指令升级，才可沿用已完成的分段。 */
+export async function upgradedChunkPrompt(
+  saved: string,
+  prompts: Prompts,
+  mode: Mode,
+  domains: Domain[],
+  existingTags: string[],
+) {
+  const previous = saved.replaceAll('\r\n', '\n')
+  const active = prompts[mode].replaceAll('\r\n', '\n')
+  const split = previous.endsWith('\n\n' + active)
+    ? previous.length - active.length - 2
+    : previous.lastIndexOf('\n\n## 整理方式：' + mode)
+  if (split < 0) return false
+  const known = async (key: keyof Prompts, text: string) => {
+    if (!usesDefaultPrompt(prompts, key)) return false
+    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
+    const hash = Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('')
+    return legacy[key].includes(hash)
+  }
+  const oldMode = previous.slice(split + 2)
+  if (oldMode !== active && !(await known(mode, oldMode))) return false
+  const common = previous.slice(0, split)
+  if (common === commonPrompt(prompts, domains, existingTags, 'note').replaceAll('\r\n', '\n')) return true
+  // 只还原当前领域和标签，避免把用户更改分类的情况当成自动升级。
+  const { domainList, tags } = promptLists(domains, existingTags)
+  return known(
+    '_通用',
+    common.replace('：' + domainList + '\n', '：{{领域列表}}\n').replace('：' + tags + '\n', '：{{已有标签}}\n'),
+  )
+}
+
+function commonPrompt(
+  prompts: Prompts,
+  domains: Domain[],
+  existingTags: string[],
+  output: 'note' | 'images' | 'meta' | 'transcript',
+): string {
+  const { domainList, tags } = promptLists(domains, existingTags)
   // 逐图文字和元数据由程序拼正文。仅从内置格式中移除不适用的字段，保留自定义通用指令。
   let template = prompts._通用
   if (output !== 'note' && usesDefaultPrompt(prompts, '_通用')) {

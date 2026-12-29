@@ -57,12 +57,14 @@ import visualSpeech from '../prompts/_视频口播.md?raw'
 import { usesDefaultPrompt } from './defaultPrompts'
 import type { RecoveryMedia } from './noteRecovery'
 import { modelText, mergeLabels, type ImportedFacts } from './importNote'
-import { importExcerpt } from './importExcerpt'
+import { importExcerpt, mergeEvidence } from './importExcerpt'
 import {
   buildImageExtractionBody,
   extractionResult,
   buildMetaPrompt,
   buildSystemPrompt,
+  withScopedSummary,
+  upgradedChunkPrompt,
   joinParagraphs,
   parseMetaResult,
   splitSentences,
@@ -350,11 +352,13 @@ export async function runJob(job: Job, ctx: RunContext): Promise<void> {
   // 常用标签会随收藏库内容变化。分段续做只比较整理规则和领域，发给模型的仍是当前标签。
   // 旧草稿保存的是完整指令，首次恢复时也接受完全匹配的旧值。
   const promptKey = job.mode === '原文精修' ? buildSystemPrompt(prompts, job.mode, ctx.config.domains, []) : system
-  if (
-    job.organizePrompt !== promptKey &&
-    job.organizePrompt !== system &&
-    (job.organizePrompt !== undefined || job.chunkResults !== undefined)
-  ) {
+  const saved = job.organizePrompt
+  let changed = saved === undefined ? job.chunkResults !== undefined : saved !== promptKey && saved !== system
+  if (changed && saved && job.chunkResults && (job.mode === '原文精修' || job.mode === '要点提炼')) {
+    const tags = job.mode === '原文精修' ? [] : ctx.existingTags
+    changed = !(await upgradedChunkPrompt(saved, prompts, job.mode, ctx.config.domains, tags))
+  }
+  if (changed) {
     const old = job.steps.find((step) => step.id === 'organize')
     if (old) old.status = 'pending'
     job.chunkResults = job.chunkPlan = undefined
@@ -638,6 +642,14 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
     const target = job.chunkPlan?.target
     if (byText && (target || (mode === '原文精修' && job.transcript!.length > REFINE_SINGLE_MAX)))
       return organizeInChunks(job, ctx, step, kind, system, extra, onText, target ?? REFINE_CHUNK)
+    if (
+      byText &&
+      job.type === '文字' &&
+      !job.request?.trim() &&
+      usesDefaultPrompt(ctx.prompts, mode) &&
+      usesDefaultPrompt(ctx.prompts, '_通用')
+    )
+      system = withScopedSummary(system)
     const reference = modelText(supplement)
     const user = frames.length
       ? [
@@ -968,7 +980,8 @@ async function organizeInChunks(
   target: number,
 ) {
   const refining = job.mode === '原文精修'
-  const chunks = splitTextChunks(modelText(job.transcript!), target)
+  const source = modelText(job.transcript!)
+  const chunks = splitTextChunks(source, target)
   const supplement = mediaSupplement(job)
   // 分段精修只把简介开头作为校对依据，避免每段都发送长文。文末完整保留一次。
   const reference = modelText(supplement).slice(0, REFINE_SINGLE_MAX)
@@ -1082,7 +1095,13 @@ async function organizeInChunks(
       throw new AppError('format', '未能生成长文标题和摘要，请重试。')
     head = { ...head, title: raw.title.trim(), summary: raw.summary.trim() }
   } else if (parts.length > 1) {
-    const merged = await mergeMeta(job, ctx, step, kind, drafts)
+    const mode = refining ? '原文精修' : '要点提炼'
+    // 排版换行可能把“不”和“取消”拆开，不能按换行截取原句。
+    const evidence =
+      usesDefaultPrompt(ctx.prompts, mode) && usesDefaultPrompt(ctx.prompts, '_通用')
+        ? mergeEvidence(splitSentences(source.replace(/\r?\n/g, ' ')))
+        : ''
+    const merged = await mergeMeta(job, ctx, step, kind, drafts, evidence)
     if (merged) {
       domainFallback = merged.domainFallback
       head = {
@@ -1104,18 +1123,30 @@ async function organizeInChunks(
 }
 
 /** 用各块的标题和摘要写出全文的标题、摘要、领域和标签。正文已经整理好了，这一步失败时改用第一块的，不让整条失败 */
-async function mergeMeta(job: Job, ctx: RunContext, step: StepState, kind: 'text' | 'vision', drafts: NoteDraft[]) {
+async function mergeMeta(
+  job: Job,
+  ctx: RunContext,
+  step: StepState,
+  kind: 'text' | 'vision',
+  drafts: NoteDraft[],
+  evidence: string,
+) {
   const outline = drafts
     .map((d, i) => `第 ${i + 1} 段\n标题：${d.title}\n摘要：${d.summary}\n关键词：${d.keywords.join('、')}`)
     .join('\n\n')
+  const material = evidence ? `${outline}\n\n原文节选（按原文顺序，段落不连续）\n${evidence}` : outline
+  const task = '同一篇长文各段的标题和摘要，请为全文写标题和摘要'
+  const system = buildMetaPrompt(ctx.prompts, ctx.config.domains, ctx.existingTags, false)
   try {
     const raw = await askJson(
       job,
       ctx,
       step,
       kind,
-      buildMetaPrompt(ctx.prompts, ctx.config.domains, ctx.existingTags, false),
-      buildUserMessage('同一篇长文各段的标题和摘要，请为全文写标题和摘要', outline, { shareText: job.shareText }),
+      evidence ? withScopedSummary(system) : system,
+      buildUserMessage(evidence ? task + '。用原文节选核对决定及适用条件，以原文为准。' : task, material, {
+        shareText: job.shareText,
+      }),
     )
     return parseMetaResult(raw, ctx.config.domains)
   } catch (e) {

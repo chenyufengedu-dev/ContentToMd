@@ -269,13 +269,22 @@ fn ensure_prompts(defaults: HashMap<String, String>) -> Result<HashMap<String, S
     for (name, text) in defaults {
         let path = dir.join(format!("{name}.md"));
         let current = match fs::read_to_string(&path) {
-            Ok(current) if !is_legacy_default_prompt(&name, &current) => current,
-            Ok(_) => {
-                let pending = path.with_extension("md.upgrade");
-                fs::write(&pending, &text).map_err(|e| failed("写入", &pending, e))?;
-                fs::rename(&pending, &path).map_err(|e| failed("写入", &path, e))?;
-                text
+            Ok(current)
+                if current != text
+                    && !path.is_symlink()
+                    && is_legacy_default_prompt(&name, &current) =>
+            {
+                let pending = pending_file(&dir, text.as_bytes())?;
+                // 写临时文件期间用户可能刚好保存了自己的指令。
+                let latest = fs::read_to_string(&path).map_err(|e| failed("读取", &path, e))?;
+                if latest == current && !path.is_symlink() {
+                    fs::rename(&pending, &path).map_err(|e| failed("写入", &path, e))?;
+                    text
+                } else {
+                    latest
+                }
             }
+            Ok(current) => current,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 fs::write(&path, &text).map_err(|e| failed("写入", &path, e))?;
                 text
@@ -291,57 +300,25 @@ fn is_legacy_default_prompt(name: &str, current: &str) -> bool {
     let current = current.replace("\r\n", "\n");
     // 只升级与历史内置文件逐字一致的指令，保留用户改写的版本。
     use sha2::{Digest, Sha256};
-    let old_hash = match name {
-        "提取内容" => "30afa708ece6ef187a11da9fcd42ae47ae30ff9b2a7581ae7f6cdccbc0def965",
-        "要点提炼" => "cc84abaa8d3346cb7251388970a15bc9128c522f3ccdb4720fc7f4caf92b7f46",
-        "原文精修" => "dfd2d6d5aaabb17635d0ecdef75da5c5c4a1fd8bff54cc26aa110fe5f5cc0fb6",
-        "视觉收藏" => "2ccf72592fdff9e4aa6c4baa90ddec8c569633be8f580fd053de438481a4c750",
-        _ => "",
-    };
-    let previous = match name {
-        "原文精修" => "8e4e1fda7e733a5cacd9352548e8e5c7e8e3ef0cbd261a776239bcc05e9a57b8",
-        "视觉收藏" => "9b2e7ad0cd7392cae8794ff19a8c7a94a6d243d131ee5c3d6aeea5bb45706a0c",
-        "要点提炼" => "35480ade5d0299491c74a7871cd6b64770f38427d299024deb7d5f89d52cdf69",
-        "提取内容" => "e41472b42ec26f89f6e9a93dd2db43d7b68bd78af9f71541179c8e6240f60b70",
-        _ => "",
-    };
+    // 与分段草稿续做共用一份历史指令清单。只登记曾经实际写入的旧版。
+    static KNOWN: std::sync::LazyLock<HashMap<&str, Vec<&str>>> = std::sync::LazyLock::new(|| {
+        serde_json::from_str(include_str!("../../src/prompts/legacy.json"))
+            .expect("内置的旧版整理指令清单格式有误")
+    });
     let hash = format!("{:x}", Sha256::digest(current.as_bytes()));
-    let v120 = match name {
-        "原文精修" => "a933185bcefd4524e7dec4f50b4d0861540503dfbe071e0d88eed18a6e585195",
-        "视觉收藏" => "88ef332fc85ffeb8422cc6b1c2c6fbf477249e03fc7af121a7ff726ebab7d4e0",
-        "要点提炼" => "052d7381ad1175c6020539a6256af3999b87806e98998e71db050e5a26b964e9",
-        "提取内容" => "b13bbe7d34d2397bef2051b3096f364f55b41868542a75c8cfb738bcc7b6fc16",
-        _ => "",
-    };
-    if hash == old_hash || hash == previous || hash == v120 {
+    if KNOWN
+        .get(name)
+        .is_some_and(|hashes| hashes.contains(&hash.as_str()))
+    {
         return true;
     }
     match name {
-        "提取内容" => {
-            hash == "a2871aab5630ac7c71a7f04f44149737ed6a024f869e8cc54d07f4d6df597e83"
-        }
         "_通用" => {
             let old = include_str!("legacy-_通用.md").replace("\r\n", "\n");
             let domain = include_str!("../../src/prompts/_领域建议.md").replace("\r\n", "\n");
-            // 加粗规则加入前、后的两版，各有领域建议占位和展开两种形式。
-            current == old
-                || current == old.replace("{{领域建议}}", domain.trim())
-                || hash == "1d73a7bda7bbeda3aa70656cdcf62a71561356b7352c8d63d18e77687eb2fe3c"
-                || hash == "a6a8e922a8f7f56d6c4ee073df1f78a2eb0d9321342dcc43857af14b54868d26"
-                || hash == "cdd78c6c77f45d1b0429509156804c1abaefbfa9cdb5ec8cad5f89a11acfe4ee"
-                || hash == "c8859d79d7076ca727a8a3e8e11e191493d2d9436631275f54294eff3488e4f3"
-                // 调整生成顺序前，开发版实际写入的通用指令。
-                || hash == "c25a979925ea75396cc792c0cc19ff27380996507d12ea05aee7444c207b5a2f"
-                // 摘要限字数前，1.3.0～1.3.2 写入的，以及开发版的过渡写法。
-                || hash == "1fb104ed100cb0e659e01fe67fad7f2649789a66b1538c85a163d6ce9006105d"
-                || hash == "eef8f5c3df31a0b1e6c65b073f01d990a6b726403f2696f4577a415d349514b7"
+            current == old || current == old.replace("{{领域建议}}", domain.trim())
         }
-        "要点提炼" => {
-            hash == "3884cd8193714d21df9fa1014a6e8fe28397636670288bbb87a87f1417730467"
-                || hash == "762d3e44c5e4db25f7ab65a94c3d576f049c5d05840bab517cfb23ad61cdea9a"
-                || hash == "c65e15bc0a510b4ebe04ec4e8284d67d70303dfddfaa74ba55f8869b79446fb1"
-                || current == include_str!("legacy-要点提炼.md").replace("\r\n", "\n")
-        }
+        "要点提炼" => current == include_str!("legacy-要点提炼.md").replace("\r\n", "\n"),
         _ => false,
     }
 }
@@ -5055,6 +5032,25 @@ mod tests {
             "_通用",
             include_str!("../../src/prompts/_通用.md")
         ));
+    }
+
+    #[test]
+    fn upgrades_only_unedited_common_prompt_from_1_5() {
+        // 这两版实际落盘的通用指令只改过摘要一行。
+        let saved = include_str!("legacy-1.3.2-_通用.md").replace(
+            "- summary：用一句话概括完整内容，保留改变结论的例外，写清哪种情况对应哪种结果",
+            "- summary：一句话，不超过 50 字，直接写最重要的结论或做法，不用“作者分享”“汇总”这类开头，不写“视情况而定”这类空话。内容有好几个不相干的话题时，不挑其中一个下结论，只写讲了哪几件事。结论有适用条件时带上条件，其余细节留在正文",
+        );
+        assert!(saved.contains("视情况而定"));
+        assert!(is_legacy_default_prompt(
+            "_通用",
+            &saved.replace('\n', "\r\n")
+        ));
+        assert!(!is_legacy_default_prompt(
+            "_通用",
+            &saved.replace("50 字", "80 字")
+        ));
+        assert!(!is_legacy_default_prompt("要点提炼", &saved));
     }
 
     /// 直接使用 1.3.2 实际写入的指令，避免新版措辞变化时连带改写历史样本。

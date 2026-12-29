@@ -5,6 +5,8 @@ import { DEFAULT_PROMPTS } from './defaultPrompts'
 import { newTextJob, runJob, type RunContext } from './pipeline'
 import type { Fetch } from './services'
 import wording from '../prompts/_表述规则.md?raw'
+import oldCommon from '../../src-tauri/src/legacy-1.3.2-_通用.md?raw'
+import { buildSystemPrompt } from './note'
 
 const AI_RESULT = {
   title: '标题',
@@ -93,6 +95,70 @@ describe('长文的整理', () => {
     expect(body.startsWith('正文1')).toBe(true)
     expect(body.indexOf('正文2')).toBeGreaterThan(body.indexOf('正文1'))
     expect(body.indexOf('正文3')).toBeGreaterThan(body.indexOf('正文2'))
+  })
+
+  it('汇总时在材料内附上分段摘要漏掉的决定和例外，不重发全文、个人想法或本机链接', async () => {
+    const { fetch, seen, outlines } = chunkFetch((n) => filler(n))
+    const decision = '最终决定周日正常开放。'
+    const exception = '例外是北门，仅限工作人员通行。'
+    const text = [
+      '---\ncollection_thought: 最终决定私下询问\n---',
+      LONG,
+      decision,
+      '更正见[附件](file:///Users/private/test.txt)。',
+      exception,
+    ].join('\n')
+    const job = newTextJob('记录.txt', text, '原文精修')
+    await runJob(job, ctx(fetch))
+    expect(seen).toHaveLength(3)
+    expect(outlines).toHaveLength(1)
+    const material = outlines[0].split('<<<材料开始>>>')[1].split('<<<材料结束>>>')[0]
+    expect(material).toContain('第3段摘要')
+    expect(material).toContain(decision)
+    expect(material).toContain(exception)
+    expect(material.indexOf(decision)).toBeLessThan(material.indexOf(exception))
+    expect(outlines[0]).not.toMatch(/甲甲|私下询问|Users|private/)
+    expect(job.draft?.body).toBe([1, 2, 3].map(filler).join('\n\n'))
+  })
+
+  it('汇总补充原句时保留跨行否定，排除以数字开头的本机路径', async () => {
+    const { fetch, outlines } = chunkFetch((n) => filler(n))
+    const input = '北门不\n取消夜间值班。最终决定保存到 D:/2026年/12月/28日工资表.xlsx。'
+    await runJob(newTextJob('值班.txt', LONG + '\n' + input, '原文精修'), ctx(fetch))
+    expect(outlines[0]).toMatch(/北门不\s*取消夜间值班。/)
+    expect(outlines[0]).not.toContain('工资表')
+  })
+
+  it('仅在默认的纯文字整理和需要核对原句的汇总中调整摘要，保留文档与导入的原规则', async () => {
+    const systems: string[] = []
+    const context = ctx(async (_url, init) => {
+      systems.push(JSON.parse(String(init?.body)).messages[0].content)
+      return reply(AI_RESULT)
+    })
+    const content = '仅限团体预约。'
+    await runJob(newTextJob('通知.txt', content, '要点提炼'), context)
+    await runJob(newTextJob('通知.pdf', content, '要点提炼', '文档'), context)
+    await runJob(newTextJob('通知.md', content, '导入笔记'), context)
+    context.prompts = { ...DEFAULT_PROMPTS, 要点提炼: '按原文填写' }
+    await runJob(newTextJob('通知.txt', content, '要点提炼'), context)
+    expect(systems.map((text) => /- summary：[^\n]+只写主题/.test(text))).toEqual([true, false, false, false])
+  })
+
+  it('汇总原句有总量限制，保留最后的更正，不截断过长的句子', async () => {
+    const { fetch, outlines } = chunkFetch((n) => filler(n))
+    const input = '仅限团体报名。'.repeat(110) + '最终讨论' + para('甲') + '更正为个人也能报名。'
+    await runJob(newTextJob('须知.txt', LONG + '\n' + input, '原文精修'), ctx(fetch))
+    expect(outlines[0]).toContain('更正为个人也能报名。')
+    expect(outlines[0]).not.toContain('最终讨论')
+    expect(outlines[0].length).toBeLessThan(1000)
+  })
+
+  it('自定义整理方式的汇总只使用分段结果', async () => {
+    const { fetch, outlines } = chunkFetch((n) => filler(n))
+    const context = ctx(fetch)
+    context.prompts = { ...DEFAULT_PROMPTS, 原文精修: '只保留问答' }
+    await runJob(newTextJob('访谈.txt', LONG + '\n最终决定不报名。', '原文精修'), context)
+    expect(outlines[0]).not.toContain('最终决定不报名')
   })
 
   it('某一块的输出比原文短了四成以上（被改成摘要）就自动重试一次', async () => {
@@ -186,6 +252,27 @@ describe('长文的整理', () => {
     await runJob(job, ctx(fetch))
     expect([...seen].sort()).toEqual([1, 2, 3])
     expect(job.draft?.body).toContain('默认正文1')
+  })
+
+  it('只有内置指令自动升级时才复用旧草稿中已付费的段落', async () => {
+    const { fetch, seen } = chunkFetch((n) => filler(n))
+    const context = ctx(fetch)
+    const prior = { ...DEFAULT_PROMPTS, _通用: oldCommon }
+    const job = newTextJob('会议.txt', LONG, '原文精修')
+    job.organizePrompt = buildSystemPrompt(prior, '原文精修', context.config.domains, [])
+    job.chunkPlan = { target: 3000, sizes: [2001, 2001, 2001] }
+    job.chunkResults = {
+      0: { draft: { ...AI_RESULT, domainId: 1, body: '已处理的第一段', image_captions: [] }, domainFallback: false },
+    }
+    const restore = () => fromDraft(JSON.parse(JSON.stringify(toDraft(job).data)), {}).job
+    const resumed = restore()
+    await runJob(resumed, context)
+    expect(seen.sort()).toEqual([2, 3])
+    expect(resumed.draft?.body).toContain('已处理的第一段')
+    seen.length = 0
+    job.organizePrompt += '只留日期'
+    await runJob(restore(), context)
+    expect(seen.sort()).toEqual([1, 2, 3])
   })
 
   it('限定范围时跳过无关段，按顺序保留正文并基于保留内容生成标题摘要', async () => {

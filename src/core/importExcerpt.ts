@@ -1,4 +1,4 @@
-// 只为导入笔记补标题、标签和摘要取材。传入的是整篇脱敏后的副本，正文另存。
+// 只从已经脱敏的副本中取材，不改写笔记正文。
 const LIMIT = 12000
 const GAP = '\n\n［中间有省略］\n\n'
 const heading = /^(?: {0,3}#{1,6}[ \t]+|第[一二三四五六七八九十百千\d]+[章节篇]|[一二三四五六七八九十]+、)/m
@@ -8,6 +8,22 @@ const condition = /总结|注意事项|例外|除非|仅限|前提|不得|截止
 
 // 切点附近出现标题或结论时，前后都留出上下文。不能把“不取消”截成“取消”。
 const cue = new RegExp(decision.source + '|' + condition.source, 'i')
+
+/** 给分段汇总保留少量原句。优先留后文的修订，再按原序核对，避免截掉否定词。 */
+export function mergeEvidence(sentences: string[]): string {
+  const chosen = new Map<string, number>()
+  let remaining = 600
+  for (const pattern of [decision, condition]) {
+    for (let i = sentences.length - 1; i >= 0 && chosen.size < 6; i--) {
+      const sentence = sentences[i]
+      if (sentence.length > Math.min(150, remaining) || chosen.has(sentence) || !pattern.test(sentence)) continue
+      if (/<<<|>>>|file:|[\\/]/i.test(sentence)) continue
+      chosen.set(sentence, i)
+      remaining -= sentence.length + 1
+    }
+  }
+  return sentences.filter((s, i) => chosen.get(s) === i).join('\n')
+}
 
 function breakPoint(text: string, start: number, size: number) {
   const last = size - Math.min(80, Math.floor(size / 3))
