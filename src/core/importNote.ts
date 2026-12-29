@@ -107,7 +107,7 @@ export function modelText(input: string) {
   if (!text.includes(']') && !text.includes('<')) return text
   return (
     rebaseBodyAttachments(text, (path) => (isLocalPath(path) || /^file:/i.test(path) ? 'local-file' : path), true)
-      // Obsidian 嵌入的图片只留文件名：不带文件夹 Obsidian 也认得
-      .replace(/!\[\[[^\]|]*[\\/]/g, '![[')
+      // Obsidian 的嵌入和双链只留文件名。
+      .replace(/\[\[[^[\]|\r\n]*[\\/]/g, '[[')
   )
 }

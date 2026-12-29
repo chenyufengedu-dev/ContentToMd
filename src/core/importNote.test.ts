@@ -77,3 +77,12 @@ it('发给模型的副本隐藏本地链接、图片和引用路径，保留网�
   expect(copy).toContain('https://example.com')
   expect(modelText('看 ![[私人/2026/病历.png|300]] 和 ![[图.png]]')).toBe('看 ![[病历.png|300]] 和 ![[图.png]]')
 })
+
+it('只隐藏 HTML 内的本机地址，不改正文同名参数或网页地址', () => {
+  const text =
+    '代码示例：src=demo\n\n<a href="https://example.com"><img height="100" SRC="私密目录/a.png" srcset="私密目录/b.png 2x"></a>'
+  const copy = modelText(text)
+  expect(copy).not.toContain('私密目录')
+  expect(copy).toContain('https://example.com')
+  expect(copy).toContain('src=demo')
+})

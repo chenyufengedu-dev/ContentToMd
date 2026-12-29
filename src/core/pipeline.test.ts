@@ -828,6 +828,118 @@ it('长文一段失败后不再开始新的段，已经在跑的做完并留下�
   expect(Object.keys(job.chunkResults ?? {})).toEqual(['1', '2'])
 })
 
+describe('导入长笔记只补信息', () => {
+  async function material(body: string) {
+    const job = newTextJob('本机文件.md', body, '导入笔记')
+    job.imported = { title: '原题', tags: ['原标签'], keywords: [], collectionThought: '个人想法' }
+    const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
+    await runJob(job, ctx(fetch))
+    expect(calls.urls).toHaveLength(1)
+    expect(job.draft?.body === body && job.transcript === body).toBe(true)
+    expect(job.draft).toMatchObject({ title: '原题', collectionThought: '个人想法' })
+    expect(job.draft?.tags).toContain('原标签')
+    expect(JSON.stringify(calls.bodies)).not.toMatch(/个人想法|本机文件|私密目录/)
+    const [request] = calls.bodies as { messages: { content: string }[] }[]
+    const sent = request.messages[1].content.split('<<<材料开始>>>\n')[1].split('\n<<<材料结束>>>')[0]
+    expect(sent.length).toBeLessThanOrEqual(12000)
+    return sent
+  }
+
+  it('一万二千字以内完整读取，包括旧截断点之后的变更', async () => {
+    const body = '记录'.repeat(5998) + '计划作废'
+    expect((await material(body)) === body).toBe(true)
+  })
+
+  it('首尾、各节开头和中途更正按原顺序入选，先处理完整的本机引用', async () => {
+    const log = '按照原先的安排进行场地测试。\n'.repeat(420)
+    const body = [
+      '开场',
+      log,
+      '## 北区\n北区只开放一层。',
+      log,
+      '更正：活动改到周日。',
+      log,
+      '## 南区\n南门有台阶。',
+      log,
+      '![路线][图]\n\n[图]: /私密目录/路线.png',
+      '完稿',
+    ].join('\n\n')
+    const sent = await material(body)
+    expect(sent).toMatch(
+      /^开场.*## 北区.*北区只开放一层。.*更正：活动改到周日。.*## 南区.*南门有台阶。.*local-file.*完稿$/s,
+    )
+    expect(sent).toContain('省略')
+  })
+
+  it('超过五万字且没有换行也能读到中间的决定，不切坏表情', async () => {
+    const body = '前言。' + '当天晴🌤。'.repeat(5400) + '最终决定仅开放东楼。' + '记录🌳。'.repeat(12000) + '尾声'
+    const sent = await material(body)
+    expect(sent).toMatch(/^前言。.*最终决定仅开放东楼。.*尾声$/s)
+    expect(sent).not.toMatch(/[\uD800-\uDFFF]/u)
+  })
+
+  it('硬切处的更正和后一句一起保留', async () => {
+    const change = '更正：活动延期至周日。'
+    const body = '甲'.repeat(9359) + change + '乙'.repeat(28000)
+    expect((await material(body)).includes(change)).toBe(true)
+  })
+
+  it('取到决定时不把前面的否定词切掉', async () => {
+    const sent = await material('甲'.repeat(7479) + '不取消活动。' + '乙'.repeat(20000))
+    expect(sent.includes('不取消活动。')).toBe(true)
+  })
+
+  it('优先保留各章开头和上一章结尾', async () => {
+    const sections = Array.from({ length: 5 }, (_, i) =>
+      ['## 章节' + i, '开场' + i + '。', '本日的天气情况和场地信息。'.repeat(200), '结尾' + i + '。'].join('\n'),
+    )
+    const sent = await material(sections.join('\n\n'))
+    sections.forEach((_, i) => {
+      expect(sent.includes('开场' + i + '。')).toBe(true)
+      expect(sent.includes('结尾' + i + '。')).toBe(true)
+    })
+  })
+
+  it('旧截断点之后的特殊文件链接也要先隐藏路径', async () => {
+    const body = [
+      '甲'.repeat(28000),
+      '![图](/私密目录/图(1).png)',
+      '[资料](file:///私密目录/会(2).pdf)',
+      '<img src="/私密目录/图.png" height="120">',
+      '[[私密目录/文件.md]]',
+      '[原网页](https://example.com/a(b))',
+    ].join('\n\n')
+    const sent = await material(body)
+    expect(sent.includes('https://example.com/a(b)')).toBe(true)
+  })
+
+  it('章节多时缩短各章摘录，让靠后的章节也能读到标题和首段', async () => {
+    const body = Array.from({ length: 60 }, (_, i) =>
+      ['## 第' + i + '节', '该节主题为样本' + i + '。', '气象记录。'.repeat(200)].join('\n\n'),
+    ).join('\n\n')
+    const sent = await material(body)
+    expect(sent.match(/^## 第\d+节\n\n该节主题为样本\d+。/gm)).toHaveLength(60)
+  })
+
+  it.each([12001, 50000, 50001, 100000])('%i 字的极端长句仍保留首尾，不截断汉字', async (length) => {
+    const body = ('首' + '𠮷'.repeat(Math.floor((length - 2) / 2))).padEnd(length - 1, '字') + '末'
+    const sent = await material(body)
+    expect(sent.startsWith('首') && sent.endsWith('末')).toBe(true)
+    expect(sent).not.toMatch(/[\uD800-\uDFFF]/u)
+  })
+
+  it('没有文字服务时不调用模型，保留完整原文', async () => {
+    const body = '原稿'.repeat(50000)
+    const job = newTextJob('稿.md', body, '导入笔记')
+    const { fetch, calls } = fakeServices([])
+    const context = ctx(fetch)
+    context.config.services.text.apiKey = ''
+    await runJob(job, context)
+    expect(calls.urls).toEqual([])
+    expect(job.draft?.body === body).toBe(true)
+  })
+})
+
 describe('AI 失败时先用原文', () => {
   const failed = async (job: Job, status = 402) => {
     const context = ctx(async () => chatStatus(status)())

@@ -9,6 +9,7 @@ import { usesDefaultPrompt } from './defaultPrompts'
 import { AppError } from './errors'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import type { Nodes } from 'mdast'
+import { parseFragment, type DefaultTreeAdapterTypes } from 'parse5'
 import {
   imageFilePath,
   markdownImageAlt,
@@ -264,9 +265,9 @@ function repairGeneratedBold(body: string): string {
 }
 
 /** 改存到不同目录层级时，更新正文中的附件链接，代码和其他 Markdown 内容原样保留。 */
-export function rebaseBodyAttachments(body: string, rebase: (path: string) => string, anyPath = false): string {
-  // anyPath：导入笔记时链接可能指向任何文件夹，不能只看「附件/」
-  if (!anyPath && !body.includes('附件/') && !body.includes('%')) return body
+export function rebaseBodyAttachments(body: string, rebase: (path: string) => string, forModel = false): string {
+  // 发送副本的链接可能指向任何文件夹，不能只看「附件/」。本地保存仍只改可确认的附件。
+  if (!forModel && !body.includes('附件/') && !body.includes('%')) return body
   const edits: { start: number; end: number; text: string }[] = []
   const visit = (node: Nodes) => {
     if ('children' in node) node.children.forEach(visit)
@@ -275,6 +276,30 @@ export function rebaseBodyAttachments(body: string, rebase: (path: string) => st
     if (start === undefined || end === undefined) return
     const original = body.slice(start, end)
     if (node.type === 'html') {
+      if (forModel) {
+        // 发给模型时，带额外属性、嵌套在其他标签里的图片和链接也需要隐藏本机地址。
+        const inspect = (element: DefaultTreeAdapterTypes.ChildNode) => {
+          if (!('attrs' in element)) return
+          for (const { name, value } of element.attrs) {
+            if (!['src', 'href', 'poster', 'srcset', 'data-src'].includes(name)) continue
+            const location = element.sourceCodeLocation?.attrs?.[name]
+            if (!location) continue
+            const path = imageFilePath(value)
+            // srcset 可能混有多个地址，发送副本不需要备选分辨率。
+            const updated = name === 'srcset' ? '' : rebase(path)
+            if (updated !== path) {
+              edits.push({
+                start: start + location.startOffset,
+                end: start + location.endOffset,
+                text: name + '="' + updated + '"',
+              })
+            }
+          }
+          element.childNodes.forEach(inspect)
+        }
+        parseFragment(original, { sourceCodeLocationInfo: true }).childNodes.forEach(inspect)
+        return
+      }
       const text = rebaseImageHtml(original, rebase)
       if (text !== original) edits.push({ start, end, text })
       return
@@ -293,8 +318,10 @@ export function rebaseBodyAttachments(body: string, rebase: (path: string) => st
       const value = raw.includes('%') ? updated.split('/').map(encodeURIComponent).join('/') : updated
       const offset = start + match.index + match[1].length
       edits.push({ start: offset, end: offset + raw.length, text: wrapped ? `<${value}>` : value })
-      break
+      return
     }
+    // 仅发送副本兜底。括号、转义或自动链接使原始地址无法精确替换时，不能留下本机路径。
+    if (forModel) edits.push({ start, end, text: updated })
   }
   visit(fromMarkdown(body))
   let end = body.length

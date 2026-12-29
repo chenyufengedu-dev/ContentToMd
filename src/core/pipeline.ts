@@ -57,6 +57,7 @@ import visualSpeech from '../prompts/_视频口播.md?raw'
 import { usesDefaultPrompt } from './defaultPrompts'
 import type { RecoveryMedia } from './noteRecovery'
 import { modelText, mergeLabels, type ImportedFacts } from './importNote'
+import { importExcerpt } from './importExcerpt'
 import {
   buildImageExtractionBody,
   extractionResult,
@@ -79,7 +80,7 @@ import {
   type SourceType,
 } from './note'
 
-/** 只补信息时最多给 AI 看的字数：够判断标题和标签，长文不多花钱 */
+/** 文字「提取内容」补信息时的字数上限，导入笔记单独按章节取材。 */
 const META_MAX_CHARS = 6000
 
 export type StepId = 'extract' | 'transcribe' | 'read' | 'organize'
@@ -841,9 +842,12 @@ async function fillMeta(job: Job, ctx: RunContext, step: StepState, text: string
   const spoken = job.type === '视频' || job.type === '音频'
   const sentences = spoken ? splitSentences(text) : []
   const system = buildMetaPrompt(ctx.prompts, ctx.config.domains, ctx.existingTags, spoken)
-  const material = spoken
-    ? sentences.map((s, i) => `[${i + 1}] ${s}`).join('\n')
-    : modelText(text).slice(0, META_MAX_CHARS)
+  let material: string
+  if (spoken) material = sentences.map((s, i) => `[${i + 1}] ${s}`).join('\n')
+  else {
+    const clean = modelText(text)
+    material = job.mode === '导入笔记' ? importExcerpt(clean) : clean.slice(0, META_MAX_CHARS)
+  }
   const user = buildUserMessage(sourceDesc(job), material, { shareText: job.shareText, request: job.request })
   for (let attempt = 0; ; attempt++) {
     const parsed = parseMetaResult(await askJson(job, ctx, step, 'text', system, user), ctx.config.domains)
