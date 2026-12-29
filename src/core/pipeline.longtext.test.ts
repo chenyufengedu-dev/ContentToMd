@@ -152,6 +152,33 @@ describe('长文的整理', () => {
     expect(outlines[0]).not.toContain('工资表')
   })
 
+  it('汇总保留带日期和单价的更正，但不把带数字的目录当日期', async () => {
+    const { fetch, seen, outlines } = chunkFetch((n) => filler(n))
+    const first = '决定12月28日正常开馆。'
+    const correction = '更正：12/28因检修闭馆。'
+    const rate = '2027/1/2起票价改为25元/人。'
+    const condition = 'Only if paid before 12/28.'
+    const input = [
+      first,
+      LONG,
+      correction,
+      rate,
+      '更正见资料/12/28/内部说明。',
+      '最终决定见12/28.xlsx。',
+      condition,
+    ].join('\n')
+    const job = newTextJob('开馆通知.txt', input, '原文精修')
+    await runJob(job, ctx(fetch))
+    expect(seen).toHaveLength(3)
+    expect(outlines).toHaveLength(1)
+    expect(outlines[0]).toContain(first)
+    expect(outlines[0]).toContain(correction)
+    expect(outlines[0]).toContain(rate)
+    expect(outlines[0]).toContain(condition)
+    expect(outlines[0]).not.toMatch(/内部说明|xlsx/)
+    expect(job.transcript).toBe(input)
+  })
+
   it('仅在默认的纯文字整理和需要核对原句的汇总中调整摘要，保留文档与导入的原规则', async () => {
     const systems: string[] = []
     const context = ctx(async (_url, init) => {

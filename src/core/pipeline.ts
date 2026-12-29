@@ -857,10 +857,10 @@ const sourceDesc = (job: Job) =>
 /** 只补信息：一次 AI 调用拿标题、领域、标签、关键词、摘要；音视频的转写另按 AI 给的位置分段 */
 async function fillMeta(job: Job, ctx: RunContext, step: StepState, text: string) {
   const spoken = job.type === '视频' || job.type === '音频'
-  const sentences = spoken ? splitSentences(text) : []
+  const sentences = spoken ? splitSentences(text, 'transcript') : []
   const system = buildMetaPrompt(ctx.prompts, ctx.config.domains, ctx.existingTags, spoken)
   let material: string
-  if (spoken) material = sentences.map((s, i) => `[${i + 1}] ${s}`).join('\n')
+  if (spoken) material = sentences.map((s, i) => `[${i + 1}] ${s.trimEnd()}`).join('\n')
   else {
     const clean = modelText(text)
     material = job.mode === '导入笔记' ? importExcerpt(clean) : clean.slice(0, META_MAX_CHARS)

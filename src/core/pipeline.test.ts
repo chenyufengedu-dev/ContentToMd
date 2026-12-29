@@ -5,6 +5,7 @@ import { DEFAULT_PROMPTS, resolvePrompts } from './defaultPrompts'
 import visualFrames from '../prompts/_视频视觉收藏.md?raw'
 import { AppError } from './errors'
 import { fromDraft, toDraft } from './draft'
+import { organizeJob, organizePlan } from './organize'
 import {
   canUseOriginal,
   mediaSource,
@@ -517,6 +518,32 @@ describe('runJob：图片', () => {
     expect(job.draft?.image_texts).toEqual(['上文接下文', '尾页'])
   })
 
+  it.each([{ pieces: ['展期到周五', '周六撤展'] }, { pieces: ['展期到周五', '', null, '周六撤展'] }])(
+    '单张长图按段返回时按序合为一张，空槽不占正文，只请求和记账一次（%j）',
+    async ({ pieces }) => {
+      const { fetch, calls } = fakeServices([chatOk({ image_texts: pieces, body: '' })])
+      const job = newImageJob([images()[0]], '提取内容')
+      const onUsage = vi.fn()
+      await runJob(job, { ...ctx(fetch), onUsage, toAiUrls: async () => pieces.map((_, i) => '图段' + i) })
+      expect(calls.chat).toBe(1)
+      expect(onUsage).toHaveBeenCalledOnce()
+      expect(job.draft?.body).toBe('展期到周五\n\n周六撤展')
+      expect(job.draft?.image_texts).toEqual(['展期到周五\n\n周六撤展'])
+    },
+  )
+
+  it('多张原图按段返回且没有合并正文时，不猜测每段归属', async () => {
+    const { fetch, calls } = fakeServices([chatOk({ image_texts: ['展期', '撤展', '票价'], body: '' })])
+    const job = newImageJob(images(), '提取内容')
+    const context = {
+      ...ctx(fetch),
+      toAiUrls: async (file: Blob) => (file === job.images?.[0].file ? ['上', '下'] : ['末']),
+    }
+    await expect(runJob(job, context)).rejects.toMatchObject({ code: 'bad_response' })
+    expect(calls.chat).toBe(1)
+    expect(job.draft).toBeUndefined()
+  })
+
   it('长图按段返回的说明和裁剪框不能错配到下一张原图', async () => {
     const { fetch } = fakeServices([
       chatOk({
@@ -549,13 +576,50 @@ describe('runJob：图片', () => {
     expect(job.draft?.body).toBe('### 第 2 张\n\n正文只有第二张')
   })
 
-  it('多图只返回合并文字时保留正文，不把全部内容挂在第一张图下', async () => {
-    const { fetch, calls } = fakeServices([chatOk({ ...AI_RESULT, body: '甲和乙的文字', image_texts: ['甲'] })])
+  it.each([{}, { image_texts: ['甲'] }])('逐图文字缺失或不齐时保留合并正文，不错配给第一张图（%j）', async (fields) => {
+    const { fetch, calls } = fakeServices([chatOk({ ...AI_RESULT, body: '甲和乙的文字', ...fields })])
     const job = newImageJob(images(), '提取内容')
     await runJob(job, ctx(fetch))
     expect(calls.chat).toBe(1)
     expect(job.draft?.body).toBe('甲和乙的文字')
     expect(job.draft?.image_texts).toEqual([])
+  })
+
+  it('空字符串以外的无效项不能充当无字图的占位', async () => {
+    const { fetch, calls } = fakeServices([chatOk({ image_texts: ['收据', null], body: '  ' })])
+    await expect(runJob(newImageJob(images(), '提取内容'), ctx(fetch))).rejects.toMatchObject({ code: 'bad_response' })
+    expect(calls.chat).toBe(1)
+  })
+
+  it.each(['新建', '库内重做'])('%s时缺一张图的文字且没有合并正文，不自动重发，手动重试可补齐', async (entry) => {
+    const source = {
+      type: '图片',
+      local: true,
+      body: '原来保存的正文',
+      original: '',
+      media: '',
+      images: images(),
+    } as const
+    const job =
+      entry === '新建' ? newImageJob(source.images, '提取内容') : organizeJob(organizePlan(source, '提取内容'))
+    const { fetch, calls } = fakeServices([
+      chatOk({ image_texts: ['上课时间'], body: '' }),
+      chatOk({ image_texts: ['上课时间', '延期通知'] }),
+    ])
+    const onUsage = vi.fn()
+    const context = { ...ctx(fetch), onUsage }
+    await expect(runJob(job, context)).rejects.toMatchObject({
+      code: 'bad_response',
+      message: '部分图片的识别结果缺失，请重试。',
+    })
+    expect(calls.chat).toBe(1)
+    expect(onUsage).toHaveBeenCalledOnce()
+    expect(job.draft).toBeUndefined()
+    expect(job.steps.at(-1)?.status).toBe('failed')
+    await runJob(job, context)
+    expect(calls.chat).toBe(2)
+    expect(onUsage).toHaveBeenCalledTimes(2)
+    expect(job.draft?.body).toBe('### 第 1 张\n\n上课时间\n\n### 第 2 张\n\n延期通知')
   })
 
   it('读取图片 → 看图整理；图片按顺序作为看图服务的输入', async () => {
@@ -814,6 +878,40 @@ describe('runJob：图片', () => {
     expect(calls.chat).toBe(0)
     expect(job.draft).toMatchObject({ body: `${CLEANED}\n${CLEANED}`, summary: '', tags: [], keywords: [] })
   })
+
+  it('视频提取复用已存转写，只按原文位置分段，不合并跨行数字或拆开网址', async () => {
+    const original = '周一收10\n20件待处理。We need\nmore。见 https://example.org/b?id=10。'
+    const plan = organizePlan({ type: '视频', local: false, body: '', original, media: '', images: [] }, '提取内容')
+    const job = organizeJob(plan)
+    const { fetch, calls } = fakeServices([chatOk({ title: '周报', paragraphs: [1, 5] })])
+    await runJob(job, ctx(fetch))
+    expect(calls.chat).toBe(1)
+    expect(calls.asr).toBe(0)
+    expect(JSON.stringify(calls.bodies)).toContain('[5] 见 https://example.org/b?id=10。')
+    expect(job.draft?.body).toBe('周一收10\n20件待处理。We need\nmore。\n\n见 https://example.org/b?id=10。')
+    expect(job.transcript).toBe(original)
+  })
+
+  it.each([
+    ['!', '本机文件：/Users/alice/私下资料/考勤.xlsx', '本机文件：local-file'],
+    ['!', 'File:/Users/alice/私下资料/考勤.xlsx', 'local-file'],
+    ['!', 'D:\\私下资料\\考勤.xlsx', 'local-file'],
+    ['!', 'PDF=/Users/alice/私下资料/考勤.xlsx', 'PDF=local-file'],
+    ['!', 'File=D:\\私下资料\\考勤.xlsx', 'File=local-file'],
+    ['?', '本机文件=/Users/alice/私下资料/考勤.xlsx', '本机文件=local-file'],
+  ])('视频提取中网址后紧接本机路径时仍从发送副本中隐藏（%s%s）', async (end, file, hidden) => {
+    const original = '官网是https://example.org' + end + file + '。'
+    const plan = organizePlan({ type: '视频', local: false, body: '', original, media: '', images: [] }, '提取内容')
+    const job = organizeJob(plan)
+    const { fetch, calls } = fakeServices([chatOk({ title: '活动材料', paragraphs: [1, 2] })])
+    await runJob(job, ctx(fetch))
+    const sent = JSON.stringify(calls.bodies)
+    expect(sent).not.toMatch(/alice|私下资料|考勤\.xlsx/)
+    expect(sent).toContain('[1] 官网是https://example.org' + end)
+    expect(sent).toContain('[2] ' + hidden + '。')
+    expect(job.draft?.body).toBe(original.replace(end, end + '\n\n'))
+    expect(job.transcript).toBe(original)
+  })
 })
 it('长文一段失败后不再开始新的段，已经在跑的做完并留下结果', async () => {
   const job = newTextJob('long.md', '这一段是需要保留的会议记录。\n\n'.repeat(900), '原文精修')
@@ -848,6 +946,12 @@ describe('导入长笔记只补信息', () => {
   it('一万二千字以内完整读取，包括旧截断点之后的变更', async () => {
     const body = '记录'.repeat(5998) + '计划作废'
     expect((await material(body)) === body).toBe(true)
+  })
+
+  it('中间补充的入场资格与开头的免费说明一起入选', async () => {
+    const log = '按计划核对场地物资。'.repeat(1000)
+    const sent = await material('全员免费入场。' + log + '只有持票者能入场。' + log + '结束。')
+    expect(sent).toMatch(/^全员免费入场。.*只有持票者能入场。.*结束。$/s)
   })
 
   it('首尾、各节开头和中途更正按原顺序入选，先处理完整的本机引用', async () => {

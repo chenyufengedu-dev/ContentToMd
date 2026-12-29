@@ -1,5 +1,6 @@
 import type { MediaRange } from './audio'
 import { trimMarkdownEnd } from './markdownEnd'
+import { redactLocalPaths } from './modelPrivacy'
 import { FRAME_LINKS, type FrameLink } from './frameLinks'
 import { MAX_IMAGES, type Rect } from './image'
 // 整理指令的拼装、AI 结果的校验、笔记 Markdown 的生成（方案第 9.7、10.3、10.4 节）
@@ -213,27 +214,38 @@ export function parseMetaResult(raw: unknown, domains: Domain[]) {
   return { ...parsed, paragraphs: r.data.paragraphs }
 }
 
-/** 语音转写按句切开：句末标点（含后面的引号括号）后断开，原文一个字不丢 */
-export function splitSentences(text: string): string[] {
-  return (text.match(/[^。！？!?…\n]*(?:[。！？!?…]+[”」』）)"']*|\n+|$)/g) ?? []).map((s) => s.trim()).filter(Boolean)
+/** 原句摘录去掉两端空白，语音提取保留句间分隔，按原文切片。 */
+export function splitSentences(text: string, purpose: 'excerpt' | 'transcript' = 'excerpt'): string[] {
+  const sentences: string[] = []
+  let start = 0
+  for (const match of text.matchAll(/[。！？!?…]+[”」』）)"']*\s*|\n\s*/g)) {
+    const end = match.index + match[0].length
+    // 网址参数和编号中间不分段。中文问答常用半角标点，后面没有空格也要分句。
+    if (purpose === 'transcript' && /^[!?]+$/.test(match[0])) {
+      const next = /^[^\s。！？!?…，]+/.exec(text.slice(end))?.[0] ?? ''
+      if (/^[\w.%~+-]+$/.test(next)) continue
+      // 路径不能并入网址，否则发送前的脱敏会把整串当成正常链接跳过。
+      if (match[0] === '?' && /^[\p{L}\p{N}_.%+-]+[=&]/u.test(next) && redactLocalPaths(next) === next) continue
+    }
+    sentences.push(text.slice(start, end))
+    start = end
+  }
+  if (start < text.length) sentences.push(text.slice(start))
+  return purpose === 'transcript' ? sentences : sentences.map((s) => s.trim()).filter(Boolean)
 }
 
 /**
  * 按 AI 给的每段第一句编号（从 1 起）拼成纯段落；没给编号时每 4 句一段。正文句子一个字不改，不加小标题
  */
 export function joinParagraphs(sentences: string[], starts: number[]): string {
-  const valid = (n: number) => Number.isInteger(n) && n >= 1 && n <= sentences.length
-  const auto = sentences.map((_, i) => i + 1).filter((n) => (n - 1) % 4 === 0)
-  const cuts = [...new Set((starts.length ? starts : auto).filter((n) => valid(n) && n > 1))]
-  const bounds = [1, ...cuts.sort((a, b) => a - b), sentences.length + 1]
-  return bounds
-    .slice(0, -1)
-    .map((start, i) =>
-      sentences
-        .slice(start - 1, bounds[i + 1] - 1)
-        .reduce((text, next) => text + (/[.!?]$/.test(text) ? ' ' : '') + next, ''),
-    )
-    .join('\n\n')
+  const cuts = new Set(starts)
+  return sentences
+    .map((sentence, i) => {
+      const next = i + 2
+      const split = starts.length ? cuts.has(next) : (i + 1) % 4 === 0
+      return split && next <= sentences.length ? sentence.trimEnd() + '\n\n' : sentence
+    })
+    .join('')
 }
 
 /** 用户编辑内容只校验类型，不套用AI输出的裁剪、去重或去空白，恢复时保留输入。 */
@@ -668,16 +680,24 @@ export function buildImageExtractionBody(texts: string[]): string {
 // 只在图片提取时容许省略重复正文。逐图数量不符时不能推断漏了哪一张。
 export function extractionResult(raw: unknown, count: number, fileName: string) {
   const result = z
-    .object({ title: z.string().catch(''), body: z.string().catch(''), image_texts: z.array(z.unknown()).catch([]) })
+    .object({
+      title: z.string().catch(''),
+      body: z.string().catch(''),
+      image_texts: z.array(z.unknown()).catch([]),
+    })
     .passthrough()
     .safeParse(raw)
   if (!result.success) return raw
   const { title, body, image_texts: items } = result.data
-  const texts = items.map((item) => (typeof item === 'string' ? item.trim() : ''))
-  const aligned = items.length === count && items.every((item) => typeof item === 'string')
+  const texts = items.filter((item) => typeof item === 'string').map((item) => item.trim())
+  const aligned = items.length === count && texts.length === count
+  // 单张长图按段返回时，所有可用文字都来自同一张原图。
   const perImage = texts.filter(Boolean).join('\n\n')
-  const combined = aligned ? perImage : body.trim() || perImage
-  if (!combined && !aligned) return raw
+  const combined = aligned ? perImage : body.trim() || (count === 1 ? perImage : '')
+  if (!combined && !aligned) {
+    if (count === 1) return raw
+    throw new AppError('bad_response', '部分图片的识别结果缺失，请重试。')
+  }
   if (!combined) throw new AppError('no_text', '这些图片里没有识别到文字，请换更清晰的截图。')
   return {
     ...result.data,

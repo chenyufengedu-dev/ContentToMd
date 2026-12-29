@@ -653,7 +653,7 @@ it('视觉收藏需要画面：纯文字、文档和音频不能选，图片和�
 describe('只补信息：语音转写分段', () => {
   it('按句切开不丢字，按编号分段', () => {
     const text = '第一句。第二句！第三句？「第四句。」第五句'
-    const sentences = splitSentences(text)
+    const sentences = splitSentences(text, 'transcript')
     expect(sentences).toEqual(['第一句。', '第二句！', '第三句？', '「第四句。」', '第五句'])
     expect(joinParagraphs(sentences, [1, 3])).toBe('第一句。第二句！\n\n第三句？「第四句。」第五句')
     expect(joinParagraphs(sentences, [9, 0, 3, 3])).toBe('第一句。第二句！\n\n第三句？「第四句。」第五句')
@@ -661,6 +661,20 @@ describe('只补信息：语音转写分段', () => {
 
   it('没给编号时每 4 句一段', () => {
     expect(joinParagraphs(['a。', 'b。', 'c。', 'd。', 'e。'], [])).toBe('a。b。c。d。\n\ne。')
+  })
+  it('段内保留原有的数字、单词分隔和标点后的空白，网址参数不单独编号', () => {
+    const text = '周一收10\n20件待处理。  We need\r\nmore!  https://example.org/a?id=12&n=3。下一批。'
+    const sentences = splitSentences(text, 'transcript')
+    expect(joinParagraphs(sentences, [1])).toBe(text)
+    expect(joinParagraphs(sentences, [1, 6])).toBe(text.replace('。下一批', '。\n\n下一批'))
+  })
+  it('中文问答即使半角标点后没有空格也能按句分段，网址里的中文参数不拆开', () => {
+    const first = '讲者甲：报名了吗?讲者乙：还没!'
+    const second = '讲者甲：已经过截止日了!讲者乙：那我明天再来。'
+    const url = 'https://example.org/表单?场次=下午&场地=东区'
+    const sentences = splitSentences(first + second + url, 'transcript')
+    expect(sentences).toHaveLength(5)
+    expect(joinParagraphs(sentences, [1, 3, 5])).toBe([first, second, url].join('\n\n'))
   })
   it('只补信息的返回不用 AI 的正文，带回分段编号', () => {
     const r = parseMetaResult(

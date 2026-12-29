@@ -4,7 +4,12 @@ const GAP = '\n\n［中间有省略］\n\n'
 const heading = /^(?: {0,3}#{1,6}[ \t]+|第[一二三四五六七八九十百千\d]+[章节篇]|[一二三四五六七八九十]+、)/m
 const decision =
   /更正|修订|作废|撤销|取消|改为|变更|最终|决定|结论|生效|以此为准|\b(?:correction|decision|superseded|conclusion)\b/i
-const condition = /总结|注意事项|例外|除非|仅限|前提|不得|截止|\b(?:summary|exception|deadline)\b/i
+const condition =
+  /总结|注意事项|例外|除非|仅限|只有|仅对|方可|才可|前提|不得|截止|\b(?:summary|exception|deadline|only if)\b/i
+
+// 只在判断路径时跳过独立的日期、单价，摘录仍用原句。带目录或扩展名的数字不放行。
+const dateOrRate =
+  /(?<![\w./-])(?:(?:\d{4}\/)?(?:0?[1-9]|1[0-2])\/(?:0?[1-9]|[12]\d|3[01])|\d+(?:\.\d+)?元\/[人次组件份天月年])(?![\w/-]|\.\S)/g
 
 // 切点附近出现标题或结论时，前后都留出上下文。不能把“不取消”截成“取消”。
 const cue = new RegExp(decision.source + '|' + condition.source, 'i')
@@ -17,7 +22,7 @@ export function mergeEvidence(sentences: string[]): string {
     for (let i = sentences.length - 1; i >= 0 && chosen.size < 6; i--) {
       const sentence = sentences[i]
       if (sentence.length > Math.min(150, remaining) || chosen.has(sentence) || !pattern.test(sentence)) continue
-      if (/<<<|>>>|file:|[\\/]/i.test(sentence)) continue
+      if (/<<<|>>>|file:|[\\/]/i.test(sentence.replace(dateOrRate, ''))) continue
       chosen.set(sentence, i)
       remaining -= sentence.length + 1
     }
