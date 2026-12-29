@@ -550,3 +550,18 @@ it('非流式正文传输中断时报告网络错误，避免作为格式错误�
   )
   expect(await codeOf(chatJson('text', text, 's', 'u', async () => response))).toBe('network')
 })
+
+it('发出前检查指令与图文消息里的路径，图片数据和原消息不改', async () => {
+  const image = { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,/Users/raw' } }
+  const input = { type: 'text', text: '本次要求：查看 /Users/private/demo.txt。' }
+  let sent: unknown
+  await chatJson('vision', text, '参考 C:\\Private\\rule.txt', [input, image], async (_url, init) => {
+    sent = JSON.parse(String(init?.body)).messages
+    return new Response(JSON.stringify({ choices: [{ message: { content: '{}' } }] }))
+  })
+  expect(sent).toEqual([
+    { role: 'system', content: '参考 local-file' },
+    { role: 'user', content: [{ type: 'text', text: '本次要求：查看 local-file。' }, image] },
+  ])
+  expect(input.text).toContain('/Users/private/demo.txt')
+})

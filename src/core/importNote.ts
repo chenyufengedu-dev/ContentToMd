@@ -1,5 +1,6 @@
 // 导入笔记：用户在别处写好的 Markdown，正文原样收进收藏库，只让 AI 补标题、领域、标签等（方案 F38）
 import { Marked } from 'marked'
+import { redactLocalPaths } from './modelPrivacy'
 import { imageFilePath, readImageHtml, wikiImageTokenizer } from './imageMarkup'
 import { rebaseBodyAttachments, withoutThoughtMetadata } from './note'
 
@@ -103,6 +104,11 @@ export function keepBodyAttachments(before: string, after: string) {
 
 /** 仅处理发给模型的副本，先处理完整 Markdown，再截断或分段。 */
 export function modelText(input: string) {
+  return redactLocalPaths(withoutLocalLinks(input))
+}
+
+/** 旧草稿按只隐藏链接的副本分段，恢复进度时需要核对当时的切法。 */
+export function withoutLocalLinks(input: string) {
   const text = withoutThoughtMetadata(input)
   if (!text.includes(']') && !text.includes('<')) return text
   return (

@@ -56,7 +56,8 @@ import visualFrames from '../prompts/_视频视觉收藏.md?raw'
 import visualSpeech from '../prompts/_视频口播.md?raw'
 import { usesDefaultPrompt } from './defaultPrompts'
 import type { RecoveryMedia } from './noteRecovery'
-import { modelText, mergeLabels, type ImportedFacts } from './importNote'
+import { modelText, withoutLocalLinks, mergeLabels, type ImportedFacts } from './importNote'
+import { redactLocalPaths } from './modelPrivacy'
 import { importExcerpt, mergeEvidence } from './importExcerpt'
 import {
   buildImageExtractionBody,
@@ -631,7 +632,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
       system += `\n\n共 ${images.length} 张原图。同一张图的各段从上到下连续，接好断句，交界处重叠的文字只保留一次。所有图片相关的数组按原图返回，每张一项，不按段计数。`
     }
     const kind = images || reader ? 'vision' : 'text'
-    const extra = { shareText: job.shareText, request: job.request }
+    const extra = modelExtras(job)
     const onText = (soFar: string) => {
       job.preview = previewText(soFar)
       ctx.onUpdate()
@@ -845,6 +846,10 @@ function videoSpeech(job: Job) {
     .join('\n')
 }
 
+function modelExtras(job: Job) {
+  return { shareText: modelText(job.shareText ?? ''), request: modelText(job.request ?? '') }
+}
+
 /** 发给 AI 的“来源”一行：文字文件、文档、音视频的语音转写 */
 const sourceDesc = (job: Job) =>
   job.type === '文字' ? '文字文件' : job.type === '文档' ? `文档（${job.fileName}）` : `${job.type}（语音转写）`
@@ -860,7 +865,7 @@ async function fillMeta(job: Job, ctx: RunContext, step: StepState, text: string
     const clean = modelText(text)
     material = job.mode === '导入笔记' ? importExcerpt(clean) : clean.slice(0, META_MAX_CHARS)
   }
-  const user = buildUserMessage(sourceDesc(job), material, { shareText: job.shareText, request: job.request })
+  const user = buildUserMessage(sourceDesc(job), material, modelExtras(job))
   for (let attempt = 0; ; attempt++) {
     const parsed = parseMetaResult(await askJson(job, ctx, step, 'text', system, user), ctx.config.domains)
     if (parsed) {
@@ -980,20 +985,35 @@ async function organizeInChunks(
   target: number,
 ) {
   const refining = job.mode === '原文精修'
-  const source = modelText(job.transcript!)
+  const linked = withoutLocalLinks(job.transcript!)
+  const source = redactLocalPaths(linked)
   const chunks = splitTextChunks(source, target)
   const supplement = mediaSupplement(job)
   // 分段精修只把简介开头作为校对依据，避免每段都发送长文。文末完整保留一次。
   const reference = modelText(supplement).slice(0, REFINE_SINGLE_MAX)
-  // 失败后重试：已经做好的块留着，只补没做完的（内容或切法变了时从头来）
+  // 重试只补未完成的块。旧草稿可能只因隐藏裸路径而变短，先还原当时的切法再逐段比对。
+  const labelFor = (i: number) => `第 ${i + 1}/${chunks.length} 段`
   const sizes = chunks.map((chunk) => chunk.length)
-  if (!job.chunkResults || job.chunkPlan?.sizes.join() !== sizes.join()) {
-    job.chunkResults = {}
-    job.chunkPlan = undefined
+  const saved = job.chunkResults
+  const plan = job.chunkPlan
+  const same = saved && plan?.sizes.join() === sizes.join()
+  const results: Record<number, ChunkResult> = same ? saved : {}
+  const halves = (same && plan?.halves) || {}
+  if (!same && saved && plan && linked !== source) {
+    const old = splitTextChunks(linked, target)
+    if (old.map((s) => s.length).join() === plan.sizes.join()) {
+      for (const [i, chunk] of chunks.entries()) {
+        if (saved[i] && old[i] && redactLocalPaths(old[i]) === chunk) results[i] = saved[i]
+        // 拆半的位置依赖原长度，只有整段完全没变才保留子段。
+        if (old[i] !== chunk || old.length !== chunks.length) continue
+        for (const [label, done] of Object.entries(plan.halves ?? {})) {
+          if (label.startsWith(labelFor(i))) halves[label] = done
+        }
+      }
+    }
   }
-  const halves = job.chunkPlan?.halves ?? {}
+  job.chunkResults = results
   job.chunkPlan = { target, sizes, halves }
-  const results = job.chunkResults
   const request = extra.request?.trim()
   const chunkSystem = request
     ? system +
@@ -1061,7 +1081,7 @@ async function organizeInChunks(
   await mapPool(chunks, CONCURRENCY, async (chunk, i) => {
     if (results[i]) return
     // 打字机预览只跟第一块
-    results[i] = await organizePart(chunk, `第 ${i + 1}/${chunks.length} 段`, i === 0 ? onText : undefined)
+    results[i] = await organizePart(chunk, labelFor(i), i === 0 ? onText : undefined)
     step.note = `已完成 ${++done}/${chunks.length} 段`
     ctx.onUpdate()
   })
@@ -1145,7 +1165,7 @@ async function mergeMeta(
       kind,
       evidence ? withScopedSummary(system) : system,
       buildUserMessage(evidence ? task + '。用原文节选核对决定及适用条件，以原文为准。' : task, material, {
-        shareText: job.shareText,
+        shareText: modelText(job.shareText ?? ''),
       }),
     )
     return parseMetaResult(raw, ctx.config.domains)

@@ -16,6 +16,7 @@ import { transcribeTiming } from './transcript'
 import { AppError, isAppError } from './errors'
 import { usageSchema, type Usage } from './cost'
 import { z } from 'zod'
+import { redactLocalPaths } from './modelPrivacy'
 
 export type Fetch = (input: string, init?: RequestInit) => Promise<Response>
 
@@ -315,6 +316,15 @@ function parseJson(content: string): unknown {
   }
 }
 
+// 也覆盖分享文字、本次要求和旧草稿带回的内容。只检查文字，不扫描图片数据。
+function modelMessage(user: unknown) {
+  if (typeof user === 'string') return redactLocalPaths(user)
+  if (!Array.isArray(user)) return user
+  return user.map((part) =>
+    part?.type === 'text' && typeof part.text === 'string' ? { ...part, text: redactLocalPaths(part.text) } : part,
+  )
+}
+
 /**
  * 文字整理 / 看图理解：要求返回 JSON 对象，返回解析后的对象。
  * 一律用流式请求：排队或写得慢时服务会不断发信号，只有连续 60 秒没有动静才算超时（方案第 11 节）。
@@ -345,8 +355,8 @@ export async function chatJson(
         stream: true,
         stream_options: { include_usage: true },
         messages: [
-          { role: 'system', content: system },
-          { role: 'user', content: user },
+          { role: 'system', content: redactLocalPaths(system) },
+          { role: 'user', content: modelMessage(user) },
         ],
       }),
     },

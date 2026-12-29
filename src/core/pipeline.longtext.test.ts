@@ -53,7 +53,7 @@ describe('长文的整理', () => {
       const { messages } = JSON.parse(String(init?.body))
       systems.push(messages[0].content)
       const msg = messages[1].content
-      if (msg.includes('各段的标题和摘要')) {
+      if (msg.includes('各段的标题和摘要') || msg.startsWith('来源：保留的分段正文')) {
         outlines.push(msg)
         return reply({
           ...AI_RESULT,
@@ -119,6 +119,29 @@ describe('长文的整理', () => {
     expect(material.indexOf(decision)).toBeLessThan(material.indexOf(exception))
     expect(outlines[0]).not.toMatch(/甲甲|私下询问|Users|private/)
     expect(job.draft?.body).toBe([1, 2, 3].map(filler).join('\n\n'))
+  })
+
+  it('先隐藏路径再切长文，每段、分享文字、要求和汇总都不带出目录，原文不变', async () => {
+    const { fetch, seen, outlines } = chunkFetch((n) => filler(n))
+    const input =
+      '甲'.repeat(2990) + ' 存放在 /Users/内部用户名/机密项目/工资表.xlsx。最终决定周日放假。\n' + '乙'.repeat(2000)
+    const job = newTextJob('通知.txt', input, '原文精修')
+    job.shareText = '来自 /Volumes/内部卷/资料.md 和 [资料](内部分享/资料.md)'
+    job.request = '保留日期，另见 D:/内部资料/日期.txt 和 ![[内部请求/日期.md]]'
+    const sent: string[] = []
+    await runJob(
+      job,
+      ctx(async (url, init) => {
+        sent.push(String(init?.body))
+        return fetch(url, init)
+      }),
+    )
+    expect(seen).toHaveLength(2)
+    expect(outlines).toHaveLength(1)
+    expect(sent).toHaveLength(3)
+    expect(sent.join('')).not.toMatch(/内部|机密项目|工资表|Users|Volumes/)
+    expect(sent.join('')).toContain('最终决定周日放假')
+    expect(job.transcript).toBe(input)
   })
 
   it('汇总补充原句时保留跨行否定，排除以数字开头的本机路径', async () => {
@@ -252,6 +275,34 @@ describe('长文的整理', () => {
     await runJob(job, ctx(fetch))
     expect([...seen].sort()).toEqual([1, 2, 3])
     expect(job.draft?.body).toContain('默认正文1')
+  })
+
+  it('旧草稿末段带路径时不重发已完成的首段，分段变动时不沿用错位的结果', async () => {
+    const { fetch, seen } = chunkFetch((n) => filler(n))
+    const context = ctx(fetch)
+    const path = ' /Users/alice/私人目录/文件.pdf'
+    const job = newTextJob('长文.txt', LONG.slice(0, -path.length) + path, '原文精修')
+    job.organizePrompt = buildSystemPrompt(DEFAULT_PROMPTS, '原文精修', context.config.domains, [])
+    job.chunkPlan = { target: 3000, sizes: [2001, 2001, 2001] }
+    job.chunkResults = {
+      0: { draft: { ...AI_RESULT, domainId: 1, body: '保留首段', image_captions: [] }, domainFallback: false },
+    }
+    job.chunkPlan.halves = {
+      '第 2/3 段': [
+        { draft: { ...AI_RESULT, domainId: 1, body: '已处理的前半段', image_captions: [] }, domainFallback: false },
+      ],
+    }
+    const restore = () => fromDraft(JSON.parse(JSON.stringify(toDraft(job).data)), {}).job
+    const resumed = restore()
+    await runJob(resumed, context)
+    expect(seen.sort()).toEqual([2, 3])
+    expect(resumed.draft?.body).toContain('保留首段')
+    expect(resumed.draft?.body).toContain('已处理的前半段')
+    expect(resumed.transcript).toBe(job.transcript)
+    seen.length = 0
+    job.chunkPlan.sizes = [1999, 2001, 2001]
+    await runJob(restore(), context)
+    expect(seen.sort()).toEqual([1, 2, 3])
   })
 
   it('只有内置指令自动升级时才复用旧草稿中已付费的段落', async () => {

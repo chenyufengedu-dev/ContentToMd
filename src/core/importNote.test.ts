@@ -86,3 +86,59 @@ it('只隐藏 HTML 内的本机地址，不改正文同名参数或网页地址'
   expect(copy).toContain('https://example.com')
   expect(copy).toContain('src=demo')
 })
+
+it('正文里的本机和共享盘路径只在模型副本中隐藏，保留相邻文字与标点', () => {
+  const text = [
+    '资料在/Users/Alex Smith/Documents/周报 草稿.pdf，周五前确认。',
+    '原件 D:/2026年/12月/28日工资表.xlsx；副本 C:\\Users\\Tester\\My Notes\\发票.png。',
+    '另见“\\\\office\\小组\\第一 版.docx”、file:///Volumes/Backup/材料%20A.txt 与 ~/私人/清单。',
+    '命令：cat /home/tester/info.txt 和 /private/var/tmp/a.txt',
+  ].join('\n')
+  expect(modelText(text)).toBe(
+    [
+      '资料在local-file，周五前确认。',
+      '原件 local-file；副本 local-file。',
+      '另见“local-file”、local-file 与 local-file。',
+      '命令：cat local-file 和 local-file',
+    ].join('\n'),
+  )
+})
+
+it('正常网址、接口、日期、单位和普通斜杠不作本机路径处理', () => {
+  const text = [
+    '见 https://example.org/Users/test/file?a=/home/page 与 [链接](https://example.com/x/D:/data)',
+    'GET /api/v1/users/1，12/28 前完成 A/B 测试，10 km/h，比例 3:1。',
+  ].join('\n')
+  expect(modelText(text)).toBe(text)
+})
+
+it('路径之后的普通网址、计量与日期仍保留', () => {
+  const extra = ' https://example.com/Users/hello.pdf 12/28'
+  expect(modelText('/Users/甲/内部.txt' + extra)).toBe('local-file' + extra)
+  expect(modelText('file:///tmp/a.pdf 12/28 前完成')).toBe('local-file 12/28 前完成')
+  expect(modelText('放在 ../附件/合同.pdf 和 "/Users/A B/第一版 (2).pdf"。')).toBe('放在 local-file 和 "local-file"。')
+})
+
+it('未加引号的多词目录和括号保密，文件名之后的说明和接口不动', () => {
+  const input = [
+    'C:\\Users\\Alice\\OneDrive - 公司\\内部项目\\工资表.xlsx',
+    '/Users/alice/2026（归档）/内部项目/工资表.xlsx',
+    '备份 /Users/alice/周报.pdf请在星期五提交。',
+    '说明 /Users/alice/周报.pdf A/B 测试',
+    'GET /users/42/profile',
+    'https://example.org/page?q=a(b)/Users/name',
+  ]
+  expect(input.map(modelText)).toEqual([
+    'local-file',
+    'local-file',
+    '备份 local-file请在星期五提交。',
+    '说明 local-file A/B 测试',
+    input[4],
+    input[5],
+  ])
+})
+
+it('保留地址旁的正常命令，隐藏带编号的文件和方括号目录', () => {
+  expect(modelText('get /Users/A/下载/课程 [1].pdf')).toBe('get local-file')
+  expect(modelText('资料 C:\\Users\\甲\\[内部]\\【归档】\\预算.xlsx，周五前发。')).toBe('资料 local-file，周五前发。')
+})
