@@ -5057,7 +5057,7 @@ mod tests {
         ));
     }
 
-    /// 1.3.2 写进数据目录的通用指令只差摘要一行，升级后要换成新的；用户改过的不动
+    /// 直接使用 1.3.2 实际写入的指令，避免新版措辞变化时连带改写历史样本。
     #[test]
     fn upgrades_common_prompt_saved_by_1_3() {
         let current = include_str!("../../src/prompts/_通用.md")
@@ -5070,18 +5070,8 @@ mod tests {
                 "{{表述规则}}",
                 include_str!("../../src/prompts/_表述规则.md").trim(),
             );
-        let saved: Vec<&str> = current
-            .split('\n')
-            .map(|line| {
-                if line.starts_with("- summary：") {
-                    "- summary：用一句话概括完整内容，保留改变结论的例外，写清哪种情况对应哪种结果"
-                } else {
-                    line
-                }
-            })
-            .collect();
-        let saved = saved.join("\n");
-        assert!(is_legacy_default_prompt("_通用", &saved));
+        let saved = include_str!("legacy-1.3.2-_通用.md");
+        assert!(is_legacy_default_prompt("_通用", saved));
         assert!(!is_legacy_default_prompt("_通用", &current));
         assert!(!is_legacy_default_prompt(
             "_通用",

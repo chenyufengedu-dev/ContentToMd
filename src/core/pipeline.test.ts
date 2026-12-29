@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { SAMPLE_RATE, toWav } from './audio'
 import { defaultConfig, OTHER_DOMAIN_ID, parseConfig } from './config'
 import { DEFAULT_PROMPTS, resolvePrompts } from './defaultPrompts'
+import visualFrames from '../prompts/_视频视觉收藏.md?raw'
 import { AppError } from './errors'
 import { fromDraft, toDraft } from './draft'
 import {
@@ -1079,7 +1080,7 @@ describe('视频画面', () => {
     expect(job.wavChunks?.length).toBeGreaterThan(0)
   })
 
-  it('视频视觉收藏将参数并入主题，省去图片文字框', async () => {
+  it('视频视觉收藏按特征和状态整理，保留关键数值，省去图片文字框', async () => {
     const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
     const context = ctx(fetch)
     context.config.services.asr.apiKey = 'test'
@@ -1088,9 +1089,12 @@ describe('视频画面', () => {
     const job = jobAfterExtract()
     job.mode = '视觉收藏'
     await runJob(job, context)
-    expect(JSON.stringify(calls.bodies)).not.toContain('[!info]- 图片中的文字')
-    expect(JSON.stringify(calls.bodies)).toContain('融入对应主题')
-    expect(JSON.stringify(calls.bodies)).toContain('只写可见状态')
+    const { messages } = calls.bodies[0] as { messages: { content: string }[] }
+    const system = messages[0].content
+    expect(system).not.toContain('[!info]- 图片中的文字')
+    expect(system).toContain(visualFrames.trim())
+    expect(system).toContain('保留影响理解的数值、单位和限制')
+    expect(system).toContain('只写可见状态')
   })
 
   it.each(['要点提炼', '视觉收藏'] as const)(
