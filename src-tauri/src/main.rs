@@ -389,9 +389,17 @@ struct CollectionWatcher {
     pictures: std::sync::Arc<WatchedPictures>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+enum CollectionChange {
+    Directories,
+    Notes,
+    Originals,
+}
+
 fn collection_watcher(
     root: &std::path::Path,
-    changed: impl Fn(bool) + Send + 'static,
+    changed: impl Fn(CollectionChange) + Send + 'static,
 ) -> Result<CollectionWatcher, String> {
     use notify::{event::ModifyKind, EventKind, RecursiveMode};
     use notify_debouncer_full::{new_debouncer, DebounceEventResult};
@@ -409,11 +417,12 @@ fn collection_watcher(
                 if let Ok(mut index) = cache.index.lock() {
                     *index = None;
                 }
-                changed(true);
+                changed(CollectionChange::Directories);
                 return;
             };
             let mut domains = false;
             let mut notes = false;
+            let mut originals = false;
             let mut assets = false;
             for event in events {
                 if !matches!(
@@ -435,7 +444,10 @@ fn collection_watcher(
                     let markdown = path
                         .extension()
                         .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
+                    let original = path.strip_prefix(&location).is_ok_and(is_original_path);
+                    originals |= original;
                     let folder_change = !markdown
+                        && !original
                         && match event.kind {
                             EventKind::Create(_) => path.is_dir(),
                             EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_)) => {
@@ -453,8 +465,13 @@ fn collection_watcher(
                     *index = None;
                 }
             }
-            if domains || notes || assets {
-                changed(domains);
+            // 完整刷新会同时核对原文，同一批有笔记或图片变化时只发一次通知。
+            if domains {
+                changed(CollectionChange::Directories);
+            } else if notes || assets {
+                changed(CollectionChange::Notes);
+            } else if originals {
+                changed(CollectionChange::Originals);
             }
         },
     )
@@ -481,8 +498,8 @@ fn watch_collection(
         let location = root.clone();
         Some(collection_watcher(
             std::path::Path::new(&root),
-            move |directories| {
-                let _ = app.emit("collection-changed", (&location, directories));
+            move |change| {
+                let _ = app.emit("collection-changed", (&location, change));
             },
         )?)
     };
@@ -1732,22 +1749,34 @@ fn attachment_path(root: &str, rel_path: &str) -> Result<PathBuf, String> {
     inside_root(std::path::Path::new(root), rel_path)
 }
 
-// 搜索中刷新列表只核对原文附件的修改时间、长度，普通浏览不访问原文。
+fn is_original_path(path: &Path) -> bool {
+    path.starts_with("附件")
+        && path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("txt"))
+}
+
+// 只在搜索时核对原文。同步工具可能保留修改时间和长度，优先复用笔记的版本判断。
 #[tauri::command(async)]
 fn original_versions(root: String, paths: Vec<String>) -> Vec<Option<String>> {
     paths
         .iter()
         .map(|rel| {
-            if !Path::new(rel).extension()?.eq_ignore_ascii_case("txt") {
+            if !is_original_path(Path::new(rel)) {
                 return None;
             }
-            let meta = attachment_path(&root, rel).ok()?.metadata().ok()?;
-            let modified = meta
-                .modified()
-                .ok()?
-                .duration_since(std::time::UNIX_EPOCH)
-                .ok()?;
-            Some(format!("{}-{}", modified.as_nanos(), meta.len()))
+            let path = attachment_path(&root, rel).ok()?;
+            if !path.is_file() {
+                return None;
+            }
+            let mut file = fs::File::open(path).ok()?;
+            library_version(&file).or_else(|| {
+                // 拿不到可靠的文件标识时分块核对，避免把整份转写稿再放进内存。
+                use sha2::{Digest, Sha256};
+                let mut hash = Sha256::new();
+                std::io::copy(&mut file, &mut hash).ok()?;
+                Some(format!("{:x}", hash.finalize()))
+            })
         })
         .collect()
 }
@@ -4314,21 +4343,21 @@ fn collection_watch_observes_new_nested_notes_and_batches_writes() {
     let root = vault.path();
     fs::create_dir(root.join(".hidden")).unwrap();
     let (send, recv) = std::sync::mpsc::channel();
-    let _watch = collection_watcher(root, move |directories| {
-        let _ = send.send(directories);
+    let _watch = collection_watcher(root, move |change| {
+        let _ = send.send(change);
     })
     .unwrap();
     fs::create_dir_all(root.join("新领域/子文件夹")).unwrap();
     assert_eq!(
         recv.recv_timeout(std::time::Duration::from_secs(3)),
-        Ok(true)
+        Ok(CollectionChange::Directories)
     );
     for value in 0..20u8 {
         fs::write(root.join("新领域/子文件夹/笔记.md"), [value]).unwrap();
     }
     assert_eq!(
         recv.recv_timeout(std::time::Duration::from_secs(3)),
-        Ok(false)
+        Ok(CollectionChange::Notes)
     );
     let mut batches = 1;
     while recv
@@ -4347,24 +4376,54 @@ fn collection_watch_observes_new_nested_notes_and_batches_writes() {
 }
 
 #[test]
+fn collection_watch_tracks_text_only_in_its_attachments() {
+    let vault = tempfile::tempdir().unwrap();
+    let root = vault.path();
+    fs::create_dir(root.join("附件")).unwrap();
+    let path = root.join("附件/原文.TXT");
+    fs::write(&path, "周五开会").unwrap();
+    let (send, recv) = std::sync::mpsc::channel();
+    let _watch = collection_watcher(root, move |change| {
+        let _ = send.send(change);
+    })
+    .unwrap();
+    fs::write(root.join("无关.txt"), "无关文字").unwrap();
+    assert_eq!(
+        recv.recv_timeout(std::time::Duration::from_millis(650)),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+    );
+    fs::write(&path, "周六开会").unwrap();
+    assert_eq!(
+        recv.recv_timeout(std::time::Duration::from_secs(4)),
+        Ok(CollectionChange::Originals)
+    );
+}
+
+#[test]
 fn collection_watch_reports_replaced_notes_and_folder_changes() {
     let vault = tempfile::tempdir().unwrap();
     let root = vault.path();
     fs::create_dir(root.join("设计")).unwrap();
     let (send, recv) = std::sync::mpsc::channel();
-    let _watch = collection_watcher(root, move |directories| {
-        let _ = send.send(directories);
+    let _watch = collection_watcher(root, move |change| {
+        let _ = send.send(change);
     })
     .unwrap();
     fs::write(root.join("设计/a.tmp"), "新文").unwrap();
     fs::rename(root.join("设计/a.tmp"), root.join("设计/a.md")).unwrap();
-    let directories = recv
+    let change = recv
         .recv_timeout(std::time::Duration::from_secs(5))
         .unwrap();
     // Mac 会把监听开始前刚建的文件夹也报上来，多刷新一次领域，不影响结果。
-    assert!(!directories || cfg!(target_os = "macos"));
+    assert!(
+        change == CollectionChange::Notes
+            || cfg!(target_os = "macos") && change == CollectionChange::Directories
+    );
     fs::create_dir(root.join("新领域")).unwrap();
-    assert!((0..3).any(|_| recv.recv_timeout(std::time::Duration::from_secs(5)) == Ok(true)));
+    assert!(
+        (0..3).any(|_| recv.recv_timeout(std::time::Duration::from_secs(5))
+            == Ok(CollectionChange::Directories))
+    );
 }
 
 #[test]
@@ -4379,16 +4438,17 @@ fn collection_refreshes_when_a_domain_is_moved_outside() {
     let root_name = root.to_string_lossy().into_owned();
     assert_eq!(list_notes(root_name.clone(), None).unwrap().notes.len(), 1);
     let (send, recv) = std::sync::mpsc::channel();
-    let _watch = collection_watcher(&root, move |directories| {
-        let _ = send.send(directories);
+    let _watch = collection_watcher(&root, move |change| {
+        let _ = send.send(change);
     })
     .unwrap();
     fs::rename(domain, &moved).unwrap();
     // macOS 可能先单独报告笔记变化，仍须在同一超时内收到目录变化。
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while !recv
+    while recv
         .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
         .expect("未收到目录变化通知")
+        != CollectionChange::Directories
     {}
     assert!(list_notes(root_name.clone(), None)
         .unwrap()
@@ -6555,6 +6615,25 @@ cover: \"../附件/2026-10/a.png\"
         let first = versions();
         assert!(first[0].is_some());
         assert_eq!(first[1..], [None, None, None]);
+        assert_eq!(first, versions());
+        // 同步软件可能就地修改，也可能用同名新文件替换，并把时间恢复成原值。
+        let time = path.metadata().unwrap().modified().unwrap();
+        let synced = |dest: &Path, content: &str| {
+            fs::write(dest, content).unwrap();
+            fs::File::options()
+                .write(true)
+                .open(dest)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+        };
+        synced(&path, "改写");
+        let second = versions();
+        assert_ne!(first[0], second[0]);
+        let temp = path.with_extension("part");
+        synced(&temp, "替换");
+        fs::rename(temp, &path).unwrap();
+        assert_ne!(second[0], versions()[0]);
         fs::write(&path, "增加一句话").unwrap();
         assert_ne!(first[0], versions()[0]);
     }

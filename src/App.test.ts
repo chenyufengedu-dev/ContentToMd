@@ -10,6 +10,7 @@ import { current, dismiss, TOAST_MS } from './components/useToast'
 import { ShellError } from './core/errors'
 import {
   loadConfigJson,
+  onCollectionChanged,
   loadOnboarding,
   saveOnboarding,
   inspectCollection,
@@ -78,9 +79,19 @@ vi.mock('./pages/CollectPage.vue', () => ({
   },
 }))
 vi.mock('./pages/SettingsPage.vue', () => ({ default: { template: '<div />' } }))
-vi.mock('./pages/LibraryPage.vue', () => ({ default: { methods: { load: () => {} }, template: '<div />' } }))
+const { refreshOriginals, loadLibrary, refreshFile } = vi.hoisted(() => ({
+  refreshOriginals: vi.fn(),
+  loadLibrary: vi.fn(),
+  refreshFile: vi.fn(),
+}))
+vi.mock('./pages/LibraryPage.vue', () => ({
+  default: {
+    methods: { load: loadLibrary, refreshOriginals },
+    template: `<button data-test="open-note" @click="$emit('open','记录.md',[])">打开</button>`,
+  },
+}))
 vi.mock('./pages/NotePage.vue', () => ({
-  default: { props: ['path'], template: '<div data-test="note">{{ path }}</div>' },
+  default: { props: ['path'], methods: { refreshFile }, template: '<div data-test="note">{{ path }}</div>' },
 }))
 vi.mock('./components/TitleBar.vue', () => ({
   default: {
@@ -234,6 +245,33 @@ it('已有领域无变化时启动不重复保存配置', async () => {
   await mount()
   expect(inspectCollection).toHaveBeenCalledTimes(1)
   expect(saveConfig).not.toHaveBeenCalled()
+})
+
+it('单独的原文变动只交给当前库，笔记变动仍刷新完整列表', async () => {
+  const config = defaultConfig()
+  config.vaultPath = 'test-vault'
+  vi.mocked(loadConfigJson).mockResolvedValueOnce(loaded(JSON.stringify(config)))
+  await mount()
+  document.querySelector<HTMLButtonElement>('[data-test="library-link"]')!.click()
+  await settle()
+  const notify = vi.mocked(onCollectionChanged).mock.calls.at(-1)![0]
+  vi.mocked(inspectCollection).mockClear()
+  loadLibrary.mockClear()
+  notify('other-vault', 'originals')
+  notify(config.vaultPath, 'originals')
+  await settle()
+  expect(refreshOriginals).toHaveBeenCalledTimes(1)
+  expect(inspectCollection).not.toHaveBeenCalled()
+  expect(loadLibrary).not.toHaveBeenCalled()
+  notify(config.vaultPath, 'notes')
+  await settle()
+  expect(loadLibrary).toHaveBeenCalledWith(true)
+  document.querySelector<HTMLButtonElement>('[data-test="open-note"]')!.click()
+  await settle()
+  refreshFile.mockClear()
+  notify(config.vaultPath, 'originals')
+  expect(refreshFile).toHaveBeenCalledTimes(1)
+  expect(refreshOriginals).toHaveBeenCalledTimes(1)
 })
 
 it('进入收藏库和窗口重新聚焦时补入新领域', async () => {

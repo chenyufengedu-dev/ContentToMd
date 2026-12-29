@@ -394,9 +394,11 @@ watch(watchedRoot, (root, _old, cleanup) => {
     void watchCollection('').catch(() => {})
     return
   }
-  void onCollectionChanged((location) => {
+  void onCollectionChanged((location, change) => {
     if (!active || location !== root) return
-    refreshLibraryOnFocus()
+    if (change === 'originals') {
+      if (page.value === 'library' && !notePath.value) library.value?.refreshOriginals()
+    } else refreshLibraryOnFocus()
     void notePage.value?.refreshFile()
   })
     .then((release) => {

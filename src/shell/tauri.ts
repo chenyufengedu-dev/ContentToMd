@@ -193,8 +193,9 @@ export async function inspectCollection(config: Config): Promise<{ config: Confi
   return { config: inspectCollectionDomains(config, info.domains), hasNotes: info.hasNotes }
 }
 export const watchCollection = (root: string) => invoke<void>('watch_collection', { root })
-export const onCollectionChanged = (handle: (root: string, directories: boolean) => void) =>
-  listen<[string, boolean]>('collection-changed', ({ payload }) => handle(...payload))
+type CollectionChange = 'directories' | 'notes' | 'originals'
+export const onCollectionChanged = (handle: (root: string, change: CollectionChange) => void) =>
+  listen<[string, CollectionChange]>('collection-changed', ({ payload }) => handle(...payload))
 export const onMenuHistory = (handle: (action: HistoryAction) => void) =>
   listen<HistoryAction>('menu-history', ({ payload }) => handle(payload))
 export const onMenuPastePlain = (handle: () => void) => listen('menu-paste-plain', () => handle())

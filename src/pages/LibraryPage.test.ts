@@ -370,6 +370,35 @@ describe('筛选和搜索', () => {
     }
   })
 
+  it('单独收到原文变化时，普通浏览不读附件，搜索只刷新原文', async () => {
+    const page = shallowRef<InstanceType<typeof LibraryPage>>()
+    const content = (s: string) => Object.assign(new Blob(), { text: async () => s })
+    const item = { ...note('安排', '工作', [], '2026-01-03'), transcript: '../附件/原文.txt' }
+    vi.mocked(listNotes).mockResolvedValue(parseNoteList({ notes: [item] }))
+    vi.mocked(originalVersions).mockClear()
+    vi.mocked(readCover)
+      .mockClear()
+      .mockResolvedValueOnce(content('周五开会'))
+      .mockResolvedValueOnce(content('周六开会'))
+    await mount({ ref: page })
+    vi.mocked(listNotes).mockClear()
+    const refresh = async () => {
+      page.value!.refreshOriginals()
+      await new Promise((r) => setTimeout(r, 0))
+    }
+    await refresh()
+    expect(originalVersions).not.toHaveBeenCalled()
+    expect(readCover).not.toHaveBeenCalled()
+    await search('开会')
+    await new Promise((r) => setTimeout(r, 0))
+    expect(host.querySelector('.jump')?.textContent).toContain('周五')
+    vi.mocked(originalVersions).mockResolvedValueOnce(['2'])
+    await refresh()
+    expect(host.querySelector('.jump')?.textContent).toContain('周六')
+    expect(readCover).toHaveBeenCalledTimes(2)
+    expect(listNotes).not.toHaveBeenCalled()
+  })
+
   it('同库刷新复用未变的原文，换附件时不展示旧摘录，同名附件重写后重新读', async () => {
     const page = shallowRef<InstanceType<typeof LibraryPage>>()
     const file = (name: string) =>

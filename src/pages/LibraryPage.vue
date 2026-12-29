@@ -175,7 +175,11 @@ const originals = computed(() => {
   return result
 })
 const reading = ref(false)
-watch([notes, searching, root], async ([entries, enabled, location], previous, cleanup) => {
+const originalRevision = ref(0)
+function refreshOriginals() {
+  if (searching.value) originalRevision.value++
+}
+watch([notes, searching, root, originalRevision], async ([entries, enabled, location], previous, cleanup) => {
   const paths = enabled ? [...new Set(entries.map(originalPath).filter(Boolean))] : []
   if (!paths.length || previous[2] !== location) files.value = new Map()
   reading.value = !!paths.length
@@ -389,7 +393,7 @@ async function returnOrganized(path: string) {
     })
   } else organizedNotice = toast('已保存修改')
 }
-defineExpose({ load, returnOrganized })
+defineExpose({ load, returnOrganized, refreshOriginals })
 </script>
 
 <template>
