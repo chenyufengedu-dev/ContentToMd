@@ -80,11 +80,12 @@ import NewFolderField from '../components/NewFolderField.vue'
 import NoticeDialog from '../components/NoticeDialog.vue'
 import UnsavedDialog from '../components/UnsavedDialog.vue'
 import { dismiss, toast } from '../components/useToast'
-import { Check, ChevronRight, Circle, CircleCheck, Plus, X, LoaderCircle } from '../components/icons'
+import { Check, ChevronLeft, ChevronRight, Circle, CircleCheck, Plus, X, LoaderCircle } from '../components/icons'
 
 const props = defineProps<{
   config: Config
   firstRun: boolean
+  forNote?: boolean
   prompts?: Prompts
   /** 新增页也有没处理完的内容时，关闭弹窗里一起说明 */
   closeNotice?: () => string | undefined
@@ -92,6 +93,7 @@ const props = defineProps<{
   beforeClose?: () => Promise<boolean>
 }>()
 const emit = defineEmits<{
+  returnNote: []
   saved: [Config]
   pending: [boolean]
   domainBusy: [boolean]
@@ -709,11 +711,12 @@ const VAULT_KINDS = [
   { kind: 'folder', label: '保存到普通文件夹' },
 ] as const
 const obsidianVaults = ref<{ name: string; path: string }[]>([])
-onMounted(() =>
-  listObsidianVaults()
+onMounted(() => {
+  if (props.forNote) return
+  void listObsidianVaults()
     .then((v) => (obsidianVaults.value = v))
-    .catch(() => {}),
-)
+    .catch(() => {})
+})
 // 一层一层出现：先选仓库 → 选中后才显示连接结果 → 连上了才问存到哪个文件夹
 /** 当前路径是不是 Obsidian 仓库（里面有 .obsidian）；null 表示还在查 */
 const pathIsVault = ref<boolean | null>(null)
@@ -735,6 +738,7 @@ const connected = computed(() => draft.vault.kind === 'obsidian' && !!draft.vaul
 // 下拉框只列出已有文件夹；旁边的新建入口让这一行切换为输入框。
 const subfolders = ref<string[]>([])
 async function loadSubfolders() {
+  if (props.forNote) return
   const p = draft.vaultPath
   const list = connected.value ? await listSubfolders(p).catch(() => []) : []
   if (draft.vaultPath === p) subfolders.value = list
@@ -1343,6 +1347,12 @@ async function save(): Promise<boolean> {
     saving.value = false
   }
 }
+async function saveFromBar() {
+  if (!(await save()) || !props.forNote) return
+  // 等 pending 通知父组件，防止刚保存完又询问是否保存。
+  await nextTick()
+  if (!pending.value && !disposed) emit('returnNote')
+}
 
 // ---- 有没保存的改动：告诉外面（切换页面前要问），关闭软件时自己问 ----
 watch(pending, (v) => emit('pending', v))
@@ -1384,11 +1394,13 @@ onBeforeUnmount(() => {
 })
 onMounted(() => {
   guardClose(
-    () => domainBusy.value || (pending.value && !props.firstRun),
+    () => domainBusy.value || (pending.value && !props.firstRun) || (props.forNote && saving.value),
     () => {
+      if (saving.value && props.forNote) return
       if (domainBusy.value) toast('领域操作尚未完成，请稍后关闭。', { kind: 'error' })
       else askClose.value = true
     },
+    props.forNote,
   )
     .then((f) => {
       if (disposed) f()
@@ -1408,8 +1420,13 @@ onMounted(() => {
     @click="trackControl"
   >
     <p v-if="firstRun" class="banner">请选择收藏库并配置三项模型服务，然后保存设置。</p>
-
+    <div v-if="forNote" class="return-note">
+      <button v-press class="link" :disabled="saving" @click="emit('returnNote')">
+        <ChevronLeft :size="16" />返回笔记
+      </button>
+    </div>
     <SettingCard
+      v-else
       id="vault"
       title="收藏库"
       :desc="VAULT_DESC"
@@ -1502,7 +1519,7 @@ onMounted(() => {
 
     <SettingCard
       id="services"
-      title="模型服务"
+      :title="forNote ? 'AI 服务' : '模型服务'"
       desc="分别配置文字整理、看图理解和语音转写服务。测试连接和保存时的验证可能产生费用。"
       :open="open === 'services'"
       :closing="closing === 'services'"
@@ -1610,6 +1627,7 @@ onMounted(() => {
     </SettingCard>
 
     <SettingCard
+      v-if="!forNote"
       id="domains"
       title="领域"
       desc="整理时 AI 会把内容放进合适的领域；没有合适的领域时，会在确认页建议新建一个。也可以在这里自己添加。"
@@ -1660,6 +1678,7 @@ onMounted(() => {
     <UnsavedDialog
       v-if="askClose"
       :busy="saving"
+      :lock-while-saving="forNote"
       @save="saveAndClose"
       @discard="closeSoftware"
       @stay="askClose = false"
@@ -1693,6 +1712,7 @@ onMounted(() => {
     </NoticeDialog>
 
     <SettingCard
+      v-if="!forNote"
       id="prompts"
       title="整理指令"
       desc="为每种整理方式选择指令。可以使用系统默认、编辑自定义指令或导入 Markdown 文件。"
@@ -1819,6 +1839,7 @@ onMounted(() => {
       <p>确定删除「{{ pendingDelete.name }}」吗？如果正在使用该指令，将切回系统默认。</p>
     </NoticeDialog>
     <SettingCard
+      v-if="!forNote"
       id="appearance"
       title="个性化"
       desc="更改界面字体和正文标注样式。"
@@ -2010,6 +2031,7 @@ onMounted(() => {
     </NoticeDialog>
 
     <CollectionDashboard
+      v-if="!forNote"
       ref="dashboard"
       :config="baseline"
       :open="open"
@@ -2023,6 +2045,7 @@ onMounted(() => {
       @price="showPrice"
     />
     <SettingCard
+      v-if="!forNote"
       id="privacy"
       title="隐私说明"
       :open="open === 'privacy'"
@@ -2038,6 +2061,7 @@ onMounted(() => {
     </SettingCard>
 
     <SettingCard
+      v-if="!forNote"
       id="about"
       title="关于"
       center
@@ -2080,7 +2104,7 @@ onMounted(() => {
           :disabled="
             saving || testing || domainBusy || !!problem || (!pending && !baseline.pendingServices && !firstRun)
           "
-          @click="save"
+          @click="saveFromBar"
         >
           {{ batch ? '正在验证…' : saving ? '保存中…' : stashed && todo.length ? '验证并保存' : '保存设置' }}
         </button>
@@ -2312,6 +2336,19 @@ p.prompt-warning {
   display: flex;
   flex-direction: column;
   gap: var(--sp-4);
+}
+.return-note {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg);
+  padding-block: var(--sp-2);
+}
+.return-note .link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  min-height: var(--h-xs);
 }
 h3 {
   margin: 0;

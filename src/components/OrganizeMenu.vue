@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { isServiceConfigured, notesRoot, SERVICE_LABELS, type Config } from '../core/config'
+import { isServiceConfigured, notesRoot, SERVICE_LABELS, type Config, type ServiceKind } from '../core/config'
 import { DEFAULT_PROMPTS, resolvePrompts } from '../core/defaultPrompts'
 import { AppError, describeError } from '../core/errors'
 import { toAiDataUrls, readPixels } from '../core/image'
@@ -11,7 +11,7 @@ import { readVideoFrames } from '../core/videoFrames'
 import { audioInput } from '../shell/audioInput'
 import { appendUsage, httpFetch, readVideoAttachment } from '../shell/tauri'
 import { MODE_ICONS } from './modeIcons'
-import { ModeRefine, LoaderCircle, ChevronDown, Video, Mic, ImageIcon, FileText, X } from './icons'
+import { ModeRefine, LoaderCircle, X } from './icons'
 import { vPress } from './pressFeedback'
 
 const props = defineProps<{
@@ -20,29 +20,41 @@ const props = defineProps<{
   config: Config
   prompts?: Prompts
   tags: string[]
-  urls: string[]
+  active: boolean
   blocked: boolean
 }>()
 const emit = defineEmits<{
   result: [job: Job, original: string]
   transcribed: [text: string]
   busy: [value: boolean]
+  configure: [ServiceKind[]]
 }>()
 const choices = computed(() => organizeModes(props.source))
 const selected = ref<Mode>(
   choices.value.find((m) => m === props.current) ?? (props.source.type === '图片' ? '视觉收藏' : '要点提炼'),
 )
-const plan = computed(() => organizePlan(props.source, selected.value))
-const issue = computed(() => {
+const includeExtra = ref(false)
+const plan = computed(() => organizePlan(props.source, selected.value, includeExtra.value))
+const missing = computed(() => plan.value.services.filter((k) => !isServiceConfigured(props.config.services[k])))
+const empty = computed(() => {
   const p = plan.value
-  if (!p.original.trim() && !p.media && !p.images.length) return '请先补充正文。'
-  const missing = p.services.filter((k) => !isServiceConfigured(props.config.services[k])).map((k) => SERVICE_LABELS[k])
-  return missing.length ? '请先在设置中配置' + missing.join('、') + '。' : ''
+  return !p.original.trim() && !p.media && !p.images.length
 })
+const issue = computed(() => {
+  if (empty.value) return '请先补充正文。'
+  return missing.value.length ? '未配置' + missing.value.map((k) => SERVICE_LABELS[k]).join('、') : ''
+})
+// 图文素材变化后要重新选择，监听素材引用以免每次打字都读取补充文字。
+watch(
+  () => props.source,
+  (source) => {
+    if (source.type === '图片') includeExtra.value = false
+  },
+)
 const trigger = ref<HTMLButtonElement>()
 const popup = ref<HTMLElement>()
-const peek = ref(false)
 const open = ref(false)
+const visible = computed(() => open.value && props.active)
 const message = ref('')
 const progress = ref('')
 const position = ref({})
@@ -74,7 +86,6 @@ function place() {
 }
 function close(focus = false) {
   open.value = false
-  peek.value = false
   message.value = ''
   if (focus) trigger.value?.focus({ preventScroll: true })
 }
@@ -88,7 +99,7 @@ function escape(e: KeyboardEvent) {
   }
 }
 watch(
-  open,
+  visible,
   (on, _, cleanup) => {
     if (!on) return
     document.addEventListener('pointerdown', outside, true)
@@ -98,6 +109,7 @@ watch(
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(place)
     if (popup.value) observer?.observe(popup.value)
     place()
+    popup.value?.querySelector<HTMLButtonElement>('[aria-pressed=true]')?.focus({ preventScroll: true })
     cleanup(() => {
       observer?.disconnect()
       document.removeEventListener('pointerdown', outside, true)
@@ -132,7 +144,12 @@ function cancel() {
 }
 onBeforeUnmount(() => running?.abort())
 async function start() {
-  if (running || props.blocked || !open.value || issue.value || !choices.value.includes(selected.value)) return
+  if (running || props.blocked || !visible.value || empty.value || !choices.value.includes(selected.value)) return
+  if (missing.value.length) {
+    message.value = ''
+    emit('configure', missing.value)
+    return
+  }
   const p = plan.value
   const job = organizeJob(p)
   if (p.transcribe && partial) Object.assign(job, { ...partial, transcribedChunks: partial.transcribedChunks?.slice() })
@@ -230,7 +247,7 @@ async function start() {
       v-press
       class="organize"
       :disabled="blocked"
-      :aria-expanded="open"
+      :aria-expanded="visible"
       aria-haspopup="dialog"
       @click="open ? close() : (open = true)"
     >
@@ -238,7 +255,7 @@ async function start() {
     </button>
     <span v-else class="no-source">未保留原始素材</span>
     <Teleport to="body">
-      <section v-if="open" ref="popup" role="dialog" class="organize-pop" aria-label="整理笔记" :style="position">
+      <section v-if="visible" ref="popup" role="dialog" class="organize-pop" aria-label="整理笔记" :style="position">
         <header>
           整理方式<button v-press class="close-menu" aria-label="收起整理选项" @click="close(true)">
             <X :size="16" />
@@ -250,37 +267,19 @@ async function start() {
           </button>
         </div>
         <p role="status">{{ message || plan.help }}</p>
-        <div v-if="peek" class="peek">
-          <img v-for="(url, i) in urls" :key="url" :src="url" :alt="'原图 ' + (i + 1)" />
-          <slot v-if="plan.media" />
-          {{ plan.original }}
+        <div v-if="plan.offerFrames || plan.offerText" class="extra-source">
+          <label>
+            {{ plan.offerFrames ? '分析视频画面' : '结合补充文字' }}
+            <input v-model="includeExtra" type="checkbox" role="switch" @change="message = ''" />
+          </label>
+          <p v-if="plan.offerText" class="extra-text">{{ source.supplement }}</p>
+          <p v-else>{{ plan.frames ? '选取关键画面，和讲解内容一起整理。' : '只整理讲解内容，不发送视频画面。' }}</p>
         </div>
         <footer>
-          <div>
-            <button
-              v-press
-              class="material"
-              :aria-expanded="peek"
-              :aria-label="(peek ? '收起' : '查看') + '整理依据，' + plan.basis"
-              @click="peek = !peek"
-            >
-              <component
-                :is="
-                  plan.images.length
-                    ? ImageIcon
-                    : plan.frames
-                      ? Video
-                      : plan.type === '音频' || plan.type === '视频'
-                        ? Mic
-                        : FileText
-                "
-                :size="14"
-              />{{ plan.basis }}<small>{{ plan.amount }}</small
-              ><ChevronDown :size="14" />
-            </button>
-            <p :class="{ issue: !!issue }">{{ issue || plan.hint }}</p>
-          </div>
-          <button v-press="'tactile'" class="primary" :disabled="!!issue" @click="start">开始整理</button>
+          <p :class="{ issue: !!issue }" aria-live="polite">{{ issue || plan.hint }}</p>
+          <button v-press="'tactile'" class="primary" :disabled="empty" @click="start">
+            {{ !empty && missing.length ? '去配置' : '开始整理' }}
+          </button>
         </footer>
       </section></Teleport
     >
@@ -306,7 +305,6 @@ async function start() {
 }
 .organize,
 .running,
-.material,
 .choices button,
 .close-menu {
   display: inline-flex;
@@ -314,9 +312,16 @@ async function start() {
   justify-content: center;
   gap: var(--sp-1);
   border: 0;
-  background: none;
-  color: var(--muted);
   padding: 0;
+}
+.organize,
+.running,
+.close-menu {
+  background: none;
+}
+.choices button,
+.close-menu {
+  color: var(--muted);
 }
 .organize,
 .close-menu {
@@ -337,9 +342,7 @@ async function start() {
 }
 .running,
 .no-source,
-.organize-pop p,
-.material small,
-.peek {
+.organize-pop p {
   font-size: var(--fs-sm);
   color: var(--muted);
   line-height: 1.55;
@@ -390,43 +393,63 @@ async function start() {
 .organize-pop p {
   margin: 0;
 }
-.choices + p,
-.peek {
+.choices + p {
   margin-top: var(--sp-2);
 }
-.peek {
-  padding: var(--sp-3);
-  background: var(--card-muted);
-  border-radius: var(--radius-sm);
+.extra-source {
+  margin-top: var(--sp-4);
+  padding-top: var(--sp-4);
+  border-top: 1px solid var(--line);
+}
+.extra-source label {
+  display: flex;
+  width: fit-content;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: var(--sp-6);
+  margin-bottom: var(--sp-1);
+  font-weight: var(--fw-label);
+  cursor: pointer;
+}
+.extra-source input {
+  appearance: none;
+  margin: 0;
+  width: var(--h-dialog);
+  height: calc(var(--h-dialog) / 2 + var(--sp-1) / 2);
+  padding: calc(var(--sp-1) / 2);
+  background: var(--line-strong);
+  border-radius: var(--radius-md);
+  cursor: inherit;
+}
+.extra-source input::before {
+  content: '';
+  display: block;
+  height: 100%;
+  aspect-ratio: 1;
+  background: var(--card);
+  border-radius: 50%;
+}
+.extra-source input:checked {
+  background: var(--accent);
+}
+.extra-source input:checked::before {
+  transform: translateX(100%);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .extra-source input::before {
+    transition: transform var(--page-fade-duration) ease;
+  }
+}
+.extra-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  max-height: calc(4 * var(--h-dialog));
+  max-height: calc(3 * var(--h-dialog));
   overflow: auto;
-}
-.peek:has(.media-summary) {
-  max-height: calc(6 * var(--h-dialog));
-  padding: 0;
-}
-.peek img {
-  width: 45%;
-  margin: var(--sp-1);
-  border-radius: var(--radius-sm);
 }
 .organize-pop footer {
   margin-top: var(--sp-4);
 }
-.material {
-  min-height: var(--sp-6);
-  flex-wrap: wrap;
-  color: var(--fg);
-}
-.material[aria-expanded='true'] > :last-child {
-  transform: rotate(180deg);
-}
-.material:hover {
-  color: var(--accent);
-}
 .organize-pop .issue {
-  color: var(--err);
+  color: var(--accent);
 }
 </style>

@@ -16,6 +16,7 @@ import { dismiss, toast, TOAST_ACTION_MS } from '../components/useToast'
 import { vPress } from '../components/pressFeedback'
 import {
   type Config,
+  type ServiceKind,
   type Domain,
   mergeCollectionDomains,
   nextDomainId,
@@ -53,6 +54,7 @@ import NoticeDialog from '../components/NoticeDialog.vue'
 import SelectBox from '../components/SelectBox.vue'
 
 const props = defineProps<{
+  configuring?: boolean
   config: Config
   prompts?: Prompts
   path: string
@@ -70,7 +72,8 @@ const emit = defineEmits<{
   /** 删除成功：笔记和图片已放进回收站，由外面给“撤销”的提示 */
   deleted: [info: { root: string; path: string; recoveryFailed: boolean } & DeletedNote]
   configChanged: [Config]
-  goSettings: []
+  goSettings: [missing?: ServiceKind[]]
+  revealForClose: []
   dirty: [boolean]
 }>()
 
@@ -355,6 +358,13 @@ const job = ref<Job>()
 const edit = ref<EditInfo>()
 /** 笔记所在的文件夹不是设置里的领域时，临时加进去，不然领域下拉里没有它，一保存就被改成“其他” */
 const cfg = ref(props.config)
+// 配置服务时保留编辑器和笔记临时领域，返回后用刚保存的服务。
+watch(
+  () => props.config.services,
+  () => {
+    cfg.value = { ...props.config, domains: cfg.value.domains }
+  },
+)
 const changed = ref(false)
 const existingTags = ref<string[]>(props.initialTags ?? [])
 const editorVersion = ref(0)
@@ -703,17 +713,14 @@ onBeforeUnmount(() => {
 
 async function loadVersion(f: FileVersion, accept = () => !loading.signal.aborted, relative = path.value) {
   const location = root.value
-  const { summary, images, body, attachments, mediaSource, legacySpeechNote } = parseFileBody(f)
-  let nextConfig = props.config
+  const { summary, images, body, attachments, mediaSource, imageOnly, legacySpeechNote } = parseFileBody(f)
+  let domains = props.config.domains
   let domain = props.config.domains.find((d) => d.name === f.domain)
   if (!domain) {
     domain = { id: nextDomainId(props.config.domains), name: f.domain } as Domain
     const list = props.config.domains
     const at = list.findIndex((d) => d.id === OTHER_DOMAIN_ID)
-    nextConfig = {
-      ...props.config,
-      domains: at < 0 ? [...list, domain] : [...list.slice(0, at), domain, ...list.slice(at)],
-    }
+    domains = at < 0 ? [...list, domain] : [...list.slice(0, at), domain, ...list.slice(at)]
   }
   const files: JobImage[] = []
   let missing = 0
@@ -758,7 +765,7 @@ async function loadVersion(f: FileVersion, accept = () => !loading.signal.aborte
   }
   if (!accept()) return false
   path.value = relative
-  cfg.value = nextConfig
+  cfg.value = { ...props.config, domains }
   propertyIssues.value = f.propertyIssues.filter((key) => key !== 'tags' && key !== 'keywords')
   existingTags.value = [...new Set([...existingTags.value, ...f.tags])]
   job.value = {
@@ -804,6 +811,7 @@ async function loadVersion(f: FileVersion, accept = () => !loading.signal.aborte
       mediaRange: f.mediaRange,
       transcript: f.transcript,
       mediaSource,
+      imageOnly,
       legacySpeechNote,
       extra: f.extra,
       preservedLabels: f.propertyIssues.filter((key) => key === 'tags' || key === 'keywords'),
@@ -1048,7 +1056,10 @@ onMounted(async () => {
   // 放在最后：浏览器预览里没有窗口，这一句会直接报错
   guardClose(
     () => isDirty.value,
-    () => (askClose.value = true),
+    () => {
+      if (props.configuring) emit('revealForClose')
+      askClose.value = true
+    },
   )
     .then((f) => {
       if (loading.signal.aborted) f()
@@ -1230,6 +1241,7 @@ async function moveAttachmentsBack(folder: string) {
     :recovery-media="recoveryMedia"
     :recovery-paused="recoveryPaused"
     :config="cfg"
+    :active="!configuring"
     :job="job"
     :prompts="prompts"
     :search-target="searchTarget"
@@ -1243,7 +1255,7 @@ async function moveAttachmentsBack(folder: string) {
     @back="back"
     @remove="askDelete = true"
     @dirty="onDirty"
-    @go-settings="emit('goSettings')"
+    @go-settings="emit('goSettings', $event)"
     @config-changed="onConfigChanged"
     @restore-attachments="moveAttachmentsBack"
   />

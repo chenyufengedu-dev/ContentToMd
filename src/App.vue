@@ -98,6 +98,17 @@ const vaultMissing = ref(false)
 const activeNote = shallowRef<{ path: string; tags?: string[]; target?: SearchTarget }>()
 const notePath = computed(() => activeNote.value?.path)
 const noteDirty = ref(false)
+// 仅从整理浮窗去配置时保留当前编辑器、未保存的修改和已完成的转写。
+const configuringNote = ref(false)
+function configureNote(missing?: ServiceKind[]) {
+  configuringNote.value = !!missing?.length
+  void goToSettings(missing)
+}
+function resumeNote() {
+  configuringNote.value = false
+  settingsPending.value = false
+  page.value = 'library'
+}
 const libraryPreview = shallowRef<LibraryPreview>()
 // 仅照顾短时间内切回收藏库的情况，之后只留下原有首屏预览。
 watch(libraryPreview, (preview, _, cleanup) => {
@@ -490,6 +501,7 @@ function discardSettingsAndGo() {
 }
 function navigate(p: Page, jump?: LibraryJump) {
   if (notePage.value?.busy) return
+  if (configuringNote.value && (p === 'settings' || writingSettings.value)) return
   if (page.value === 'settings' && p !== 'settings' && settingsDomainBusy.value) {
     toast('领域操作尚未完成，请稍后切换。', { kind: 'error' })
     return
@@ -497,6 +509,10 @@ function navigate(p: Page, jump?: LibraryJump) {
   if (page.value === 'settings' && p !== 'settings' && settingsPending.value) {
     askSettings.value = { page: p, jump }
     return
+  }
+  if (configuringNote.value) {
+    resumeNote()
+    if (p === 'library') return
   }
   if (notePath.value && noteDirty.value) {
     pendingPage.value = p
@@ -706,7 +722,7 @@ async function markCelebrated() {
       @done="finishOnboarding"
     />
     <div v-else v-page-fade="`${page}:${notePath ?? ''}`" class="app-body">
-      <div v-if="page === 'library' || closeOrigin === 'library'" v-show="page === 'library'">
+      <div v-if="page === 'library' || closeOrigin === 'library' || configuringNote" v-show="page === 'library'">
         <LibraryPage
           v-if="!notePath || activeNote?.tags"
           v-show="!notePath"
@@ -724,6 +740,7 @@ async function markCelebrated() {
           v-if="notePath"
           ref="notePage"
           :key="notePath"
+          :configuring="configuringNote"
           :config="config"
           :path="notePath"
           :prompts="prompts ?? DEFAULT_PROMPTS"
@@ -735,19 +752,22 @@ async function markCelebrated() {
           @organized="returnOrganized"
           @deleted="onNoteDeleted"
           @dirty="(v) => (noteDirty = v)"
-          @go-settings="page = 'settings'"
+          @go-settings="configureNote"
+          @reveal-for-close="resumeNote"
           @config-changed="(c) => (config = c)"
         />
       </div>
       <div v-if="page === 'settings' || closeOrigin === 'settings'" v-show="page === 'settings'">
         <SettingsPage
           ref="settings"
+          :for-note="configuringNote"
           :prompts="prompts ?? DEFAULT_PROMPTS"
           :config="config"
           :first-run="false"
           :close-notice="closeNotice"
           :before-close="beforeClose"
           @saved="onSaved"
+          @return-note="navigate('library')"
           @browse="navigate('library', $event)"
           @pending="(v) => (settingsPending = v)"
           @domain-busy="(v) => (settingsDomainBusy = v)"
@@ -786,6 +806,7 @@ async function markCelebrated() {
     <UnsavedDialog
       v-if="askSettings"
       :busy="savingSettings"
+      :lock-while-saving="configuringNote"
       @save="saveSettingsAndGo"
       @discard="discardSettingsAndGo"
       @stay="askSettings = null"

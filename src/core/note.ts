@@ -472,6 +472,7 @@ export interface NoteMeta {
   mediaRange?: MediaRange
   transcript?: string
   mediaSource?: MediaSource
+  imageOnly?: boolean
   legacySpeechNote?: boolean
   cover: string
   /** 打开已有笔记再保存时，原来属性里别的程序加的行（比如 Obsidian 的 aliases），原样带回去 */
@@ -801,7 +802,7 @@ export function buildMarkdown(d: NoteDraft, m: NoteMeta, images: NoteImage[] = [
     parts.push(mediaBlock(m.mediaSource, m.mode === '提取内容' || m.mode === '视觉收藏'))
   } else if (m.mode !== '提取内容' && m.mode !== '导入笔记' && m.mode !== '本地收藏') {
     if (m.legacySpeechNote) parts.push(OLD_SPEECH_NOTE)
-    if (m.type === '图片' && !m.transcript) parts.push('> [!note] 仅根据图片整理。')
+    if (m.type === '图片' && (m.imageOnly ?? !m.transcript)) parts.push('> [!note] 仅根据图片整理。')
   }
   for (const i of images) {
     const original =
@@ -906,6 +907,7 @@ export function parseNoteBody(
 ): {
   summary: string
   mediaSource?: MediaSource
+  imageOnly?: boolean
   legacySpeechNote?: boolean
   images: NoteImage[]
   body: string
@@ -924,6 +926,7 @@ export function parseNoteBody(
   let summary = ''
   const media = type === '视频' || type === '音频'
   let mediaSource: MediaSource | undefined
+  let imageOnly = type === '图片' ? false : undefined
   let legacySpeechNote: true | undefined
   const images: NoteImage[] = []
   let i = 0
@@ -947,7 +950,7 @@ export function parseNoteBody(
     } else if (marker === OLD_SPEECH_NOTE) {
       legacySpeechNote = true
     } else if (mode !== '本地收藏' && b === '> [!note] 仅根据图片整理。') {
-      continue
+      imageOnly = true
     } else if (wiki?.markup === image) {
       images.push({
         path: wiki.path,
@@ -974,6 +977,7 @@ export function parseNoteBody(
   return {
     summary,
     mediaSource,
+    imageOnly,
     legacySpeechNote,
     images,
     body: trimMarkdownEnd(blocks.slice(i).join('')),

@@ -78,7 +78,16 @@ vi.mock('./pages/CollectPage.vue', () => ({
     template: '<div data-test="home">{{ config.domains.map(d => d.name).join("、") }}</div>',
   },
 }))
-vi.mock('./pages/SettingsPage.vue', () => ({ default: { template: '<div />' } }))
+const showServices = vi.hoisted(() => vi.fn())
+const saveServices = vi.hoisted(() => vi.fn())
+vi.mock('./pages/SettingsPage.vue', () => ({
+  default: {
+    props: ['forNote', 'config'],
+    methods: { showServices, save: saveServices },
+    template: `<div v-if="forNote"><button data-test="return-note" @click="$emit('returnNote')">返回笔记</button>
+    <button data-test="setting-change" @click="$emit('pending',true)">修改设置</button></div>`,
+  },
+}))
 const { refreshOriginals, loadLibrary, refreshFile } = vi.hoisted(() => ({
   refreshOriginals: vi.fn(),
   loadLibrary: vi.fn(),
@@ -91,7 +100,12 @@ vi.mock('./pages/LibraryPage.vue', () => ({
   },
 }))
 vi.mock('./pages/NotePage.vue', () => ({
-  default: { props: ['path'], methods: { refreshFile }, template: '<div data-test="note">{{ path }}</div>' },
+  default: {
+    props: ['path', 'configuring'],
+    methods: { refreshFile },
+    template: `<div><span data-test="note">{{ path }}</span>
+    <button data-test="setup" :disabled="configuring" @click="$emit('dirty',true);$emit('goSettings',['vision'])">去配置</button></div>`,
+  },
 }))
 vi.mock('./components/TitleBar.vue', () => ({
   default: {
@@ -247,6 +261,60 @@ it('已有领域无变化时启动不重复保存配置', async () => {
   expect(saveConfig).not.toHaveBeenCalled()
 })
 
+it('笔记带着未保存内容去配置服务，点返回或收藏库都回到同一个编辑器', async () => {
+  const config = defaultConfig()
+  config.vaultPath = 'demo'
+  vi.mocked(loadConfigJson).mockResolvedValueOnce(loaded(JSON.stringify(config)))
+  await mount()
+  const click = async (name: string) => {
+    document.querySelector<HTMLButtonElement>(`[data-test="${name}"]`)!.click()
+    await settle()
+  }
+  await click('library-link')
+  await click('open-note')
+  const before = document.querySelector('[data-test=note]')
+  for (const dest of ['return-note', 'library-link']) {
+    await click('setup')
+    expect(showServices).toHaveBeenCalledWith(['vision'])
+    expect(document.querySelector('[data-test=return-note]')).not.toBeNull()
+    expect(before?.isConnected).toBe(true)
+    await click(dest)
+    expect(document.querySelector('[data-test=note]')).toBe(before)
+    expect(document.querySelector('[data-test=return-note]')).toBeNull()
+    expect(document.querySelector('[role=alertdialog]')).toBeNull()
+  }
+})
+
+it('返回笔记时等待验证，不能同时放弃，验证失败仍需确认未保存的设置', async () => {
+  const config = defaultConfig()
+  config.vaultPath = 'demo'
+  vi.mocked(loadConfigJson).mockResolvedValueOnce(loaded(JSON.stringify(config)))
+  await mount()
+  let finish!: (ok: boolean) => void
+  saveServices.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+  )
+  for (const name of ['library-link', 'open-note', 'setup', 'setting-change', 'return-note']) {
+    document.querySelector<HTMLButtonElement>(`[data-test="${name}"]`)!.click()
+    await settle()
+  }
+  const button = (label: string) =>
+    Array.from(document.querySelectorAll<HTMLButtonElement>('[role=alertdialog] button')).find(
+      (b) => b.textContent?.trim() === label,
+    )!
+  button('保存设置').click()
+  await nextTick()
+  expect(button('放弃修改').disabled).toBe(true)
+  expect(button('继续设置').disabled).toBe(true)
+  finish(false)
+  await settle()
+  document.querySelector<HTMLButtonElement>('[data-test=return-note]')!.click()
+  await settle()
+  expect(button('放弃修改').disabled).toBe(false)
+})
 it('单独的原文变动只交给当前库，笔记变动仍刷新完整列表', async () => {
   const config = defaultConfig()
   config.vaultPath = 'test-vault'

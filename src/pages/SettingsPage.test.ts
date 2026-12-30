@@ -66,7 +66,12 @@ afterEach(() => {
   document.body.replaceChildren()
   vi.unstubAllGlobals()
 })
-async function mount(price?: number, setup?: (config: Config) => void, beforeClose?: () => Promise<boolean>) {
+async function mount(
+  price?: number,
+  setup?: (config: Config) => void,
+  beforeClose?: () => Promise<boolean>,
+  onReturnNote?: () => void,
+) {
   const config = reactive(defaultConfig())
   config.domains.unshift({ id: 1, name: '为人处世' })
   setup?.(config)
@@ -78,6 +83,8 @@ async function mount(price?: number, setup?: (config: Config) => void, beforeClo
   document.body.append(root)
   app = createApp(SettingsPage, {
     config,
+    forNote: !!onReturnNote,
+    onReturnNote,
     firstRun: false,
     beforeClose,
     prompts: { ...DEFAULT_PROMPTS, 要点提炼: '整理方式：要点提炼\n本机默认指令。' },
@@ -279,6 +286,27 @@ it.each([0, 1, 2])('服务%s重新输入同一密钥不提示待保存，真正�
   expect(view.pending).toHaveBeenLastCalledWith(true)
   expect(saveConfig).not.toHaveBeenCalled()
 })
+it('从笔记配置只显示模型服务，验证失败不返回，保存成功后才回笔记', async () => {
+  const back = vi.fn()
+  const { root, vm, saved } = await mount(undefined, undefined, undefined, back)
+  await vm.showServices(['text'])
+  expect([...root.querySelectorAll<HTMLElement>('[data-card]')].map((el) => el.dataset.card)).toEqual(['services'])
+  expect(root.textContent).toContain('返回笔记')
+  const key = '[data-service=text] input[data-field=key]'
+  await enter(root, key, 'sample')
+  vi.mocked(testService).mockRejectedValueOnce(new AppError('auth', '验证失败'))
+  const save = () => root.querySelector<HTMLButtonElement>('.save-bar .primary')!.click()
+  save()
+  await vi.waitFor(() => expect(root.textContent).toContain('原设置仍生效'))
+  expect(testService).toHaveBeenCalledOnce()
+  expect(back).not.toHaveBeenCalled()
+  expect(saved).not.toHaveBeenCalled()
+  await enter(root, key, 'sample-updated')
+  save()
+  await vi.waitFor(() => expect(back).toHaveBeenCalledOnce())
+  expect(saved).toHaveBeenCalledOnce()
+})
+
 it('从新增页定位首个缺少的服务，提示下一项，标题可收起且保留输入', async () => {
   const { root, vm } = await mount()
   await vm.showServices(['asr', 'text'])

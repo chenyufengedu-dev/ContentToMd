@@ -6,6 +6,7 @@ import type * as TiptapVue from '@tiptap/vue-3'
 import ConfirmPage, { type EditInfo } from './ConfirmPage.vue'
 import { defaultConfig } from '../core/config'
 import * as pipeline from '../core/pipeline'
+import * as organize from '../core/organize'
 import type { Job, JobImage } from '../core/pipeline'
 import { parseNoteBody, type NoteImage } from '../core/note'
 import { fromDraft, toDraft } from '../core/draft'
@@ -169,7 +170,8 @@ async function mount(
   const fileConflict = vi.fn()
   const acceptVersion = vi.fn()
   const remove = vi.fn()
-  const fileState = reactive({ blocked: false, recoveryPaused: false })
+  const fileState = reactive({ blocked: false, recoveryPaused: false, active: true })
+  const goSettings = vi.fn()
   const root = document.createElement('div')
   document.body.append(root)
   const componentProps = {
@@ -189,6 +191,7 @@ async function mount(
     onFileConflict: fileConflict,
     onAcceptVersion: acceptVersion,
     onRemove: remove,
+    onGoSettings: goSettings,
     // 和笔记页一样：保存后笔记的位置跟着变
     onUpdated: (path: string, originalText: string) =>
       Object.assign(edit, { path, originalText, stem: path.split('/').pop()!.replace(/\.md$/i, '') }),
@@ -200,6 +203,7 @@ async function mount(
       h(ConfirmPage, {
         ...componentProps,
         fileBlocked: fileState.blocked,
+        active: fileState.active,
         recoveryPaused: fileState.recoveryPaused,
         ref: (instance) => {
           controller = instance as InstanceType<typeof ConfirmPage> | null
@@ -237,6 +241,7 @@ async function mount(
     acceptVersion,
     remove,
     fileState,
+    goSettings,
     save,
     setTitle,
     flush,
@@ -1941,6 +1946,19 @@ it('导入页调整尺寸后草稿恢复、笔记保存并重新打开均保留�
   expect(writeAttachment).toHaveBeenCalledTimes(1)
 })
 
+it('只输入来源链接还未点确定，也要保护去配置前的修改', async () => {
+  const view = await mount()
+  view.root.querySelector<HTMLButtonElement>('.link-text button')!.click()
+  await nextTick()
+  const input = view.root.querySelector<HTMLInputElement>('input[aria-label=来源链接]')!
+  input.value = 'https://example.com/notes'
+  input.dispatchEvent(new Event('input'))
+  await nextTick()
+  expect(view.dirty).toHaveBeenLastCalledWith(true)
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  await nextTick()
+  expect(view.dirty).toHaveBeenLastCalledWith(false)
+})
 it('已保存笔记的来源链接用完整地址打开', async () => {
   const url = 'https://example.com/source?chapter=12&view=full'
   const view = await mount(undefined, true, undefined, undefined, undefined, url)
@@ -2995,6 +3013,190 @@ it('源码模式选中具体字符，迟到的图片不拉回用户主动滚动�
   expect(paper.scrollTop).toBe(410)
   expect(v.dirty).not.toHaveBeenCalledWith(true)
 })
+
+it('视频去配置时收起浮窗，返回后保留选择和手改内容，等点击才取画面', async () => {
+  const page = await mount(
+    '手改正文',
+    true,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '要点提炼',
+    '视频',
+    '已存的讲解',
+    undefined,
+    undefined,
+    '../附件/视频.mp4',
+  )
+  page.config.services.text.apiKey = 'isolated-test'
+  await page.setTitle('手改名称')
+  const run = vi.spyOn(pipeline, 'runJob').mockImplementation(async (job) => {
+    job.draft = { ...page.job.draft!, body: '新稿' }
+  })
+  page.root.querySelector<HTMLButtonElement>('.organize')!.click()
+  await page.flush()
+  expect(document.querySelector('.organize-pop [aria-expanded]')).toBeNull()
+  const toggle = () => document.querySelector<HTMLInputElement>('.organize-pop [role=switch]')!
+  const action = () => document.querySelector<HTMLButtonElement>('.organize-pop .primary')!
+  expect(toggle().checked).toBe(false)
+  expect(action().textContent).toBe('开始整理')
+  toggle().click()
+  await nextTick()
+  expect(action().textContent).toBe('去配置')
+  action().click()
+  expect(page.goSettings).toHaveBeenCalledWith(['vision'])
+  page.fileState.active = false
+  await page.flush()
+  expect(document.querySelector('.organize-pop')).toBeNull()
+  page.config.services.vision.apiKey = 'isolated-test'
+  page.fileState.active = true
+  await page.flush()
+  expect(toggle().checked).toBe(true)
+  expect(action().textContent).toBe('开始整理')
+  expect(page.root.querySelector<HTMLTextAreaElement>('textarea.title')?.value).toBe('手改名称')
+  expect(run).not.toHaveBeenCalled()
+  expect(readVideoAttachment).not.toHaveBeenCalled()
+  vi.mocked(readVideoAttachment).mockResolvedValueOnce(new Blob(['video']))
+  action().click()
+  await page.flush()
+  expect(run).toHaveBeenCalledOnce()
+  expect(run.mock.calls[0][1].readVideoFrames).toBeTypeOf('function')
+  expect(run.mock.calls[0][0].transcript).toBe('已存的讲解')
+  expect(run.mock.calls[0][0].steps.filter((s) => s.status !== 'done').map((s) => s.id)).toEqual(['organize'])
+})
+
+it('编辑图文时不反复解析补充章节，改写后需要重新选择', async () => {
+  const read = vi.spyOn(organize, 'savedSupplement')
+  const file = new File(['a'], '图.png', { type: 'image/png' })
+  const page = await mount(
+    '旧稿\n\n### 补充文字\n\n第一段',
+    true,
+    { files: [{ file }], saved: [{ path: '../附件/图.png', caption: '' }] },
+    undefined,
+    undefined,
+    '',
+    '要点提炼',
+    '图片',
+  )
+  const trigger = page.root.querySelector<HTMLButtonElement>('.organize')!
+  expect(read).not.toHaveBeenCalled()
+  trigger.click()
+  await page.flush()
+  const toggle = () => document.querySelector<HTMLInputElement>('.organize-pop [role=switch]')!
+  toggle().click()
+  await nextTick()
+  trigger.click()
+  await page.flush()
+  read.mockClear()
+  page.editor.commands.insertContentAt(page.editor.state.doc.content.size - 1, '，第二段')
+  await page.flush()
+  expect(read).not.toHaveBeenCalled()
+  trigger.click()
+  await page.flush()
+  expect(toggle().checked).toBe(false)
+  expect(document.querySelector('.extra-text')?.textContent).toContain('第二段')
+})
+it('重开有原帖附件的图文时，只能选原帖，不误取旧稿里的同名小节', async () => {
+  const post = '下午三点从东门集合'
+  const file = new File(['a'], '海报.png', { type: 'image/png' })
+  const pictures = { files: [{ file }], saved: [{ path: '../附件/海报.png', caption: '' }] }
+  const page = await mount(
+    '旧稿\n\n### 补充文字\n\n旧稿里的猜测',
+    true,
+    pictures,
+    undefined,
+    undefined,
+    '',
+    '原文精修',
+    '图片',
+    post,
+  )
+  page.config.services.vision.apiKey = 'isolated-test'
+  const run = vi.spyOn(pipeline, 'runJob').mockImplementation(async (job) => {
+    job.draft = { ...page.job.draft!, body: '集合信息' }
+  })
+  page.root.querySelector<HTMLButtonElement>('.organize')!.click()
+  await page.flush()
+  const opt = document.querySelector<HTMLInputElement>('.organize-pop [role=switch]')!
+  expect(opt.checked).toBe(false)
+  expect(document.querySelector('.extra-text')?.textContent).toBe(post)
+  opt.click()
+  await nextTick()
+  document.querySelector<HTMLButtonElement>('.organize-pop .primary')!.click()
+  await page.flush()
+  expect(run.mock.calls[0][0].transcript).toBe(post)
+  expect(page.editor.getText()).toBe('集合信息')
+  expect(writeAttachment).not.toHaveBeenCalled()
+})
+
+it.each(['本地收藏', '要点提炼'] as const)(
+  '图文 %s 不把旧摘要和收藏时的想法当成补充文字，应用后原文只保留一份',
+  async (mode) => {
+    const text = '夜间请用栏杆夹'
+    const body =
+      mode === '本地收藏' ? text : '旧稿\r\n\r\n### 补充文字\r\n\r\n' + text + '\r\n\r\n### 私人备注\r\n\r\n不发送'
+    const file = new File(['a'], '原图.png', { type: 'image/png' })
+    editExtra = {
+      meta: {
+        domain: '为人处世',
+        type: '图片',
+        mode,
+        source: '',
+        platform: '',
+        author: '',
+        created: '2026-10-23',
+        cover: '../附件/原图.png',
+      },
+    }
+    const page = await mount(
+      body,
+      true,
+      { files: [{ file }], saved: [{ path: '../附件/原图.png', caption: '' }] },
+      undefined,
+      undefined,
+      '',
+      mode,
+      '图片',
+    ).finally(() => (editExtra = {}))
+    page.config.services.vision.apiKey = 'isolated-test'
+    const run = vi.spyOn(pipeline, 'runJob').mockImplementation(async (job) => {
+      job.draft = { ...page.job.draft!, body: '拍摄要点' }
+    })
+    page.root.querySelector<HTMLButtonElement>('.organize')!.click()
+    await page.flush()
+    const toggle = () => document.querySelector<HTMLInputElement>('.organize-pop [role=switch]')
+    expect(toggle()?.checked).toBe(false)
+    toggle()!.click()
+    await nextTick()
+    const choose = async (label: string) => {
+      Array.from(document.querySelectorAll<HTMLButtonElement>('.organize-pop .choices button'))
+        .find((b) => b.textContent?.trim() === label)!
+        .click()
+      await nextTick()
+    }
+    await choose('提取内容')
+    expect(toggle()).toBeNull()
+    await choose('要点提炼')
+    expect(toggle()?.checked).toBe(true)
+    document.querySelector<HTMLButtonElement>('.organize-pop .primary')!.click()
+    await page.flush()
+    expect(run.mock.calls[0][0].transcript).toBe(text)
+    expect(page.editor.getText().split(text)).toHaveLength(2)
+    if (mode !== '本地收藏') expect(page.editor.getText()).toContain('不发送')
+    expect(page.editor.getText()).not.toContain('旧稿')
+    expect(saveNote).not.toHaveBeenCalled()
+    Array.from(document.querySelectorAll('button'))
+      .find((b) => b.textContent?.trim() === '应用整理结果')!
+      .click()
+    await page.flush()
+    vi.mocked(saveNote).mockResolvedValue('为人处世/旧标题.md')
+    page.root.querySelector<HTMLButtonElement>('.action-row .btn-primary')!.click()
+    await page.flush()
+    expect(saveNote).toHaveBeenCalledOnce()
+    expect(vi.mocked(saveNote).mock.calls[0][4]).not.toContain('仅根据图片整理')
+  },
+)
 
 it('本地笔记只发当前正文，先对照，撤销恢复手改标题，最后才更新同一篇笔记', async () => {
   const page = await mount('会议正文', true, undefined, undefined, undefined, '', '本地收藏')

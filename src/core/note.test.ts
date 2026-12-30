@@ -367,6 +367,20 @@ describe('buildMarkdown', () => {
     expect(md).toContain('title: "他说: \\"就这样\\""')
   })
 
+  it.each([true, false])('重开图片笔记保留实际取材说明，原文附件是否存在不影响判断 %s', (imageOnly) => {
+    const data = {
+      ...meta,
+      type: '图片' as const,
+      mode: '要点提炼' as const,
+      transcript: imageOnly ? '附件/旧帖.txt' : '',
+      imageOnly,
+    }
+    const md = buildMarkdown(draft, data)
+    expect(md.includes('仅根据图片整理')).toBe(imageOnly)
+    const parsed = parseNoteBody(md.slice(md.indexOf('\n---\n') + 5), '图片', '要点提炼')
+    expect(parsed.imageOnly).toBe(imageOnly)
+    expect(parsed.body).toBe(draft.body)
+  })
   it('图片类笔记注明“仅根据图片整理”，图片放在正文前面', () => {
     const md = buildMarkdown(draft, { ...meta, type: '图片', cover: '../附件/2026-10/a-1.png' }, [
       { path: '../附件/2026-10/a-1.png', caption: '首页 [截图]' },

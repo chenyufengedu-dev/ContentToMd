@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import OrganizeMenu from '../components/OrganizeMenu.vue'
 import MediaSummary from '../components/MediaSummary.vue'
-import { mediaSize, type OrganizeSource } from '../core/organize'
+import { mediaSize, savedSupplement, type OrganizeSource } from '../core/organize'
 import type { Organization } from '../core/noteRecovery'
 import { EditorState } from '@tiptap/pm/state'
 import { Editor } from '@tiptap/vue-3'
@@ -45,6 +45,7 @@ import {
 } from '../components/icons'
 import {
   type Config,
+  type ServiceKind,
   addDomain,
   collectionSnapshot,
   annotationCss,
@@ -187,7 +188,7 @@ export interface SavedNote {
 const emit = defineEmits<{
   saved: [SavedNote]
   discard: []
-  goSettings: []
+  goSettings: [missing?: ServiceKind[]]
   edited: [NoteDraft]
   sourceChanged: [string]
   configChanged: [Config]
@@ -221,7 +222,7 @@ const organizing = ref(false)
 const reviewing = computed(() => !!organization.value && !organization.value.applied)
 const oldTab = ref(false)
 // 保存副本、部分成功或保存时仍有输入时，编辑器会继续使用刚写入的版本。
-const savedOrganization = ref<Pick<Organization, 'mode' | 'mediaSource' | 'original'>>()
+const savedOrganization = ref<Pick<Organization, 'mode' | 'mediaSource' | 'imageOnly' | 'original'>>()
 const activeOrganization = computed(() => organization.value ?? savedOrganization.value)
 const noteMode = computed(() => activeOrganization.value?.mode ?? props.job.mode)
 const mediaSource = computed(() =>
@@ -1349,6 +1350,15 @@ onMounted(async () => {
     // 解不开时保留文件名、大小和原文件，不阻止整理或保存。
   }
 })
+const SUPPLEMENT_SECTION = '\n\n### 补充文字\n\n'
+// 新增页已整理过的图文把原帖存成独立的原文附件。附件缺失时也不能用 AI 正文冒充原帖。
+const hasImagePost = computed(() => props.job.type === '图片' && !!(savedOriginal.value || props.edit?.meta.transcript))
+const noteSupplement = computed(() => {
+  if (hasImagePost.value || (!isMedia.value && props.job.type !== '图片')) return
+  void bodyTick.value
+  const body = bodyToSave()
+  return noteMode.value === '本地收藏' ? { text: body, remainder: body } : savedSupplement(body)
+})
 const organizeSource = computed<OrganizeSource>(() => {
   const type = props.job.type
   const local = noteMode.value === '本地收藏'
@@ -1362,6 +1372,11 @@ const organizeSource = computed<OrganizeSource>(() => {
     local,
     original,
     body,
+    // 普通打字时只更新素材状态，打开整理选项后才解析旧稿的补充章节。
+    get supplement() {
+      if (type !== '图片' || !trusted) return undefined
+      return hasImagePost.value ? savedOriginal.value : noteSupplement.value?.text
+    },
     images: type === '图片' && trusted ? pics.filter((_, i) => pictureVisible(i)).map((p) => p.file) : [],
     media: trusted ? retainedPath.value : '',
     range: props.job.mediaRange,
@@ -1456,21 +1471,12 @@ function previewOrganization(result: Job, original: string) {
   priorState = rememberOrganizationState()
   priorFiles = { attachments: [...pendingAttachments.value], frames: frameSnapshot() }
   const draft = result.draft
-  const local = noteMode.value === '本地收藏'
-  const extra = '\n\n### 补充文字\n\n'
-  const pos = before.body.lastIndexOf(extra)
-  const supplement =
-    isMedia.value || props.job.type === '图片'
-      ? local
-        ? before.body
-        : pos < 0
-          ? ''
-          : before.body.slice(pos + extra.length)
-      : ''
+  const supplement = noteSupplement.value?.remainder ?? ''
   organization.value = {
     mode: result.mode,
     original,
     mediaSource: jobMediaSource(result),
+    imageOnly: result.type === '图片' ? !result.transcript?.trim() : undefined,
     before,
     sourceLink: sourceLink.value,
     applied: false,
@@ -1493,7 +1499,10 @@ function previewOrganization(result: Job, original: string) {
     collectionThought: before.collectionThought,
     tags: before.tags.length ? before.tags : draft.tags,
     keywords: before.keywords.length ? before.keywords : draft.keywords,
-    body: keepBodyAttachments(before.body, supplement.trim() ? draft.body + extra + supplement : draft.body),
+    body: keepBodyAttachments(
+      before.body,
+      supplement.trim() ? draft.body + SUPPLEMENT_SECTION + supplement : draft.body,
+    ),
   })
   generatedSnapshot = snapshot()
   showOldNote()
@@ -1627,7 +1636,10 @@ const dirty = computed(
     bodyTick.value >= 0 &&
     (!!organization.value || snapshot() !== baseline.value),
 )
-watch(dirty, (v) => emit('dirty', v))
+watch(
+  () => dirty.value || (!!props.edit && sourceChanged.value),
+  (v) => emit('dirty', v),
+)
 
 const recoveryError = ref('')
 let recoveryPath = props.recovery?.path ?? props.edit?.path ?? ''
@@ -2230,6 +2242,7 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
           mode: activeOrganization.value.mode,
           rawMode: undefined,
           mediaSource: activeOrganization.value.mediaSource,
+          imageOnly: activeOrganization.value.imageOnly,
           legacySpeechNote: false,
         }
       : {}),
@@ -2444,8 +2457,8 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
       originalEditorBody = submittedEditorBody
     }
     if (organization.value) {
-      const { mode, mediaSource, original } = organization.value
-      savedOrganization.value = { mode, mediaSource, original: newOriginal || original }
+      const { mode, mediaSource, imageOnly, original } = organization.value
+      savedOrganization.value = { mode, mediaSource, imageOnly, original: newOriginal || original }
       organization.value = undefined
       priorState = undefined
       priorFiles = undefined
@@ -2933,13 +2946,13 @@ onBeforeUnmount(() => {
             :tags="existingTags"
             :source="organizeSource"
             :current="noteMode"
-            :urls="comparisonImages.map((image) => image.url)"
-            :blocked="saving || fileBlocked || capturing || !active"
+            :active="active"
+            :blocked="saving || fileBlocked || capturing"
+            @configure="emit('goSettings', $event)"
             @transcribed="cachedSpeech = $event"
             @busy="organizing = $event"
             @result="previewOrganization"
-            ><MediaSummary v-bind="mediaInfo"
-          /></OrganizeMenu>
+          />
           <input ref="inlineImagePicker" type="file" accept="image/*" multiple hidden @change="pickInlineImages" />
         </div>
 

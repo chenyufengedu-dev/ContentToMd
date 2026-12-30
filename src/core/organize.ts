@@ -2,6 +2,24 @@ import { rangeLabel, validRange, type MediaRange } from './audio'
 import { MODES, type Mode, type SourceType } from './note'
 import { newFrameJob, newImageJob, newJob, newTextJob, type Job } from './pipeline'
 import type { ServiceKind } from './config'
+import { fromMarkdown } from 'mdast-util-from-markdown'
+
+/** 旧笔记只发送唯一的「补充文字」章节，后面另起的章节仍留在笔记里。 */
+export function savedSupplement(body: string) {
+  const empty = { text: '', remainder: '' }
+  if (!body.includes('### 补充文字')) return empty
+  const headings = fromMarkdown(body).children.filter((node) => node.type === 'heading')
+  const matches = headings.filter(
+    (node) => node.depth === 3 && body.slice(node.position?.start.offset, node.position?.end.offset) === '### 补充文字',
+  )
+  const start = matches[0]?.position?.end.offset
+  if (start === undefined) return empty
+  const end = headings[headings.indexOf(matches[0]) + 1]?.position?.start.offset
+  return {
+    text: matches.length === 1 ? body.slice(start, end).trim() : '',
+    remainder: body.slice(start).replace(/^(?:\r?\n)+/, ''),
+  }
+}
 
 export function mediaSize(bytes: number) {
   return bytes < 1024 ** 2 ? Math.ceil(bytes / 1024) + ' KB' : (bytes / 1024 ** 2).toFixed(1) + ' MB'
@@ -12,6 +30,8 @@ export interface OrganizeSource {
   body: string
   original: string
   media: string
+  /** 只有能从原图笔记明确识别出的补充文字才能供用户选择。 */
+  supplement?: string
   range?: MediaRange
   images: File[]
 }
@@ -28,39 +48,30 @@ export function organizeModes(s: OrganizeSource): Mode[] {
 }
 
 /** 界面的依据、所需服务和执行步骤从同一次选择派生，避免展示与实际外发不一致。 */
-export function organizePlan(s: OrganizeSource, mode: Mode) {
+export function organizePlan(s: OrganizeSource, mode: Mode, includeExtra = false) {
   const type = s.type
   const picture = type === '图片'
   const video = type === '视频'
   const spoken = video || type === '音频'
   const visual = video && mode === '视觉收藏'
-  const frames = visual || (video && mode === '要点提炼' && !!s.media)
+  const offerFrames = video && mode === '要点提炼' && !!s.media
+  const offerText = picture && mode !== '提取内容' && !!s.supplement?.trim()
+  const frames = visual || (offerFrames && includeExtra)
   const speech = spoken && !visual
   const transcribe = speech && !s.original.trim()
   const media = frames || transcribe ? s.media : ''
   const original = picture || visual ? '' : s.original || (spoken ? '' : s.local ? s.body : '')
   const services: ServiceKind[] = []
   if (transcribe) services.push('asr')
-  services.push(picture || frames ? 'vision' : 'text')
-  const basis = picture
-    ? '原图'
-    : !spoken
-      ? s.original
-        ? '已存原文'
-        : '当前正文'
-      : visual
-        ? '视频画面'
-        : transcribe
-          ? frames
-            ? '视频语音与画面'
-            : video
-              ? '视频语音'
-              : '原音频'
-          : frames
-            ? '转写稿与画面'
-            : '已有转写稿'
+  if (picture || frames) services.push('vision')
+  else if (mode !== '提取内容') services.push('text')
+  const supplement = offerText && includeExtra ? s.supplement : undefined
   const hint = picture
-    ? '仅发送原图，保留补充文字'
+    ? supplement
+      ? '仅发送原图和补充文字'
+      : offerText
+        ? '补充文字只保留在笔记里'
+        : '仅发送原图'
     : !spoken
       ? '不含「收藏时的想法」'
       : visual
@@ -69,16 +80,7 @@ export function organizePlan(s: OrganizeSource, mode: Mode) {
           ? frames
             ? '将转写语音并选取画面'
             : '将调用语音转写服务'
-          : frames
-            ? '复用转写稿，只补充关键画面'
-            : '复用转写稿，不重复转写'
-  const amount = picture
-    ? s.images.length + ' 张'
-    : media
-      ? s.range
-        ? rangeLabel(s.range)
-        : '完整' + type
-      : original.trim().length + ' 字'
+          : '复用已有转写稿，不重复转写'
   const help = picture
     ? {
         要点提炼: '合并图片中的重点，保留关键数字和具体步骤。',
@@ -88,7 +90,7 @@ export function organizePlan(s: OrganizeSource, mode: Mode) {
       }[mode]
     : spoken
       ? {
-          要点提炼: frames ? '结合语音和关键画面，提炼步骤和要点。' : '从语音内容中提炼要点，保留关键数字和例子。',
+          要点提炼: '提炼具体做法，保留关键数字和例外。',
           原文精修: '按讲话顺序去掉重复，保留原话和例子。',
           视觉收藏: '从原视频中选取画面，记录构图和关键细节。',
           提取内容: '保留完整口播内容，只补标点和分段。',
@@ -106,16 +108,22 @@ export function organizePlan(s: OrganizeSource, mode: Mode) {
     frames,
     transcribe,
     services,
-    basis,
-    amount,
-    hint,
+    offerFrames,
+    offerText,
+    supplement,
+    hint: spoken && s.range ? rangeLabel(s.range) + '，' + hint : hint,
     help,
   }
 }
 export type OrganizePlan = ReturnType<typeof organizePlan>
 export function organizeJob(p: OrganizePlan): Job {
   const { type, mode, original, range } = p
-  if (type === '图片') return newImageJob(p.images, mode)
+  if (type === '图片') {
+    const job = newImageJob(p.images, mode)
+    // 和新增页一样，图文合读用图片任务的原帖正文。不会作为音视频转写稿落盘。
+    if (p.supplement) job.transcript = p.supplement
+    return job
+  }
   if (type === '文字' || type === '文档') return newTextJob('', original, mode, type)
   const job = mode === '视觉收藏' ? newFrameJob('', mode) : newJob('', type, mode)
   job.mediaRange = range

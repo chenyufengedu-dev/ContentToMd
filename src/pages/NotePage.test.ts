@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { createApp, h, nextTick, type App, type SetupContext } from 'vue'
+import { createApp, h, nextTick, shallowRef, type App, type SetupContext } from 'vue'
 import type { Job } from '../core/pipeline'
 import type { EditInfo } from './ConfirmPage.vue'
 import type { NoteRecovery, RecoveryMedia } from '../core/noteRecovery'
@@ -87,6 +87,7 @@ vi.mock('./ConfirmPage.vue', () => {
             {
               'data-image-index': props.job.images?.[0]?.noteImageIndex,
               'data-media-source': props.edit.meta.mediaSource,
+              'data-vision-model': props.config.services.vision.model,
               'data-image-width': props.job.images?.[0]?.width,
               'data-original-text': props.edit.originalText,
               'data-raw-type': props.edit.meta.rawType,
@@ -192,6 +193,39 @@ async function mountNote(
 const version = (content: string, fileId?: string) =>
   parseNoteFile({ originalText: content, content, title: '笔记', stem: '笔记', domain: '其他', fileId })
 
+it('读取原图期间保存新配置，编辑器使用新模型并保留笔记的临时领域', async () => {
+  const config = shallowRef(defaultConfig())
+  vi.mocked(readNote).mockResolvedValueOnce(
+    parseNoteFile({
+      originalText: '原笔记',
+      content: '![](../附件/图.png)\n\n正文',
+      title: '图',
+      stem: '图',
+      domain: '临时领域',
+      kind: '图片',
+    }),
+  )
+  let finish!: (blob: Blob) => void
+  vi.mocked(readCover).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+  )
+  const root = document.createElement('div')
+  document.body.append(root)
+  app = createApp(() => h(NotePage, { path: '临时领域/图.md', config: config.value }))
+  app.mount(root)
+  await vi.waitFor(() => expect(finish).toBeDefined())
+  const updated = defaultConfig()
+  updated.services.vision.model = 'new-model'
+  config.value = updated
+  await nextTick()
+  finish(new Blob(['图'], { type: 'image/png' }))
+  await vi.waitFor(() => expect(root.querySelector('[data-vision-model]')).toBeTruthy())
+  expect(root.querySelector('button')?.getAttribute('data-vision-model')).toBe('new-model')
+  expect(root.textContent).toContain('临时领域')
+})
 it('从收藏库打开复用全部已有标签，不重复扫描', async () => {
   vi.mocked(readNote).mockResolvedValueOnce(version('正文'))
   const root = await mountNote('其他/笔记.md', undefined, undefined, undefined, ['其他领域标签'])

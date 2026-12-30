@@ -22,6 +22,7 @@ const organizationSchema = z.object({
   sourceLink: z.string(),
   original: z.string(),
   mediaSource: z.enum(MEDIA_SOURCE).optional(),
+  imageOnly: z.boolean().optional(),
   applied: z.boolean(),
   previous: z
     .object({
