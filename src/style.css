@@ -53,13 +53,8 @@
   --accent-soft: color-mix(in srgb, #5b5bd6 10%, white); /* 强调色的浅底 */
 
   /* ---- 中性色与层次（调节页：层次） ---- */
-  /* 外观缩略图和实际窗口共用同一套底色。 */
-  --light-bg: #f4f5f7;
-  --light-card: #ffffff;
-  --dark-bg: #111318;
-  --dark-card: #191c22;
-  --bg: var(--light-bg); /* 窗口底色 */
-  --card: var(--light-card); /* 纸面、右栏 */
+  --bg: #f4f5f7; /* 窗口底色 */
+  --card: #ffffff; /* 纸面、右栏 */
   --card-muted: #f6f7f9; /* 次级底色：引用块 */
   --panel-border: transparent; /* 纸面和右栏的边框 */
   --shadow-card: 0 1px 2px rgb(16 24 40 / 4%), 0 4px 16px rgb(16 24 40 / 4%);
@@ -166,8 +161,8 @@
   --nav-bg: var(--hover);
   --media-dark: var(--bg);
   --media-light: var(--fg-strong);
-  --bg: var(--dark-bg);
-  --card: var(--dark-card);
+  --bg: #111318;
+  --card: #191c22;
   --card-muted: #20242b;
   --hover: #242830;
   --hover-soft: #1e2128;

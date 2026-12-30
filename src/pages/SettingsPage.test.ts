@@ -122,7 +122,12 @@ it('外观和字号可即时试读，改回原值清除修改，保存时不测�
       String(size),
     )
   }
-  expect(card.querySelectorAll('[data-appearance]')).toHaveLength(3)
+  expect(Array.from(card.querySelectorAll('[data-appearance]'), (b) => b.textContent?.trim())).toEqual([
+    '跟随系统',
+    '浅色',
+    '深色',
+  ])
+  expect(card.querySelector('[data-appearance] svg, [data-reading-size] svg')).toBeNull()
   expect(card.querySelectorAll('[data-reading-size]')).toHaveLength(4)
   await choose('dark', 19)
   expect(config).toMatchObject({ appearance: 'system', readingSize: 15 })
