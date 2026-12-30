@@ -4103,20 +4103,19 @@ onBeforeUnmount(() => {
 .body :deep(h1),
 .body :deep(h2) {
   margin: var(--sp-5) 0 var(--sp-2);
-  font-size: var(--fs-xl);
   font-weight: var(--fw-heading);
   line-height: 1.4;
   color: var(--fg-strong);
 }
 .body :deep(h2) {
-  font-size: calc(var(--fs-xl) + var(--sp-1) / 2);
+  font-size: calc(var(--reading-heading) + var(--sp-1) / 2);
 }
 .body :deep(h1) {
-  font-size: calc(var(--fs-xl) + var(--sp-1));
+  font-size: calc(var(--reading-heading) + var(--sp-1));
 }
 .body :deep(h4) {
   margin: var(--sp-4) 0 var(--sp-1);
-  font-size: var(--fs-lg);
+  font-size: var(--fs-reading);
   font-weight: var(--fw-heading);
   color: var(--fg-strong);
 }
@@ -4153,8 +4152,7 @@ onBeforeUnmount(() => {
   margin: 0;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  font: inherit;
-  color: var(--fg);
+  font-family: inherit;
 }
 .body-notice {
   margin: 0 0 var(--sp-4);
@@ -4341,6 +4339,7 @@ onBeforeUnmount(() => {
 }
 .old-source {
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .old-image {
   width: 45%;
@@ -4365,9 +4364,12 @@ onBeforeUnmount(() => {
 }
 
 /* ---------------- 正文：所见即所得编辑器里的排版 ---------------- */
+.body-raw,
+.old-source,
 .body {
-  font-size: var(--fs-lg);
-  line-height: 1.7;
+  --reading-heading: calc(var(--fs-reading) + var(--fs-xl) - var(--fs-lg));
+  font-size: var(--fs-reading);
+  line-height: var(--reading-line);
   color: var(--fg);
   /* 普通换行，每行排满再换（同 Obsidian、Typora）。不用 text-wrap: pretty：Mac 的 WebKit 会调整整段，中文每行长短差很多 */
 }
@@ -4385,7 +4387,7 @@ onBeforeUnmount(() => {
   gap: var(--sp-4);
   /* 小标题属于下文：上方空得多、下方空得少 */
   margin: calc(var(--sp-6) + var(--sp-1)) 0 var(--sp-2);
-  font-size: var(--fs-xl);
+  font-size: var(--reading-heading);
   font-weight: var(--fw-heading);
   line-height: 1.4;
   color: var(--fg-strong);

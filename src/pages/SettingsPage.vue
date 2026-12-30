@@ -70,6 +70,8 @@ import { fontFileId, loadImportedFont } from '../core/importedFont'
 import { MODES, type Mode, type Prompts } from '../core/note'
 import InfoTip from '../components/InfoTip.vue'
 import SettingCard from '../components/SettingCard.vue'
+import ReadingSettings from '../components/ReadingSettings.vue'
+import { appearanceLabels, sizeLabels } from '../components/appearance'
 import CollectionDashboard from '../components/CollectionDashboard.vue'
 import { priceComplete, type KeyIds } from '../core/dashboard'
 import type { LibrarySelection } from '../core/library'
@@ -102,6 +104,7 @@ const emit = defineEmits<{
 
 // 在副本上编辑，点“保存设置”才写入
 const draft = reactive<Config>(JSON.parse(JSON.stringify(props.config)))
+const readingPreview = computed(() => ({ appearance: draft.appearance, readingSize: draft.readingSize }))
 const saved = ref(JSON.stringify(props.config))
 const baseline = computed(() => JSON.parse(saved.value) as Config)
 const savedServices = computed(() => baseline.value.services)
@@ -1178,6 +1181,8 @@ async function confirmRemove() {
 // ---- 保存 ----
 const saveError = ref<string | null>(null)
 const saving = ref(false)
+// 服务验证可以取消，开始写入后要等结果，避免提示「已放弃」但配置实际已保存。
+const committing = computed(() => saving.value && !batch.value)
 /** 保存成功后左边显示 3 秒“✓ 已保存” */
 const justSaved = ref(false)
 let justSavedTimer: number | undefined
@@ -1373,7 +1378,7 @@ watch(
     ).domains
   },
 )
-defineExpose({ save, openPromptEditor, showServices, saving, refreshDashboard })
+defineExpose({ save, openPromptEditor, showServices, saving, committing, refreshDashboard, readingPreview })
 
 const askClose = ref(false)
 async function closeSoftware() {
@@ -1394,9 +1399,9 @@ onBeforeUnmount(() => {
 })
 onMounted(() => {
   guardClose(
-    () => domainBusy.value || (pending.value && !props.firstRun) || (props.forNote && saving.value),
+    () => domainBusy.value || (pending.value && !props.firstRun) || committing.value || (props.forNote && saving.value),
     () => {
-      if (saving.value && props.forNote) return
+      if (committing.value || (saving.value && props.forNote)) return
       if (domainBusy.value) toast('领域操作尚未完成，请稍后关闭。', { kind: 'error' })
       else askClose.value = true
     },
@@ -1678,7 +1683,7 @@ onMounted(() => {
     <UnsavedDialog
       v-if="askClose"
       :busy="saving"
-      :lock-while-saving="forNote"
+      :lock-while-saving="forNote || committing"
       @save="saveAndClose"
       @discard="closeSoftware"
       @stay="askClose = false"
@@ -1842,12 +1847,13 @@ onMounted(() => {
       v-if="!forNote"
       id="appearance"
       title="个性化"
-      desc="更改界面字体和正文标注样式。"
+      desc="调整外观、字号、界面字体和正文标注。"
       :open="open === 'appearance'"
       :closing="closing === 'appearance'"
       @activate="activate('appearance', $event)"
     >
       <div v-if="open === 'appearance'" class="settings-shortcuts">
+        <ReadingSettings v-model:appearance="draft.appearance" v-model:reading-size="draft.readingSize" />
         <button type="button" class="settings-entry" @click.stop="openFontEditor">
           <span>界面字体</span><span class="entry-value">{{ displayedFont }}</span
           ><ChevronRight :size="14" aria-hidden="true" />
@@ -1861,6 +1867,14 @@ onMounted(() => {
         </button>
       </div>
       <dl v-else class="appearance-summary">
+        <div>
+          <dt>外观模式</dt>
+          <dd>{{ appearanceLabels[draft.appearance] }}</dd>
+        </div>
+        <div>
+          <dt>正文字号</dt>
+          <dd>{{ sizeLabels[draft.readingSize] }} · {{ draft.readingSize }} px</dd>
+        </div>
         <div>
           <dt>界面字体</dt>
           <dd>{{ displayedFont }}</dd>
@@ -2117,6 +2131,7 @@ onMounted(() => {
 <style scoped>
 .appearance-summary {
   display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--sp-2);
   margin: 0;
 }
@@ -2127,6 +2142,7 @@ onMounted(() => {
 }
 .appearance-summary dd {
   margin: 0;
+  overflow-wrap: anywhere;
   color: var(--muted);
 }
 .annotation-value {

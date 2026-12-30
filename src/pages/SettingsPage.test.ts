@@ -108,6 +108,44 @@ async function mount(
   }
   return { vm, root, pending, saved, busy, fill, config }
 }
+it('外观和字号可即时试读，改回原值清除修改，保存时不测试服务', async () => {
+  const { vm, root, pending, saved, config } = await mount()
+  const card = root.querySelector<HTMLElement>('[data-card=appearance]')!
+  card.click()
+  await nextTick()
+  const choose = async (scheme: string, size: number) => {
+    card.querySelector<HTMLButtonElement>(`[data-appearance="${scheme}"]`)!.click()
+    card.querySelector<HTMLButtonElement>(`[data-reading-size="${size}"]`)!.click()
+    await nextTick()
+    expect(vm.readingPreview).toEqual({ appearance: scheme, readingSize: size })
+    expect(card.querySelector('[data-reading-size][aria-pressed=true]')?.getAttribute('data-reading-size')).toBe(
+      String(size),
+    )
+  }
+  expect(card.querySelectorAll('[data-appearance]')).toHaveLength(3)
+  expect(card.querySelectorAll('[data-reading-size]')).toHaveLength(4)
+  await choose('dark', 19)
+  expect(config).toMatchObject({ appearance: 'system', readingSize: 15 })
+  expect(pending).toHaveBeenLastCalledWith(true)
+  await choose('system', 15)
+  expect(pending).toHaveBeenLastCalledWith(false)
+  await choose('light', 17)
+  vi.mocked(saveConfig).mockRejectedValueOnce(new Error('写入失败'))
+  expect(await vm.save()).toBe(false)
+  expect(saved).not.toHaveBeenCalled()
+  expect(config).toMatchObject({ appearance: 'system', readingSize: 15 })
+  expect(vm.readingPreview).toEqual({ appearance: 'light', readingSize: 17 })
+  expect(await vm.save()).toBe(true)
+  expect(saved.mock.calls[0][0]).toMatchObject({ appearance: 'light', readingSize: 17 })
+  await choose('dark', 14)
+  Array.from(root.querySelectorAll<HTMLButtonElement>('.save-bar button'))
+    .find((b) => b.textContent?.trim() === '撤销')!
+    .click()
+  await nextTick()
+  expect(vm.readingPreview).toEqual({ appearance: 'light', readingSize: 17 })
+  expect(pending).toHaveBeenLastCalledWith(false)
+  expect(testService).not.toHaveBeenCalled()
+})
 it('同名模型缺价时指明对应服务，返回时恢复价格区的展开状态', async () => {
   const base = { time: '2026-01-03T00:00:00Z', keyId: await keyId('demo'), model: 'demo-model' }
   vi.mocked(readUsage).mockResolvedValueOnce([
@@ -635,6 +673,33 @@ it('清空价格可保存为未填写', async () => {
   expect(vi.mocked(saveConfig).mock.calls[0][0].services.text.price).toBeUndefined()
 })
 
+it('关闭时保存外观，写入期间不能放弃，失败后可以重新选择', async () => {
+  const { root, vm } = await mount()
+  root.querySelector<HTMLElement>('[data-card=appearance]')!.click()
+  await nextTick()
+  root.querySelector<HTMLButtonElement>('[data-appearance=dark]')!.click()
+  await nextTick()
+  let fail!: (e: Error) => void
+  vi.mocked(saveConfig).mockImplementationOnce(() => new Promise<void>((_, reject) => (fail = reject)))
+  const ask = vi.mocked(guardClose).mock.lastCall![1]
+  const discard = () =>
+    Array.from(root.querySelectorAll<HTMLButtonElement>('[role=alertdialog] button')).find(
+      (b) => b.textContent?.trim() === '放弃修改',
+    )!
+  ask()
+  await nextTick()
+  root.querySelector<HTMLButtonElement>('[role=alertdialog] button.primary')!.click()
+  await nextTick()
+  expect(discard().disabled).toBe(true)
+  expect(vm.committing).toBe(true)
+  fail(new Error('写入失败'))
+  await vi.waitFor(() => expect(root.querySelector('[role=alertdialog]')).toBeNull())
+  expect(vm.committing).toBe(false)
+  ask()
+  await nextTick()
+  expect(discard().disabled).toBe(false)
+  expect(destroyWindow).not.toHaveBeenCalled()
+})
 it('保存只确认提交快照，保存期间的新输入仍待保存且不能触发离开', async () => {
   const { vm, root, pending, saved } = await mount()
   await choose(root, '文字整理服务商', '自定义')
@@ -1141,6 +1206,7 @@ it('保存过程中取消不继续验证，手动测过的配置和仅改价格�
   const saving = vm.save()
   await nextTick()
   expect(root.querySelector('.save-bar')?.textContent).toContain('正在验证文字整理（1/2）')
+  expect(vm.committing).toBe(false)
   expect(await vm.save()).toBe(false)
   root.querySelector<HTMLButtonElement>('.save-bar .soft')!.click()
   expect(vi.mocked(testService).mock.calls[0][3]?.aborted).toBe(true)

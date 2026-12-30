@@ -209,8 +209,8 @@ defineExpose({ activeRect, viewportRect: () => scroller.value?.getBoundingClient
   position: relative;
   overscroll-behavior: contain;
   padding: 0 var(--sp-5) var(--sp-4);
-  font-size: var(--fs-lg);
-  line-height: 1.7;
+  font-size: var(--fs-reading);
+  line-height: var(--reading-line);
   color: var(--muted);
   user-select: text;
   mask-image: linear-gradient(
@@ -235,7 +235,7 @@ defineExpose({ activeRect, viewportRect: () => scroller.value?.getBoundingClient
 .cue-time {
   font-variant-numeric: tabular-nums;
   align-self: start;
-  height: calc(var(--fs-lg) * 1.7);
+  height: calc(var(--fs-reading) * var(--reading-line));
   text-align: left;
   font-weight: inherit;
 }

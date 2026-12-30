@@ -5,6 +5,7 @@
 // ?savefail=1 模拟保存失败（见文件末尾）
 import { createApp, h, nextTick, reactive } from 'vue'
 import '../src/style.css'
+import { useAppearance } from '../src/components/appearance'
 import '../src/components/picture.css'
 import ConfirmPage from '../src/pages/ConfirmPage.vue'
 import TitleBar from '../src/components/TitleBar.vue'
@@ -58,6 +59,9 @@ const config = defaultConfig()
 config.vaultPath = 'D:/演示收藏库'
 config.domains.unshift({ id: 1, name: '学习阅读' })
 createApp({
+  setup() {
+    useAppearance(() => config)
+  },
   render: () => [
     h(TitleBar, { page: 'home', onlySettings: false }),
     h(ConfirmPage, {

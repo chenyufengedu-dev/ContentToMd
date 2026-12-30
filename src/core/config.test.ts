@@ -17,6 +17,18 @@ import {
 } from './config'
 
 describe('parseConfig', () => {
+  it('旧配置和无效外观使用默认字号并跟随系统，保留已有字体和标注', () => {
+    const old = { vaultPath: 'demo', interfaceFont: '宋体', annotationStyle: 'wavy' }
+    for (const values of [{}, { appearance: 'other', readingSize: 100 }]) {
+      expect(parseConfig(JSON.stringify({ ...old, ...values }))).toMatchObject({
+        ...old,
+        appearance: 'system',
+        readingSize: 15,
+      })
+    }
+    const custom = { ...old, appearance: 'dark', readingSize: 19 }
+    expect(parseConfig(JSON.stringify(custom))).toMatchObject(custom)
+  })
   it('已有用户的领域列表原样保留，不替换为新用户默认值', () => {
     const domains = [
       { id: 1, name: '为人处世' },

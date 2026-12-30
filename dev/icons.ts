@@ -1,6 +1,7 @@
 // 文件类型图标预览（只在开发时用：/dev/icons.html）：七种图标，大的一排、投放页底下的小的一排
 import { createApp, h } from 'vue'
 import '../src/style.css'
+import { useAppearance } from '../src/components/appearance'
 import FileTypeIcon from '../src/components/FileTypeIcon.vue'
 import type { FileKind } from '../src/components/fileKind'
 
@@ -18,6 +19,9 @@ const pill =
   'display:inline-flex;align-items:center;gap:8px;height:36px;padding:0 14px;border-radius:12px;background:#fff;color:var(--muted);font-size:14px'
 
 createApp({
+  setup() {
+    useAppearance()
+  },
   render: () =>
     h('div', { style: 'padding:40px;background:var(--bg);min-height:100vh' }, [
       h(

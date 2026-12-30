@@ -91,8 +91,9 @@ defineExpose({ activeRect, viewportRect })
   flex: 1;
   overflow-y: auto;
   padding: var(--sp-4) var(--sp-5) var(--sp-6);
-  font-size: var(--fs-md);
-  line-height: 2;
+  font-size: var(--fs-reading);
+  line-height: var(--reading-line);
+  overflow-wrap: anywhere;
   color: var(--fg);
 }
 .sentence {

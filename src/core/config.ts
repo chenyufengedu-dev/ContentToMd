@@ -111,6 +111,8 @@ const DomainSchema = z.object({
 })
 
 const HighlightColorSchema = z.enum(['yellow', 'green', 'blue'])
+export const READING_SIZES = [14, 15, 17, 19] as const
+export const DEFAULT_READING_SIZE = 15
 
 /**
  * 配置文件的结构。读取时缺的或坏掉的字段用默认值补上（方便以后加字段）；
@@ -118,6 +120,8 @@ const HighlightColorSchema = z.enum(['yellow', 'green', 'blue'])
  */
 const ConfigSchema = z.object({
   schema: z.literal(1).catch(1),
+  appearance: z.enum(['system', 'light', 'dark']).catch('system'),
+  readingSize: z.literal(READING_SIZES).catch(DEFAULT_READING_SIZE),
   highlightColor: HighlightColorSchema.catch('yellow'),
   annotationStyle: z.enum(['background', 'underline', 'wavy']).catch('background'),
   annotationColor: z

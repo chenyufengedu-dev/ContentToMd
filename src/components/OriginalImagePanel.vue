@@ -127,6 +127,10 @@ watch(image, (current, previous) => {
 .text p {
   margin: var(--sp-1) 0 0;
 }
+.text p:not(.missing) {
+  font-size: var(--fs-reading);
+  overflow-wrap: anywhere;
+}
 figcaption {
   display: flex;
   align-items: center;
@@ -163,7 +167,7 @@ figcaption {
 .text {
   margin: var(--sp-2) 0 0;
   font-size: var(--fs-sm);
-  line-height: 1.7;
+  line-height: var(--reading-line);
   color: var(--fg);
   white-space: pre-wrap;
 }

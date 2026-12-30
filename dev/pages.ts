@@ -5,6 +5,7 @@ import { createApp, h, reactive, ref } from 'vue'
 import '../src/style.css'
 import '../src/components/picture.css'
 import SettingsPage from '../src/pages/SettingsPage.vue'
+import { useAppearance } from '../src/components/appearance'
 import LibraryPage from '../src/pages/LibraryPage.vue'
 import NotePage from '../src/pages/NotePage.vue'
 import { installLibraryShell } from './library'
@@ -23,6 +24,7 @@ import { keyId, type UsageRecord } from '../src/core/cost'
 const query = new URLSearchParams(location.search)
 const p = query.get('p')
 const config = defaultConfig()
+const settings = ref<InstanceType<typeof SettingsPage>>()
 // ?keys=1 假装三项服务都填好了（看“内容较长”这类要点开始才出现的提示）
 if (query.get('keys')) for (const k of ['text', 'vision', 'asr'] as const) config.services[k].apiKey = 'sk-test'
 
@@ -170,7 +172,7 @@ const body =
       : p === 'saved'
         ? savedView
         : p === 'settings'
-          ? () => h(SettingsPage, { config, firstRun: true })
+          ? () => h(SettingsPage, { config, firstRun: true, ref: settings })
           : p === 'proc'
             ? procView()
             : () => h(CollectPage, { config, prompts: DEFAULT_PROMPTS })
@@ -194,6 +196,9 @@ if (query.get('drop') === 'draft') {
 }
 
 createApp({
+  setup() {
+    useAppearance(() => settings.value?.readingPreview ?? config)
+  },
   render: () => [
     h(TitleBar, {
       page: p === 'settings' ? 'settings' : p === 'library' || p === 'note' ? 'library' : 'home',

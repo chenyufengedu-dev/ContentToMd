@@ -2558,7 +2558,6 @@ onBeforeUnmount(() => {
   background: var(--card-muted);
 }
 .video-thumb {
-  color-scheme: light dark;
   padding: 0;
   border: 0;
 }
@@ -2592,8 +2591,8 @@ onBeforeUnmount(() => {
   width: var(--sp-6);
   height: var(--sp-6);
   border-radius: var(--radius-sm);
-  background: color-mix(in srgb, light-dark(var(--fg-strong), var(--bg)) 60%, transparent);
-  color: light-dark(var(--card), var(--fg-strong));
+  background: color-mix(in srgb, var(--media-dark) 60%, transparent);
+  color: var(--media-light);
 }
 .range-toggle.link {
   display: inline-flex;

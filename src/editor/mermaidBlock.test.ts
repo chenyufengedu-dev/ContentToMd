@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from 'vitest'
 import { Editor } from '@tiptap/core'
+import { createApp, ref } from 'vue'
+import { useAppearance } from '../components/appearance'
 import { DecorationSet, type ViewMutationRecord } from '@tiptap/pm/view'
 import { editorExtensions } from './extensions'
 
@@ -22,6 +24,33 @@ it('流程图代码块读进来是流程图块，写出原样不变', () => {
   expect(editor.view.dom.querySelector('.mermaid-block')).not.toBeNull()
   expect(editor.getMarkdown()).toBe(md)
   editor.destroy()
+})
+
+it('流程图跟随软件的深浅色重新绘制，切换字号不重绘或更改导出内容', async () => {
+  const appearance = ref<'dark' | 'light'>('dark')
+  const size = ref<15 | 19>(15)
+  const app = createApp({
+    setup() {
+      useAppearance(() => ({ appearance: appearance.value, readingSize: size.value }))
+      return () => null
+    },
+  })
+  app.mount(document.createElement('div'))
+  const content = '```mermaid\nflowchart LR\n  A --> B\n```'
+  render.mockResolvedValue({ svg: '<svg />' })
+  const editor = new Editor({ extensions: editorExtensions(), content, contentType: 'markdown' })
+  try {
+    await vi.waitFor(() => expect(initialize).toHaveBeenCalledWith(expect.objectContaining({ theme: 'dark' })))
+    appearance.value = 'light'
+    await vi.waitFor(() => expect(initialize).toHaveBeenCalledWith(expect.objectContaining({ theme: 'neutral' })))
+    size.value = 19
+    await vi.waitFor(() => expect(document.documentElement.style.getPropertyValue('--fs-reading')).toBe('19px'))
+    expect(render).toHaveBeenCalledTimes(2)
+    expect(editor.getMarkdown()).toBe(content)
+  } finally {
+    editor.destroy()
+    app.unmount()
+  }
 })
 
 it('普通代码块不当成流程图', () => {

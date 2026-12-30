@@ -83,6 +83,7 @@ const saveServices = vi.hoisted(() => vi.fn())
 vi.mock('./pages/SettingsPage.vue', () => ({
   default: {
     props: ['forNote', 'config'],
+    data: () => ({ readingPreview: { appearance: 'light', readingSize: 19 } }),
     methods: { showServices, save: saveServices },
     template: `<div v-if="forNote"><button data-test="return-note" @click="$emit('returnNote')">返回笔记</button>
     <button data-test="setting-change" @click="$emit('pending',true)">修改设置</button></div>`,
@@ -115,6 +116,7 @@ vi.mock('./components/TitleBar.vue', () => ({
       return { update: useUpdate() }
     },
     template: `<button data-test="library-link" @click="$emit('navigate', 'library')">收藏库</button>
+      <button data-test="settings-link" @click="$emit('navigate', 'settings')">设置</button>
       <button data-test="update-link" @click="update.open()">打开更新</button>`,
   },
 }))
@@ -160,6 +162,33 @@ afterEach(() => {
   app?.unmount()
   document.body.innerHTML = ''
   vi.unstubAllGlobals()
+})
+
+it('跟随系统实时切换，预览固定外观期间忽略系统，离开后恢复保存的阅读偏好', async () => {
+  const media = Object.assign(new EventTarget(), { matches: true })
+  vi.stubGlobal('matchMedia', () => media)
+  vi.mocked(loadConfigJson).mockResolvedValueOnce(
+    loaded(JSON.stringify({ ...defaultConfig(), vaultPath: 'demo', readingSize: 17 })),
+  )
+  await mount()
+  const root = document.documentElement
+  const change = async (dark: boolean) => {
+    media.matches = dark
+    media.dispatchEvent(new Event('change'))
+    await settle()
+  }
+  expect(root.dataset.scheme).toBe('dark')
+  await change(false)
+  expect(root.dataset.scheme).toBe('light')
+  document.querySelector<HTMLButtonElement>('[data-test=settings-link]')!.click()
+  await settle()
+  await change(true)
+  expect(root.dataset.scheme).toBe('light')
+  expect(root.style.getPropertyValue('--fs-reading')).toBe('19px')
+  document.querySelector<HTMLButtonElement>('[data-test=library-link]')!.click()
+  await settle()
+  expect(root.dataset.scheme).toBe('dark')
+  expect(root.style.getPropertyValue('--fs-reading')).toBe('17px')
 })
 
 it('首次进入引导，跳过后挂载真实首页并记录礼花', async () => {

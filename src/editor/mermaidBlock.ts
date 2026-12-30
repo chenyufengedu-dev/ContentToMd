@@ -5,6 +5,8 @@ import type { Editor } from '@tiptap/core'
 import type { Node as PmNode } from '@tiptap/pm/model'
 import { Plugin, type EditorState } from '@tiptap/pm/state'
 import type Mermaid from 'mermaid'
+import { watch } from 'vue'
+import { darkAppearance } from '../components/appearance'
 
 let mermaidReady: Promise<typeof Mermaid> | undefined
 let renderQueue: Promise<unknown> = Promise.resolve()
@@ -19,7 +21,7 @@ function loadMermaid() {
       startOnLoad: false,
       securityLevel: 'strict',
       suppressErrorRendering: true,
-      theme: darkScheme?.matches ? 'dark' : 'neutral',
+      theme: darkAppearance.value ? 'dark' : 'neutral',
       fontFamily: 'inherit',
     })
     return mermaid
@@ -35,8 +37,6 @@ function renderMermaid(id: string, text: string) {
   renderQueue = run.catch(() => {})
   return run
 }
-
-const darkScheme = window.matchMedia?.('(prefers-color-scheme: dark)')
 
 const isMermaid = (node: PmNode) => node.attrs.language === 'mermaid'
 
@@ -178,7 +178,7 @@ export const MermaidCodeBlock = CodeBlock.extend({
       })
       editor.on('selectionUpdate', syncEditing)
       const redraw = () => isMermaid(current) && draw(true)
-      darkScheme?.addEventListener('change', redraw)
+      const stopScheme = watch(darkAppearance, redraw)
       editor.on('focus', syncEditing)
       editor.on('blur', syncEditing)
       apply()
@@ -204,7 +204,7 @@ export const MermaidCodeBlock = CodeBlock.extend({
           disposed = true
           window.clearTimeout(timer)
           editor.off('selectionUpdate', syncEditing)
-          darkScheme?.removeEventListener('change', redraw)
+          stopScheme()
           editor.off('focus', syncEditing)
           editor.off('blur', syncEditing)
         },

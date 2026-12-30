@@ -24,6 +24,10 @@
   line-gap-override: 0%;
 }
 :root {
+  color-scheme: light;
+  --nav-bg: var(--line);
+  --media-dark: var(--fg-strong);
+  --media-light: var(--card);
   --brand-logo-size: 28px;
   --brand-font-size: 22px;
   --brand-baseline-offset: 4.2px;
@@ -49,8 +53,13 @@
   --accent-soft: color-mix(in srgb, #5b5bd6 10%, white); /* 强调色的浅底 */
 
   /* ---- 中性色与层次（调节页：层次） ---- */
-  --bg: #f4f5f7; /* 窗口底色 */
-  --card: #ffffff; /* 纸面、右栏 */
+  /* 外观缩略图和实际窗口共用同一套底色。 */
+  --light-bg: #f4f5f7;
+  --light-card: #ffffff;
+  --dark-bg: #111318;
+  --dark-card: #191c22;
+  --bg: var(--light-bg); /* 窗口底色 */
+  --card: var(--light-card); /* 纸面、右栏 */
   --card-muted: #f6f7f9; /* 次级底色：引用块 */
   --panel-border: transparent; /* 纸面和右栏的边框 */
   --shadow-card: 0 1px 2px rgb(16 24 40 / 4%), 0 4px 16px rgb(16 24 40 / 4%);
@@ -108,6 +117,8 @@
   --fs-md: 13px; /* 界面默认：按钮、输入框、属性 */
   --fs-action: 14px; /* 普通操作与返回入口 */
   --fs-lg: 15px; /* 正文、摘要 */
+  --fs-reading: var(--fs-lg);
+  --reading-line: 1.7;
   --fs-xl: 18px; /* 正文小标题 */
   --fs-2xl: 26px; /* 笔记标题 */
   --fs-deco: 32px; /* 装饰用的引号 */
@@ -150,38 +161,40 @@
 :root.mac {
   --default-interface-font: 'PingFang SC', -apple-system, BlinkMacSystemFont, 'Noto Sans SC', sans-serif;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #111318;
-    --card: #191c22;
-    --card-muted: #20242b;
-    --hover: #242830;
-    --hover-soft: #1e2128;
-    --fg: #dde1e8;
-    --fg-strong: #f2f4f8;
-    --muted: #a0a7b4;
-    --faint: #8b92a0;
-    --line: #2a2e36;
-    --line-strong: #3a3f49;
-    --pop-border: var(--line-strong);
-    --chip-bg: #242830;
-    --primary: #e5e7eb;
-    --primary-hover: #ffffff;
-    --primary-soft: #2a2e36;
-    --on-primary: #111318;
-    --accent: #8f8ff0;
-    --chart-blue: #7487ce;
-    --chart-mint: #5eb6aa;
-    --chart-sand: #d1a575;
-    --chart-gray: #566075;
-    --accent-soft: #272a4a;
-    --new: #ff6b68;
-    --ok: #4cc27f;
-    --err: #ff7272;
-    --warn: #f0a04b;
-    --attention: #fbbf24;
-    --warn-bg: #33281a;
-  }
+:root[data-scheme='dark'] {
+  color-scheme: dark;
+  --nav-bg: var(--hover);
+  --media-dark: var(--bg);
+  --media-light: var(--fg-strong);
+  --bg: var(--dark-bg);
+  --card: var(--dark-card);
+  --card-muted: #20242b;
+  --hover: #242830;
+  --hover-soft: #1e2128;
+  --fg: #dde1e8;
+  --fg-strong: #f2f4f8;
+  --muted: #a0a7b4;
+  --faint: #8b92a0;
+  --line: #2a2e36;
+  --line-strong: #3a3f49;
+  --pop-border: var(--line-strong);
+  --chip-bg: #242830;
+  --primary: #e5e7eb;
+  --primary-hover: #ffffff;
+  --primary-soft: #2a2e36;
+  --on-primary: #111318;
+  --accent: #8f8ff0;
+  --chart-blue: #7487ce;
+  --chart-mint: #5eb6aa;
+  --chart-sand: #d1a575;
+  --chart-gray: #566075;
+  --accent-soft: #272a4a;
+  --new: #ff6b68;
+  --ok: #4cc27f;
+  --err: #ff7272;
+  --warn: #f0a04b;
+  --attention: #fbbf24;
+  --warn-bg: #33281a;
 }
 [data-highlight-color='green'] {
   --highlight-color: var(--highlight-green);

@@ -34,6 +34,7 @@ import { RECOVERY_CLEAR_ERROR } from './core/noteRecovery'
 import OnboardingPage from './pages/OnboardingPage.vue'
 import WelcomeCelebration from './components/WelcomeCelebration.vue'
 import SettingsPage from './pages/SettingsPage.vue'
+import { useAppearance } from './components/appearance'
 import CollectPage from './pages/CollectPage.vue'
 import TitleBar, { type Page } from './components/TitleBar.vue'
 import { isMac, trashName } from './shell/platform'
@@ -121,6 +122,8 @@ watch(libraryPreview, (preview, _, cleanup) => {
 const library = ref<InstanceType<typeof LibraryPage>>()
 const notePage = ref<InstanceType<typeof NotePage>>()
 const settings = ref<InstanceType<typeof SettingsPage>>()
+// 只在设置页使用预览值。保存由原来的设置流程处理，放弃后直接读已保存的值。
+useAppearance(() => (page.value === 'settings' ? (settings.value?.readingPreview ?? config.value) : config.value))
 const settingsDomainBusy = ref(false)
 const writingSettings = computed(() => settingsDomainBusy.value || !!settings.value?.saving)
 let scanningConfig: Config | null = null
@@ -500,7 +503,7 @@ function discardSettingsAndGo() {
   if (to) navigate(to.page, to.jump)
 }
 function navigate(p: Page, jump?: LibraryJump) {
-  if (notePage.value?.busy) return
+  if (notePage.value?.busy || settings.value?.committing) return
   if (configuringNote.value && (p === 'settings' || writingSettings.value)) return
   if (page.value === 'settings' && p !== 'settings' && settingsDomainBusy.value) {
     toast('领域操作尚未完成，请稍后切换。', { kind: 'error' })
@@ -806,7 +809,7 @@ async function markCelebrated() {
     <UnsavedDialog
       v-if="askSettings"
       :busy="savingSettings"
-      :lock-while-saving="configuringNote"
+      :lock-while-saving="configuringNote || settings?.committing"
       @save="saveSettingsAndGo"
       @discard="discardSettingsAndGo"
       @stay="askSettings = null"

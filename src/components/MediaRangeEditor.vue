@@ -447,18 +447,11 @@ onBeforeUnmount(stop)
 .range-editor {
   --grip: var(--px-md);
   --edge: calc(var(--sp-1) / 2);
-  --dark-ink: var(--fg-strong);
-  --light-ink: var(--card);
+  --dark-ink: var(--media-dark);
   padding-block: calc(2 * var(--sp-2)) var(--sp-1);
   color: var(--muted);
   font-size: var(--fs-md);
   font-variant-numeric: tabular-nums;
-}
-@media (prefers-color-scheme: dark) {
-  .range-editor {
-    --dark-ink: var(--bg);
-    --light-ink: var(--fg-strong);
-  }
 }
 .track {
   padding-inline: calc(var(--grip) / 2);
@@ -589,7 +582,7 @@ onBeforeUnmount(stop)
   position: absolute;
   inset-block: calc(-1 * var(--sp-1));
   width: var(--edge);
-  background: var(--light-ink);
+  background: var(--media-light);
   border-radius: var(--sp-1);
   box-shadow: 0 0 var(--edge) 1px color-mix(in srgb, var(--dark-ink) 32%, transparent);
 }

@@ -698,7 +698,6 @@ watch(panel, (current, _, cleanup) => {
   height: var(--h-dialog);
   padding: 0 var(--sp-1);
   appearance: none;
-  color-scheme: light dark;
   color: var(--fg);
   font: inherit;
   font-variant-numeric: tabular-nums;
