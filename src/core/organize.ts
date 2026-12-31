@@ -3,19 +3,24 @@ import { MODES, type Mode, type NoteMode, type SourceType } from './note'
 import { newFrameJob, newImageJob, newJob, newTextJob, type Job } from './pipeline'
 import type { ServiceKind } from './config'
 import { fromMarkdown } from 'mdast-util-from-markdown'
+import type { Nodes } from 'mdast'
+
+function headingText(node: Nodes): string {
+  if (node.type === 'text' || node.type === 'inlineCode') return node.value
+  return 'children' in node ? node.children.map(headingText).join('') : ''
+}
 
 /** 旧笔记只发送唯一的「补充文字」章节，后面另起的章节仍留在笔记里。 */
 export function savedSupplement(body: string) {
-  const empty = { text: '', remainder: '' }
-  if (!body.includes('### 补充文字')) return empty
+  const empty = { primary: body, text: '', remainder: '' }
+  if (!body.includes('###')) return empty
   const headings = fromMarkdown(body).children.filter((node) => node.type === 'heading')
-  const matches = headings.filter(
-    (node) => node.depth === 3 && body.slice(node.position?.start.offset, node.position?.end.offset) === '### 补充文字',
-  )
+  const matches = headings.filter((node) => node.depth === 3 && headingText(node).trim() === '补充文字')
   const start = matches[0]?.position?.end.offset
   if (start === undefined) return empty
   const end = headings[headings.indexOf(matches[0]) + 1]?.position?.start.offset
   return {
+    primary: body.slice(0, matches[0].position?.start.offset).trimEnd(),
     text: matches.length === 1 ? body.slice(start, end).trim() : '',
     remainder: body.slice(start).replace(/^(?:\r?\n)+/, ''),
   }
@@ -57,6 +62,8 @@ export interface OrganizeSource {
   type: SourceType
   local: boolean
   body: string
+  /** 本软件提取的音视频，只有用户确认后的正文，没有独立转写稿。 */
+  extracted?: boolean
   original: string
   cached?: Speech
   media: string
@@ -69,7 +76,8 @@ export interface OrganizeSource {
 export function organizeModes(s: OrganizeSource): Mode[] {
   if (s.type === '图片') return s.images.length ? MODES : []
   if (s.type === '视频' || s.type === '音频') {
-    if (!validRange(s.range) || (!s.media && !s.original.trim())) return []
+    if (!validRange(s.range)) return []
+    if (!s.media && !s.original.trim()) return s.extracted ? ['要点提炼', '原文精修'] : []
     return MODES.filter((m) => m !== '视觉收藏' || (s.type === '视频' && !!s.media))
   }
   return s.local || s.original.trim() ? ['要点提炼', '原文精修'] : []
@@ -92,9 +100,11 @@ export function organizePlan(
   const speech = spoken && !visual
   const range = 'range' in include ? include.range : s.range
   const changed = !sameRange(range, s.range)
-  const cached = speech && sameRange(range, s.cached?.mediaRange) ? s.cached : undefined
-  const spokenText = cached?.transcript ?? (changed ? '' : s.original)
-  const transcribe = speech && !spokenText.trim()
+  // 已经确认过的正文可能删去了部分原话。不能把撤销前的转写缓存重新带进来。
+  const fromBody = speech && !!s.extracted && !changed && mode !== '提取内容'
+  const cached = speech && !fromBody && sameRange(range, s.cached?.mediaRange) ? s.cached : undefined
+  const spokenText = fromBody ? s.body : (cached?.transcript ?? (changed ? '' : s.original))
+  const transcribe = speech && !fromBody && !spokenText.trim()
   const media = frames || transcribe ? s.media : ''
   const original = picture || visual ? '' : speech ? spokenText : s.original || (s.local ? s.body : '')
   const services: ServiceKind[] = []
@@ -115,14 +125,16 @@ export function organizePlan(
           ? '结合画面和补充文字，不发送声音'
           : '只分析画面，不发送声音'
         : transcribe
-          ? changed && (s.original || s.cached)
+          ? changed && (s.original || s.cached || s.extracted)
             ? frames
               ? '范围已变，将重新转写并选取画面'
               : '范围已变，将重新转写'
             : frames
               ? '将转写语音并选取画面'
               : '将调用语音转写服务'
-          : '复用已有转写稿，不重复转写'
+          : fromBody
+            ? '基于当前正文整理'
+            : '复用已有转写稿，不重复转写'
   const help = picture
     ? {
         要点提炼: '合并图片中的重点，保留关键数字和具体步骤。',
@@ -148,6 +160,7 @@ export function organizePlan(
     cached,
     images: s.images,
     original,
+    fromBody,
     frames,
     transcribe,
     services,
@@ -168,6 +181,11 @@ export function organizeJob(p: OrganizePlan): Job {
     return job
   }
   if (type === '文字' || type === '文档') return newTextJob('', original, mode, type)
+  if (p.fromBody && !p.frames && !p.supplement) {
+    const job = newTextJob('', original, mode)
+    job.mediaRange = range
+    return job
+  }
   const job = mode === '视觉收藏' ? newFrameJob('', mode) : newJob('', type, mode)
   if (p.supplement) job.supplement = p.supplement
   job.mediaRange = range

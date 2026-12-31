@@ -8,6 +8,15 @@ it('补充文字不含后续章节，不误读代码示例或多个同名标题'
   expect(extra.text).toBe('说明')
   expect(extra.remainder).toContain('私人信息')
 })
+it.each(['### 补充文字  ', '###  补充文字', '### 补充文字 ###', '### **补充文字**', '### 补充**文字**'])(
+  '按可见标题「%s」分开正文，补充和后续章节不会默认外发',
+  (title) => {
+    const sections = savedSupplement('确认过的正文\n\n' + title + '\n\n补充说明\n\n### 私人手记\n\n稍后再看')
+    expect(sections.primary).toBe('确认过的正文')
+    expect(sections.text).toBe('补充说明')
+    expect(sections.remainder).toContain('稍后再看')
+  },
+)
 const source: OrganizeSource = {
   type: '视频',
   local: true,
@@ -17,6 +26,30 @@ const source: OrganizeSource = {
   media: '附件/访谈.mp4',
   range: { start: 12, end: 30 },
 }
+it.each(['视频', '音频'] as const)('提取过的%s按当前正文整理，不用撤销前的缓存，不擅自改选片段', (type) => {
+  const note = {
+    ...source,
+    type,
+    local: false,
+    extracted: true,
+    body: '确认过的正文',
+    cached: { transcript: '已删掉的原话', mediaRange: source.range },
+  }
+  const onlyText = { ...note, media: '' }
+  expect(organizeModes(onlyText)).toEqual(['要点提炼', '原文精修'])
+  expect(organizeModes({ ...onlyText, extracted: false })).toEqual([])
+  for (const mode of ['要点提炼', '原文精修'] as const) {
+    const plan = organizePlan(note, mode)
+    expect(plan).toMatchObject({ media: '', transcribe: false, services: ['text'], original: note.body })
+    expect(plan.hint).toContain('基于当前正文整理')
+    expect(organizeJob(plan)).toMatchObject({ type: '文字', transcript: note.body, mediaRange: note.range })
+    expect(organizePlan(note, mode, { range: undefined })).toMatchObject({ transcribe: true, original: '' })
+  }
+  expect(organizePlan({ ...note, cached: undefined }, '提取内容')).toMatchObject({ transcribe: true, original: '' })
+  const frames = organizePlan(note, '要点提炼', { frames: true })
+  expect(frames.services).toEqual(type === '视频' ? ['vision'] : ['text'])
+  expect(organizeJob(frames).transcript).toBe(note.body)
+})
 it('要点提炼默认只用语音，主动选画面后复用转写，只读取原选段的画面', () => {
   const spoken = organizePlan(source, '要点提炼')
   expect(spoken.services).toEqual(['asr', 'text'])

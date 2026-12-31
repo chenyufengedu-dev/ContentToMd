@@ -1208,13 +1208,13 @@ it.each(['视频', '音频'] as const)('提取内容的%s能回听，但不会�
   vi.mocked(writeNote).mockResolvedValueOnce('为人处世/旧标题.md')
   view.save.click()
   await view.flush()
-  if (type === '视频') {
-    const dialog = document.querySelector('[role=alertdialog]')!
-    ;[...dialog.querySelectorAll('button')].find((button) => button.textContent?.trim() === '保存')!.click()
-    await view.flush()
-  }
+  const dialog = document.querySelector('[role=alertdialog]')!
+  expect(dialog.querySelector<HTMLInputElement>('input[type=checkbox]')?.checked).toBe(false)
+  ;[...dialog.querySelectorAll('button')].find((button) => button.textContent?.trim() === '保存')!.click()
+  await view.flush()
   expect(writeAttachment).not.toHaveBeenCalled()
   const markdown = vi.mocked(writeNote).mock.calls[0][3]
+  expect(markdown).not.toMatch(type === '音频' ? /^contenttomd_audio:/m : /^video:/m)
   expect(markdown).toContain('留在笔记里的正文')
   expect(markdown).not.toContain('已经删除的原话')
 })
@@ -1960,6 +1960,49 @@ it('只输入来源链接还未点确定，也要保护去配置前的修改', a
   await nextTick()
   expect(view.dirty).toHaveBeenLastCalledWith(false)
 })
+it('本地收藏音频保存前可试听和拖动，离开暂停，保存不再询问', async () => {
+  const file = new File(['sound'], '访谈.wav', { type: 'audio/wav' })
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+  const page = await mount(
+    '',
+    false,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '本地收藏',
+    '音频',
+    undefined,
+    undefined,
+    file,
+  )
+  const audio = page.root.querySelector<HTMLAudioElement>('.media-summary audio')!
+  expect(audio.src).toBe('blob:isolated')
+  expect(play).not.toHaveBeenCalled()
+  Object.defineProperty(audio, 'duration', { value: 50 })
+  audio.dispatchEvent(new Event('loadedmetadata'))
+  await page.flush()
+  page.root.querySelector<HTMLButtonElement>('.media-summary [aria-label="播放"]')!.click()
+  await page.flush()
+  expect(play).toHaveBeenCalledOnce()
+  const bar = page.root.querySelector<HTMLInputElement>('[aria-label="音频进度"]')!
+  bar.value = '19'
+  bar.dispatchEvent(new Event('input'))
+  expect(audio.currentTime).toBe(19)
+  expect(readVideoAttachment).not.toHaveBeenCalled()
+  Object.defineProperty(audio, 'paused', { value: false })
+  const pause = vi.spyOn(audio, 'pause').mockImplementation(() => {})
+  page.fileState.active = false
+  await page.flush()
+  expect(pause).toHaveBeenCalled()
+  page.fileState.active = true
+  await page.flush()
+  vi.mocked(writeNote).mockResolvedValueOnce('为人处世/旧标题.md')
+  page.save.click()
+  await page.flush()
+  expect(document.querySelector('[role=alertdialog]')).toBeNull()
+  expect(writeAttachment).toHaveBeenCalledWith('', expect.any(String), expect.stringMatching(/-原音频\.wav$/), file)
+})
 it('重开本地音频能从附件打开，点击播放才加载录音，拖动进度不修改笔记', async () => {
   editExtra = { mediaSize: 12 * 1024 ** 2, appNote: true }
   const page = await mount(
@@ -2104,6 +2147,51 @@ it('保存已有笔记前等待已经发出的恢复写入', async () => {
   expect(early).toBe(0)
   expect(saveNote).toHaveBeenCalledTimes(1)
   expect(clearEditRecovery).toHaveBeenCalled()
+})
+
+it('选段保存音频单独确认，取消后恢复未勾选，只有勾选才保存整份录音', async () => {
+  localStorage.setItem('keep-original-video', '1')
+  const file = new File(['audio'], '原录音.m4a', { type: 'audio/mp4' })
+  const page = await mount(
+    '正文',
+    false,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '提取内容',
+    '音频',
+    '原话',
+    undefined,
+    file,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { mediaRange: { start: 3, end: 8 } },
+  )
+  vi.mocked(writeAttachment).mockResolvedValueOnce('附件/原录音.m4a')
+  vi.mocked(writeNote).mockResolvedValueOnce('为人处世/旧标题.md')
+  for (const action of ['取消', '保存']) {
+    page.save.click()
+    await page.flush()
+    const dialog = document.querySelector('[role=alertdialog]')!
+    expect(dialog.textContent).toContain('保留完整原音频')
+    const check = dialog.querySelector<HTMLInputElement>('input[type=checkbox]')!
+    expect(check.checked).toBe(false)
+    check.click()
+    expect(writeAttachment).not.toHaveBeenCalled()
+    ;[...dialog.querySelectorAll('button')].find((button) => button.textContent?.trim() === action)!.click()
+    await page.flush()
+  }
+  expect(writeAttachment).toHaveBeenCalledExactlyOnceWith(
+    '',
+    expect.any(String),
+    expect.stringMatching(/-原音频\.m4a$/),
+    file,
+  )
+  expect(vi.mocked(writeNote).mock.calls[0][3]).toContain('contenttomd_audio: "../附件/原录音.m4a"')
+  expect(localStorage.getItem('keep-original-video')).toBe('1')
 })
 
 it('保留原视频时使用原文件的扩展名', async () => {
@@ -3516,6 +3604,163 @@ async function organizeClick(page: Awaited<ReturnType<typeof mount>>, label: str
   await page.flush()
 }
 
+it.each(['音频', '视频'] as const)('仅保留提取正文的%s可以再整理，保留未保存修改和私人记录', async (type) => {
+  editExtra = { appNote: true }
+  const page = await mount(
+    '原话\n\n### 补充文字\n\n我的补充\n\n### 私人记录\n\n不发送',
+    true,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '提取内容',
+    type,
+  ).finally(() => (editExtra = {}))
+  page.config.services.text.apiKey = 'test-only'
+  page.editor.commands.insertContentAt(1, '修订的')
+  await page.flush()
+  const before = page.editor.getMarkdown()
+  const run = vi.spyOn(pipeline, 'runJob').mockImplementation(async (job) => {
+    job.draft = { ...page.job.draft!, body: '整理结果' }
+  })
+  const click = (label: string) => organizeClick(page, label)
+  await click('重新整理')
+  expect(document.querySelector('.organize-pop')?.textContent).toContain('基于当前正文整理')
+  expect(document.querySelector('.organize-pop')?.textContent).not.toContain('提取内容')
+  await click('原文精修')
+  await click('开始整理')
+  expect(run).toHaveBeenCalledOnce()
+  expect(run.mock.calls[0][0]).toMatchObject({ transcript: '修订的原话', type: '文字', steps: [{ id: 'organize' }] })
+  expect(run.mock.calls[0][0].supplement).toBeUndefined()
+  expect(readVideoAttachment).not.toHaveBeenCalled()
+  expect(page.editor.getMarkdown().match(/我的补充/g)).toHaveLength(1)
+  await click('应用整理结果')
+  await click('撤销整理')
+  expect(page.editor.getMarkdown()).toBe(before)
+  expect(writeAttachment).not.toHaveBeenCalled()
+  expect(saveNote).not.toHaveBeenCalled()
+})
+
+it.each(['音频', '视频'] as const)('保留原%s时默认按正文整理，主动重新提取才需要转写，保存沿用原时间', async (type) => {
+  const path = type === '视频' ? '../附件/笔记.mp4' : '../附件/笔记.wav'
+  editExtra = {
+    appNote: true,
+    mediaSize: 40 * 1024 ** 2,
+    meta: {
+      type,
+      mode: '提取内容',
+      domain: '为人处世',
+      created: '2026-10-23',
+      source: '',
+      platform: '',
+      author: '',
+      cover: '',
+      ...(type === '视频' ? { video: path } : { audio: path }),
+    },
+  }
+  const page = await mount(
+    '确认过的讲解',
+    true,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '提取内容',
+    type,
+    undefined,
+    undefined,
+    undefined,
+    path,
+    undefined,
+    undefined,
+    undefined,
+    { mediaRange: { start: 4, end: 9 } },
+  ).finally(() => (editExtra = {}))
+  page.config.services.text.apiKey = 'test-only'
+  vi.mocked(readVideoAttachment).mockResolvedValue(new Blob(['测试']))
+  const run = vi.spyOn(pipeline, 'runJob').mockImplementation(async (job) => {
+    job.draft = { ...page.job.draft!, body: '提炼后的要点' }
+  })
+  const click = (label: string) => organizeClick(page, label)
+  await click('重新整理')
+  const menu = document.querySelector('.organize-pop')!
+  expect(menu.querySelector('[aria-pressed=true]')?.textContent).toBe('要点提炼')
+  expect(menu.textContent).toContain('基于当前正文整理')
+  expect(menu.textContent?.includes('分析视频画面')).toBe(type === '视频')
+  await click('提取内容')
+  expect(menu.textContent).toContain('未配置语音转写')
+  await click('要点提炼')
+  expect(readVideoAttachment).not.toHaveBeenCalled()
+  await click('开始整理')
+  expect(run).toHaveBeenCalledOnce()
+  expect(run.mock.calls[0][0]).toMatchObject({ type: '文字', transcript: '确认过的讲解' })
+  expect(run.mock.calls[0][1].readVideoFrames).toBeUndefined()
+  expect(readVideoAttachment).not.toHaveBeenCalled()
+  await click('转写稿')
+  expect(readVideoAttachment).toHaveBeenCalledOnce()
+  expect(page.root.querySelector('.video-panel ' + (type === '音频' ? 'audio' : 'video'))).toBeTruthy()
+  await click('应用整理结果')
+  expect(writeAttachment).not.toHaveBeenCalled()
+  vi.mocked(saveNote).mockResolvedValueOnce('为人处世/旧标题.md')
+  vi.mocked(writeAttachment).mockResolvedValueOnce('附件/原稿.txt')
+  page.root.querySelector<HTMLButtonElement>('.action-row .btn-primary')!.click()
+  await page.flush()
+  const md = vi.mocked(saveNote).mock.calls[0][4]
+  expect(md).toContain(path)
+  expect(md).toContain('contenttomd_range: [4, 9]')
+  expect(md).toContain('提炼后的要点')
+  expect(md).toContain('附件/原稿.txt')
+  expect(writeAttachment).toHaveBeenCalledOnce()
+})
+
+it.each(['音频', '视频'] as const)('重新提取%s后补标题失败，重试复用本次转写，放弃后不会套用原话', async (type) => {
+  editExtra = { appNote: true, mediaSize: 40 * 1024 ** 2 }
+  const path = type === '视频' ? '../附件/讲座.mp4' : '../附件/讲座.wav'
+  const page = await mount(
+    '手动确认的正文',
+    true,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '提取内容',
+    type,
+    undefined,
+    undefined,
+    undefined,
+    path,
+  ).finally(() => (editExtra = {}))
+  page.config.services.text.apiKey = 'test-only'
+  page.config.services.asr.apiKey = 'test-only'
+  vi.mocked(readVideoAttachment).mockResolvedValue(new Blob(['测试']))
+  const run = vi
+    .spyOn(pipeline, 'runJob')
+    .mockImplementationOnce(async (job, ctx) => {
+      job.transcript = '本次重新转写的原话'
+      for (const step of job.steps) if (step.id !== 'organize') step.status = 'done'
+      ctx.onUpdate()
+      throw Error('模拟补标题失败')
+    })
+    .mockImplementation(async (job) => {
+      job.draft = { ...page.job.draft!, body: '本次提取' }
+    })
+  const click = (label: string) => organizeClick(page, label)
+  await click('重新整理')
+  await click('提取内容')
+  await click('开始整理')
+  await click('开始整理')
+  expect(run.mock.calls[1][0].transcript).toBe('本次重新转写的原话')
+  expect(run.mock.calls[1][0].steps.find((step) => step.id === 'transcribe')?.status).toBe('done')
+  await click('放弃整理')
+  await click('重新整理')
+  await click('开始整理')
+  expect(run.mock.calls[2][0].transcript).toBe('手动确认的正文')
+  await click('放弃整理')
+  await click('重新整理')
+  await click('提取内容')
+  expect(document.querySelector('.organize-pop')?.textContent).toContain('将调用语音转写服务')
+})
+
 it('后整理按方式记住本次要求，改选时间需转写，取消后不把新稿套给原选段', async () => {
   const page = await mount(
     '私人记录',
@@ -3768,6 +4013,46 @@ it.each(['要点提炼', '提取内容'] as const)(
     }
   },
 )
+
+it.each([
+  ['音频', ''],
+  ['视频', '   '],
+] as const)('旧稿暂不可用时按%s正文整理，另存对照并保留旧附件链接', async (type, transcript) => {
+  editExtra = {
+    appNote: true,
+    meta: {
+      type,
+      mode: '提取内容',
+      domain: '为人处世',
+      source: '',
+      author: '',
+      platform: '',
+      created: '2026-10-23',
+      cover: '',
+      transcript: '../附件/先前原稿.txt',
+    },
+  }
+  const page = await mount('手改讲稿', true, undefined, undefined, undefined, '', '提取内容', type, transcript).finally(
+    () => (editExtra = {}),
+  )
+  page.config.services.text.apiKey = 'test-only'
+  vi.spyOn(pipeline, 'runJob').mockImplementation(async (job) => {
+    job.draft = { ...page.job.draft!, body: '讲稿要点' }
+  })
+  vi.mocked(writeAttachment).mockResolvedValueOnce('附件/新稿.txt')
+  vi.mocked(saveNote).mockResolvedValueOnce('为人处世/旧标题.md')
+  await organizeClick(page, '重新整理')
+  await organizeClick(page, '开始整理')
+  await organizeClick(page, '应用整理结果')
+  page.root.querySelector<HTMLButtonElement>('.action-row .btn-primary')!.click()
+  await page.flush()
+  const md = vi.mocked(saveNote).mock.calls[0][4]
+  expect(md).toContain('[先前原稿.txt](<../附件/先前原稿.txt>)')
+  expect(md).toContain('transcript: "../附件/新稿.txt"')
+  expect(writeAttachment).toHaveBeenCalledOnce()
+  expect(await vi.mocked(writeAttachment).mock.calls[0][3].text()).toBe('手改讲稿')
+  expect(removeAttachment).not.toHaveBeenCalled()
+})
 
 it('已有选段，打开视频画面再整理同范围，播放器不应丢失已加载的时长', async () => {
   const page = await mount(

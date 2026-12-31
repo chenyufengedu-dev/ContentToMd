@@ -68,9 +68,11 @@ export function useNotePlayer(
   const videoPlayer = ref<HTMLVideoElement>()
   const audioPlayer = ref<HTMLAudioElement>()
   const playerEl = computed(() => audioPlayer.value ?? videoPlayer.value)
-  const initialAudioUrl = mediaPreview.value && props.audioFile ? URL.createObjectURL(props.audioFile) : ''
-  const recordingUrl = ref('')
-  const audioUrl = computed(() => initialAudioUrl || (mediaPreview.value ? recordingUrl.value : ''))
+  const recordingUrl = ref(props.audioFile ? URL.createObjectURL(props.audioFile) : '')
+  const audioUrl = computed(() => (mediaPreview.value ? recordingUrl.value : ''))
+  const showRecording = computed(
+    () => !mediaPreview.value && props.job.type === '音频' && !!(localFile.value || retainedPath.value),
+  )
   const speed = ref(1)
   const RATES = [0.75, 1, 1.25, 1.5, 2]
   const playbackFailed = ref(false)
@@ -301,7 +303,7 @@ export function useNotePlayer(
   }
   async function toggleRecording() {
     const player = audioPlayer.value
-    if (!player || !retainedPath.value || loadingAudio.value || !props.active) return
+    if (!player || !showRecording.value || loadingAudio.value || !props.active) return
     if (!recordingUrl.value) {
       const request = ++playbackRequest
       loadingAudio.value = true
@@ -370,7 +372,7 @@ export function useNotePlayer(
   const comparing = ref(mediaPreview.value)
   const showPlayer = computed(() => videoPanel.value || (mediaPreview.value && comparing.value))
   watch(
-    () => props.active && (showPlayer.value || (!!savedAudio.value && !mediaPreview.value)),
+    () => props.active && (showPlayer.value || showRecording.value),
     (visible) => {
       if (!visible) playbackRequest++
       if (!visible && !playerEl.value?.paused) playerEl.value?.pause()
@@ -406,7 +408,7 @@ export function useNotePlayer(
     disposed = true
     videoLoading.abort()
     releaseVideoPlayer()
-    if (initialAudioUrl) URL.revokeObjectURL(initialAudioUrl)
+    if (audioPlayer.value && !audioPlayer.value.paused) audioPlayer.value.pause()
     if (recordingUrl.value) URL.revokeObjectURL(recordingUrl.value)
     if (videoUrl.value) URL.revokeObjectURL(videoUrl.value)
   })
@@ -430,6 +432,7 @@ export function useNotePlayer(
     videoPanel,
     comparing,
     showPlayer,
+    showRecording,
     videoPlayer,
     audioPlayer,
     playerEl,

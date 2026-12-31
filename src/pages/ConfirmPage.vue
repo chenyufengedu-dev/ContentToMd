@@ -207,6 +207,7 @@ const {
   videoPanel,
   comparing,
   showPlayer,
+  showRecording,
   videoPlayer,
   audioPlayer,
   playerEl,
@@ -309,7 +310,8 @@ const missingImagesText = computed(() => {
 const videoFrames = ref<RecoveryMedia['frames']>([])
 const addedTimes = computed(() => new Set(videoFrames.value.map((frame) => frame.sourceTime)))
 const removedFrames = ref<number[]>([])
-const askKeepVideo = ref(false)
+const originalFile = computed(() => props.videoFile ?? props.audioFile)
+const askKeepMedia = ref(false)
 const KEEP_VIDEO = 'keep-original-video'
 function keptVideoLastTime() {
   try {
@@ -318,7 +320,7 @@ function keptVideoLastTime() {
     return false
   }
 }
-const keepVideo = ref(keptVideoLastTime())
+const keepMedia = ref(!!props.videoFile && keptVideoLastTime())
 const capturing = ref(false)
 const zoomFrame = ref('')
 let previewOrigin: HTMLElement | undefined
@@ -364,14 +366,16 @@ function switchFromVideo(compare: boolean) {
   setComparing(compare)
 }
 
-function confirmVideoSave() {
-  askKeepVideo.value = false
-  try {
-    localStorage.setItem(KEEP_VIDEO, keepVideo.value ? '1' : '0')
-  } catch {
-    // 记不住时，下次按没有勾选处理。
+function confirmMediaSave() {
+  askKeepMedia.value = false
+  if (props.videoFile) {
+    try {
+      localStorage.setItem(KEEP_VIDEO, keepMedia.value ? '1' : '0')
+    } catch {
+      // 记不住时，下次按没有勾选处理。
+    }
   }
-  void save(keepVideo.value)
+  void save(keepMedia.value)
 }
 
 function showVideo() {
@@ -817,13 +821,20 @@ function needsSource(body: string) {
 }
 // 整理始终使用独立任务。原文、附件和属性不从模型生成的正文反推。
 const cachedSpeech = shallowRef<Speech>()
+const extractedMedia = computed(
+  () =>
+    !!props.edit?.appNote &&
+    isMedia.value &&
+    (savedOrganization.value?.mode ?? props.job.mode) === '提取内容' &&
+    !savedOriginal.value.trim(),
+)
 // 新增页已整理过的图文把原帖存成独立的原文附件。附件缺失时也不能用 AI 正文冒充原帖。
 const hasImagePost = computed(() => props.job.type === '图片' && !!(savedOriginal.value || props.edit?.meta.transcript))
 const noteSupplement = computed(() => {
   if (hasImagePost.value || (!isMedia.value && props.job.type !== '图片')) return
   void bodyTick.value
   const body = bodyToSave()
-  return noteMode.value === '本地收藏' ? { text: body, remainder: body } : savedSupplement(body)
+  return noteMode.value === '本地收藏' ? { primary: '', text: body, remainder: body } : savedSupplement(body)
 })
 const organizeSource = computed<OrganizeSource>(() => {
   const type = props.job.type
@@ -832,12 +843,16 @@ const organizeSource = computed<OrganizeSource>(() => {
   const trusted = e?.appNote !== false
   void bodyTick.value
   const original = trusted && type !== '图片' ? savedOriginal.value : ''
-  const body = local && !original && (type === '文字' || type === '文档') ? bodyToSave() : ''
+  const extracted = extractedMedia.value
   return {
     type,
     local,
     original,
-    body,
+    extracted,
+    get body() {
+      if (extracted) return noteSupplement.value?.primary ?? ''
+      return local && !original && (type === '文字' || type === '文档') ? bodyToSave() : ''
+    },
     // 普通打字时只更新素材状态，打开整理选项后才解析旧稿的补充章节。
     get supplement() {
       if (!trusted) return undefined
@@ -965,7 +980,9 @@ function prepareMediaReview(file?: File, restored = false) {
   selectedFrame.value = undefined
   seeAllFrames.value = false
   referencesOpen.value = !!result.frameTimes?.length
-  if (result.original && (restored || !cachedSpeech.value))
+  // 同一选段重试可以用刚转写完的原话，结果出来后不再把它或编辑过的正文当作下一次转写。
+  if (extractedMedia.value && sameRange(savedRange.value, mediaRange.value)) cachedSpeech.value = undefined
+  else if (result.original && (restored || !cachedSpeech.value))
     cachedSpeech.value = { transcript: result.original, mediaRange: mediaRange.value, timing: result.timing }
   if (!retainedPath.value) return
   const e = editor.value
@@ -981,7 +998,8 @@ function prepareMediaReview(file?: File, restored = false) {
       result.frameParagraphs = matches.map(({ frame, text }) => ({ frame, text }))
     }
   }
-  preparePlayback(result, file)
+  // 只按正文整理时，等用户打开转写稿再读取原音视频，避免为隐藏的播放器载入整个大文件。
+  if (file || !extractedMedia.value || videoUrl.value || recordingUrl.value) preparePlayback(result, file)
 }
 function previewOrganization(result: Job, original: string, file?: File) {
   if (!props.edit || !result.draft || props.fileBlocked || result.mode === '导入笔记' || result.mode === '本地收藏')
@@ -1346,6 +1364,8 @@ function setComparing(on: boolean) {
   const body = paper?.querySelector('.tiptap')
   const top = body?.getBoundingClientRect().top
   comparing.value = on
+  if (on && extractedMedia.value && organization.value && mediaPreview.value && !videoUrl.value && !recordingUrl.value)
+    preparePlayback(organization.value)
   if (paper && body && top !== undefined)
     void nextTick(() => (paper.scrollTop += body.getBoundingClientRect().top - top))
   activeImage.value = null
@@ -1695,8 +1715,20 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
   const domain = domainName.value
   const attachments = [...savedAttachments.value]
   const changedRange = !!organization.value && isMedia.value && !sameRange(savedRange.value, mediaRange.value)
-  // 原稿可能属于另一段。只增加指向原文件的链接，不能覆盖、删除或再拿来核对这次的转写。
-  if (changedRange && savedTranscript && !attachments.includes(savedTranscript)) attachments.push(savedTranscript)
+  // 音视频提取只留确认后的正文，用户删掉的原话不能另存成新附件。
+  let newOriginal =
+    organization.value?.original &&
+    !(isMedia.value && extracting.value) &&
+    (changedRange || !savedOriginal.value || extractedMedia.value)
+      ? organization.value.original
+      : ''
+  // 改选了片段或旧稿暂不可读时，保留原来的链接，不覆盖或删除原文件。
+  if (
+    (changedRange || (extractedMedia.value && newOriginal)) &&
+    savedTranscript &&
+    !attachments.includes(savedTranscript)
+  )
+    attachments.push(savedTranscript)
   const submittedFields = snapshotFields(false, attachments)
   const submittedEditorBody = editorBody()
   const submittedBody = bodyToSave()
@@ -1744,11 +1776,6 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
     originalText: savedFrontmatterText,
     originalDraft: savedFrontmatterDraft,
   }
-  // 音视频提取只留确认后的正文，用户删掉的原话不能另存成新附件。
-  let newOriginal =
-    organization.value?.original && !(isMedia.value && extracting.value) && (changedRange || !savedOriginal.value)
-      ? organization.value.original
-      : ''
   const written: string[] = []
   const folder = folderOf(e.path)
   const oldPrefix = attachmentPrefix(folder)
@@ -2021,7 +2048,7 @@ async function writeOriginal(root: string, date: string, title: string, text: st
     new Blob([text], { type: 'text/plain' }),
   )
 }
-async function save(videoChoice?: boolean, copy = false, overwrite?: { expected: string; fileId?: string | null }) {
+async function save(keepOriginal?: boolean, copy = false, overwrite?: { expected: string; fileId?: string | null }) {
   if (organizing.value || saving.value || capturing.value || titleMissing.value || !editor.value) return
   if (reviewing.value) {
     toast('请先应用整理结果，再保存笔记。')
@@ -2040,18 +2067,19 @@ async function save(videoChoice?: boolean, copy = false, overwrite?: { expected:
     return
   }
   if (!props.edit && props.job.mode === '本地收藏' && (props.job.type === '视频' || props.job.type === '音频')) {
-    if (!props.videoFile && !props.audioFile) {
+    if (!originalFile.value) {
       toast('请重新导入原文件。', { kind: 'error' })
       return
     }
-    videoChoice = !!props.videoFile
+    keepOriginal = true
   }
-  if (!props.edit && props.videoFile && videoChoice === undefined) {
-    if (!videoPlayer.value?.paused) videoPlayer.value?.pause()
-    askKeepVideo.value = true
+  if (!props.edit && originalFile.value && keepOriginal === undefined) {
+    if (!playerEl.value?.paused) playerEl.value?.pause()
+    if (props.audioFile) keepMedia.value = false
+    askKeepMedia.value = true
     return
   }
-  if (!props.edit && videoWithoutText && !videoChoice && !pics.length && !bodyToSave().trim()) {
+  if (!props.edit && videoWithoutText && !keepOriginal && !pics.length && !bodyToSave().trim()) {
     toast('请至少保留原视频、截取一张画面，或填写正文。')
     return
   }
@@ -2109,7 +2137,7 @@ async function save(videoChoice?: boolean, copy = false, overwrite?: { expected:
     }
     let video = ''
     let audio = ''
-    const retained = videoChoice ? props.videoFile : props.job.mode === '本地收藏' ? props.audioFile : undefined
+    const retained = keepOriginal ? originalFile.value : undefined
     if (retained) {
       const ext = /[^.]([.][^.]+)$/.exec(retained.name)?.[1] ?? ''
       const rel = await writeAttachment(
@@ -2222,7 +2250,7 @@ function onKey(e: KeyboardEvent) {
     return
   }
   if (hasPrimaryModifier(e) && !e.shiftKey && !e.altKey && !(e.metaKey && e.ctrlKey) && e.key.toLowerCase() === 's') {
-    if (askKeepVideo.value || zoomFrame.value) return
+    if (askKeepMedia.value || zoomFrame.value) return
     e.preventDefault()
     save()
   } else if (e.key === 'Escape') {
@@ -2465,10 +2493,11 @@ onBeforeUnmount(() => {
         <p v-if="sourceMode" class="body-notice">正文含暂不支持的 HTML，可在下方编辑 Markdown 源码。</p>
         <div ref="bodyWrap" class="body-wrap" :inert="organizing" style="view-transition-name: note-body">
           <MediaSummary v-if="mediaName && (noteMode === '本地收藏' || savedAudio)" v-bind="mediaInfo">
-            <template v-if="savedAudio && retainedPath && !mediaPreview" #default>
+            <template v-if="showRecording" #default>
               <audio
                 ref="audioPlayer"
                 :src="recordingUrl || undefined"
+                preload="metadata"
                 @loadedmetadata="loadMetadata"
                 @timeupdate="playTime = audioPlayer?.currentTime ?? 0"
                 @play="playing = true"
@@ -2507,7 +2536,9 @@ onBeforeUnmount(() => {
                   >{{ cueTime(playTime) }} / {{ cueTime(clockDuration || mediaInfo.seconds || 0) }}</span
                 >
               </div>
-              <p v-if="playbackFailed" role="status" class="video-status">无法播放原文件，请在附件中打开原音频。</p>
+              <p v-if="playbackFailed" role="status" class="video-status">
+                {{ savedAudio ? '无法播放原文件，请在附件中打开原音频。' : '无法播放音频。' }}
+              </p>
             </template>
           </MediaSummary>
           <p v-if="showNoSpeech" class="body-notice body-notice-video">没识别到视频里的说话内容。</p>
@@ -3278,18 +3309,21 @@ onBeforeUnmount(() => {
       @close="zoomFrame = ''"
     />
     <NoticeDialog
-      v-if="askKeepVideo && videoFile"
-      title="保存视频笔记"
+      v-if="askKeepMedia && originalFile"
+      :title="videoFile ? '保存视频笔记' : '保存笔记'"
       cancel-text="取消"
       ok-text="保存"
-      @cancel="askKeepVideo = false"
-      @ok="confirmVideoSave"
+      @cancel="askKeepMedia = false"
+      @ok="confirmMediaSave"
     >
-      <p>已截取的画面会随笔记保存。保留原视频后，重开笔记可继续截取。</p>
+      <p v-if="videoFile">已截取的画面会随笔记保存。保留原视频后，重开笔记可继续截取。</p>
+      <p v-else>保留后，可随时回听和重新选择片段。</p>
       <label class="keep-video-option">
-        <input v-model="keepVideo" type="checkbox" />
-        <span>{{ job.mediaRange ? '保留完整原视频' : '保留原视频' }}</span>
-        <span class="video-size">（{{ (videoFile.size / 1024 / 1024).toFixed(1) }} MB）</span>
+        <input v-model="keepMedia" type="checkbox" />
+        <span>{{ job.mediaRange ? '保留完整原' : '保留原' }}{{ job.type }}</span>
+        <span class="video-size"
+          >（{{ videoFile ? (videoFile.size / 1024 / 1024).toFixed(1) + ' MB' : mediaSize(originalFile.size) }}）</span
+        >
       </label>
     </NoticeDialog>
     <NoticeDialog

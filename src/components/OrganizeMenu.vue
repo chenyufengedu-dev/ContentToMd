@@ -50,7 +50,9 @@ const emit = defineEmits<{
 }>()
 const choices = computed(() => organizeModes(props.source))
 const selected = ref<Mode>(
-  choices.value.find((m) => m === props.current) ?? (props.source.type === '图片' ? '视觉收藏' : '要点提炼'),
+  props.source.extracted
+    ? '要点提炼'
+    : (choices.value.find((m) => m === props.current) ?? (props.source.type === '图片' ? '视觉收藏' : '要点提炼')),
 )
 const includeFrames = ref(false)
 const includeText = ref(false)
@@ -82,7 +84,7 @@ const requestHint = computed(() =>
 const missing = computed(() => plan.value.services.filter((k) => !isServiceConfigured(props.config.services[k])))
 const empty = computed(() => {
   const p = plan.value
-  return !p.original.trim() && !p.media && !p.images.length
+  return !p.original.trim() && (p.fromBody || (!p.media && !p.images.length))
 })
 const issue = computed(() => {
   if (empty.value) return '请先补充正文。'
