@@ -1976,6 +1976,7 @@ it('重开本地音频能从附件打开，点击播放才加载录音，拖动�
     undefined,
     '../附件/访谈.m4a',
   ).finally(() => (editExtra = {}))
+  const assignSource = vi.spyOn(HTMLMediaElement.prototype, 'src', 'set')
   const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
   expect(readVideoAttachment).not.toHaveBeenCalled()
   const button = page.root.querySelector<HTMLButtonElement>('.note-attachments .attachment-open')
@@ -1987,6 +1988,7 @@ it('重开本地音频能从附件打开，点击播放才加载录音，拖动�
   page.root.querySelector<HTMLButtonElement>('.media-summary [aria-label="播放"]')!.click()
   await page.flush()
   expect(play).toHaveBeenCalledOnce()
+  expect(assignSource).toHaveBeenCalledOnce()
   const audio = page.root.querySelector<HTMLAudioElement>('.media-summary audio')!
   Object.defineProperty(audio, 'duration', { value: 60 })
   audio.dispatchEvent(new Event('loadedmetadata'))
@@ -3155,7 +3157,8 @@ it('视频去配置时收起浮窗，返回后保留选择和手改内容，等�
   })
   page.root.querySelector<HTMLButtonElement>('.organize')!.click()
   await page.flush()
-  expect(document.querySelector('.organize-pop [aria-expanded]')).toBeNull()
+  expect(document.querySelector('.organize-pop .extra-source [aria-expanded]')).toBeNull()
+  expect(document.querySelector('.organize-pop .range-options button')?.getAttribute('aria-expanded')).toBe('false')
   const toggle = () => document.querySelector<HTMLInputElement>('.organize-pop [role=switch]')!
   const action = () => document.querySelector<HTMLButtonElement>('.organize-pop .primary')!
   expect(toggle().checked).toBe(false)
@@ -3504,4 +3507,395 @@ it('重新整理保留原文中引用的本地图片、插图和附件，不复�
   expect(page.editor.getMarkdown()).toContain('图.png')
   expect(page.editor.getMarkdown()).toContain('安排.pdf')
   expect(page.editor.getMarkdown()).not.toContain('示例.png')
+})
+
+async function organizeClick(page: Awaited<ReturnType<typeof mount>>, label: string) {
+  const button = [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)
+  if (!button) throw Error('找不到' + label)
+  button.click()
+  await page.flush()
+}
+
+it('后整理按方式记住本次要求，改选时间需转写，取消后不把新稿套给原选段', async () => {
+  const page = await mount(
+    '私人记录',
+    true,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '要点提炼',
+    '视频',
+    '原时间的内容',
+    undefined,
+    undefined,
+    '../附件/演讲.mp4',
+  )
+  page.config.services.text.apiKey = 'test-only'
+  page.config.services.asr.apiKey = 'test-only'
+  vi.mocked(readVideoAttachment).mockResolvedValue(new Blob(['视频']))
+  const run = vi.spyOn(pipeline, 'runJob').mockImplementation(async (job, ctx) => {
+    job.transcript = '新时间的内容'
+    for (const step of job.steps) step.status = 'done'
+    ctx.onUpdate()
+    job.draft = { ...page.job.draft!, body: '整理后的内容' }
+  })
+  const click = (label: string) => organizeClick(page, label)
+  await click('重新整理')
+  const request = () => document.querySelector<HTMLTextAreaElement>('.organize-pop textarea')!
+  request().value = '只保留例子'
+  request().dispatchEvent(new Event('input'))
+  await click('原文精修')
+  expect(request().value).toBe('')
+  await click('要点提炼')
+  expect(request().value).toBe('只保留例子')
+  await click('选择片段')
+  const video = document.querySelector<HTMLVideoElement>('.organize-pop video')!
+  Object.defineProperty(video, 'duration', { value: 40 })
+  video.dispatchEvent(new Event('loadedmetadata'))
+  await page.flush()
+  const input = document.querySelector<HTMLInputElement>('.organize-pop [aria-label="开始时间"]')!
+  input.value = '10'
+  input.dispatchEvent(new Event('input'))
+  input.dispatchEvent(new Event('blur'))
+  await page.flush()
+  expect(run).not.toHaveBeenCalled()
+  expect(document.querySelector('.organize-pop')?.textContent).toContain('重新转写')
+  await click('开始整理')
+  expect(run.mock.calls[0][0]).toMatchObject({ mediaRange: { start: 10, end: 40 }, request: '只保留例子' })
+  expect(run.mock.calls[0][0].steps[0].id).toBe('extract')
+  expect(page.root.textContent).toContain('00:10 至 00:40')
+  await click('放弃整理')
+  expect(page.editor.getText()).toBe('私人记录')
+  expect(writeAttachment).not.toHaveBeenCalled()
+  await click('重新整理')
+  expect(document.querySelector('.organize-pop')?.textContent).toContain('复用已有转写稿')
+  expect(request().value).toBe('')
+  run.mockImplementationOnce(async (job) => {
+    job.draft = { ...page.job.draft!, body: '原范围新稿' }
+  })
+  await click('开始整理')
+  expect(run.mock.calls[1][0].transcript).toBe('原时间的内容')
+  expect(run.mock.calls[1][0].mediaRange).toBeUndefined()
+})
+
+it.each(['音频', '视频'] as const)('本地%s后整理的时间戳可回听，画面可定位，放弃清除联动', async (type) => {
+  const video = type === '视频'
+  const page = await mount(
+    '手写',
+    true,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '本地收藏',
+    type,
+    undefined,
+    undefined,
+    undefined,
+    video ? '../附件/展厅.mp4' : '../附件/会议.wav',
+  )
+  for (const service of Object.values(page.config.services)) service.apiKey = 'test-only'
+  vi.mocked(readVideoAttachment).mockResolvedValue(new Blob(['测试']))
+  const transcript = '清点展品数量。'
+  const run = vi.spyOn(pipeline, 'runJob').mockImplementation(async (job, ctx) => {
+    job.transcript = transcript
+    job.chunkStarts = [0, 573 * 16000]
+    job.transcriptOffsets = [0, 2]
+    job.timing = [{ from: 0, to: transcript.length, start: 1, end: 3 }]
+    for (const step of job.steps) step.status = 'done'
+    ctx.onUpdate()
+    if (video) {
+      job.frameTimes = [1.112345]
+      job.frameLinks = [{ frame: 1, seconds: 1.11, quote: '清点展品数量', evidence: '展品数量清单' }]
+    }
+    job.draft = { ...page.job.draft!, body: frameBody }
+  })
+  const click = (label: string) => organizeClick(page, label)
+  await click('AI 整理')
+  if (video) document.querySelector<HTMLInputElement>('.organize-pop [role=switch]')!.click()
+  await click('开始整理')
+  await click('转写稿')
+  const player = page.root.querySelector<HTMLMediaElement>('.video-panel ' + (video ? 'video' : 'audio'))!
+  expect(player).toBeTruthy()
+  vi.spyOn(player, 'play').mockResolvedValue()
+  vi.spyOn(player, 'pause').mockImplementation(() => {})
+  Object.defineProperty(player, 'duration', { value: 9 })
+  player.dispatchEvent(new Event('loadedmetadata'))
+  await page.flush()
+  page.root.querySelector<HTMLElement>('.cue-text')!.click()
+  expect(player.currentTime).toBeCloseTo(0.94)
+  if (video) {
+    page.root.querySelector<HTMLButtonElement>('.heading-frames')!.click()
+    await page.flush()
+    expect(player.currentTime).toBe(1.112345)
+    expect(page.root.querySelector('.related-insert')?.textContent).toContain('插入正文')
+  }
+  await click('放弃整理')
+  expect(page.root.querySelector('.heading-frames')).toBeNull()
+  await vi.waitFor(() => expect(page.root.querySelector('.cue-time')).toBeNull())
+  expect(page.editor.getText()).toBe('手写')
+  await click('AI 整理')
+  expect(document.querySelector('.organize-pop')?.textContent).toContain('复用已有转写稿')
+  expect(run).toHaveBeenCalledTimes(1)
+  if (video) {
+    document.querySelector<HTMLInputElement>('.organize-pop [role=switch]')!.click()
+    let starts: number[] | undefined
+    run.mockImplementationOnce(async (job) => {
+      starts = job.chunkStarts
+      job.draft = { ...page.job.draft!, body: frameBody }
+    })
+    await click('开始整理')
+    expect(starts).toEqual([0, 573 * 16000])
+  }
+})
+
+it('图文后整理按可见原图应用图注和裁剪，放弃恢复，保存保留原图和手动裁剪', async () => {
+  const crop = { x: 3, y: 4, w: 125, h: 150 }
+  const manual = { x: 1, y: 1, w: 98, h: 100 }
+  const files = [1, 2].map((n) => ({
+    file: new File(['pic'], n + '.png', { type: 'image/png' }),
+    crop: n === 2 ? manual : undefined,
+  }))
+  const saved = files.map((p, i) => ({ path: '../附件/' + p.file.name, caption: i ? '手写说明' : '', crop: p.crop }))
+  const page = await mount('笔记', true, { files, saved }, undefined, undefined, '', '本地收藏', '图片')
+  page.config.services.vision.apiKey = 'test'
+  vi.spyOn(pipeline, 'runJob').mockImplementation(async (job) => {
+    job.draft = { ...page.job.draft!, body: '新正文', image_captions: ['落日', '重复说明'] }
+    for (const pic of job.images!) pic.crop = pic.autoCrop = crop
+  })
+  const click = (label: string) => organizeClick(page, label)
+  await click('AI 整理')
+  await click('开始整理')
+  const alt = () => [...page.root.querySelectorAll<HTMLImageElement>('.paper [data-picture] img')].map((el) => el.alt)
+  expect(alt()).toEqual(['落日', '手写说明'])
+  await click('放弃整理')
+  expect(alt()).toEqual(['', '手写说明'])
+  expect(files[0].crop).toBeFalsy()
+  expect(files[1].crop).toEqual(manual)
+  expect(writeAttachment).not.toHaveBeenCalled()
+  await click('AI 整理')
+  await click('开始整理')
+  await click('应用整理结果')
+  vi.mocked(saveNote).mockResolvedValueOnce('为人处世/旧标题.md')
+  page.root.querySelector<HTMLButtonElement>('.action-row .btn-primary')!.click()
+  await page.flush()
+  expect(cropForSave).toHaveBeenCalledTimes(1)
+  const md = vi.mocked(saveNote).mock.calls[0][4]
+  expect(md).toContain('落日')
+  expect(md).toContain('手写说明')
+  expect(md).toContain('contenttomd-crop 3,4,125,150 [原图](<../附件/1.png>)')
+})
+
+it.each(['要点提炼', '提取内容'] as const)(
+  '后整理从恢复副本保存%s，改选后旧稿只列为附件，不混入新转写',
+  async (mode) => {
+    const before = {
+      title: '旧标题',
+      domainId: 1,
+      summary: '',
+      tags: [],
+      keywords: [],
+      body: '旧正文',
+      image_captions: [],
+    }
+    const speech = '只用于核对的音频内容'
+    const org = {
+      mode,
+      original: speech,
+      mediaRange: { start: 2, end: 6 },
+      sourceLink: '',
+      before,
+      applied: true,
+      timing: [{ from: 0, to: speech.length, start: 2, end: 4 }],
+    }
+    const recovery = NoteRecoverySchema.parse({
+      root: '',
+      path: '为人处世/旧标题.md',
+      originalText: '旧文件',
+      version: 1,
+      savedAt: 1,
+      images: [],
+      draft: { ...before, body: '确认正文' },
+      organization: org,
+    })
+    editExtra = {
+      meta: {
+        type: '音频',
+        mode: '原文精修',
+        domain: '为人处世',
+        source: '',
+        author: '',
+        platform: '',
+        created: '2026-10-23',
+        cover: '',
+        audio: '../附件/会议.wav',
+        transcript: '../附件/旧原稿.txt',
+      },
+    }
+    vi.mocked(readVideoAttachment).mockResolvedValue(new Blob(['mock']))
+    const page = await mount(
+      '旧正文',
+      true,
+      undefined,
+      recovery,
+      undefined,
+      '',
+      '原文精修',
+      '音频',
+      '旧转写',
+      undefined,
+      undefined,
+      '../附件/会议.wav',
+    ).finally(() => (editExtra = {}))
+    vi.mocked(saveNote).mockResolvedValue('为人处世/旧标题.md')
+    vi.mocked(writeAttachment).mockResolvedValue('附件/新原稿.txt')
+    page.save.click()
+    await page.flush()
+    expect(saveNote).toHaveBeenCalledOnce()
+    const md = vi.mocked(saveNote).mock.calls[0][4]
+    expect(md).toContain('contenttomd_range: [2, 6]')
+    expect(md).toContain('确认正文')
+    expect(md).not.toContain(speech)
+    expect(md).toContain('[旧原稿.txt](<../附件/旧原稿.txt>)')
+    expect(md.match(/\.\.\/附件\/旧原稿.txt/g)).toHaveLength(1)
+    if (mode === '提取内容') {
+      expect(writeAttachment).not.toHaveBeenCalled()
+      expect(md).not.toMatch(/^transcript:/m)
+    } else {
+      expect(writeAttachment).toHaveBeenCalledOnce()
+      expect(md).toContain('transcript: "../附件/新原稿.txt"')
+    }
+  },
+)
+
+it('已有选段，打开视频画面再整理同范围，播放器不应丢失已加载的时长', async () => {
+  const page = await mount(
+    '原笔记原文',
+    true,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '要点提炼',
+    '视频',
+    undefined,
+    undefined,
+    undefined,
+    '../附件/大会.mp4',
+    undefined,
+    undefined,
+    undefined,
+    { mediaRange: { start: 2, end: 8 } },
+  )
+  const click = (label: string) => organizeClick(page, label)
+  page.config.services.text.apiKey = 'example'
+  page.config.services.asr.apiKey = 'example'
+  vi.mocked(readVideoAttachment).mockResolvedValue(new Blob(['视频']))
+  const run = vi.spyOn(pipeline, 'runJob').mockImplementation(async (job) => {
+    job.transcript = '今天天气很好。'
+    job.timing = [{ from: 0, to: 7, start: 3, end: 6 }]
+    job.draft = { ...page.job.draft!, body: '重写正文' }
+  })
+  await click('视频画面')
+  const player = page.root.querySelector<HTMLVideoElement>('.video-panel video')!
+  vi.spyOn(player, 'play').mockResolvedValue()
+  vi.spyOn(player, 'pause').mockImplementation(() => {})
+  Object.defineProperty(player, 'duration', { value: 9 })
+  player.dispatchEvent(new Event('loadedmetadata'))
+  await page.flush()
+  const url = player.src
+  player.currentTime = 5
+  await click('重新整理')
+  await click('开始整理')
+  await click('转写稿')
+  expect(run).toHaveBeenCalledOnce()
+  expect(page.root.querySelector('.video-panel video')).toBe(player)
+  expect(player.src).toEqual(url)
+  expect(player.currentTime).toBe(2)
+  expect(page.root.querySelector('.cue-time')).toBeTruthy()
+})
+it('对已有图片笔记再次视觉收藏，不应报逐图提取失败', async () => {
+  const files = [{ file: new File(['pic'], 'pic.png', { type: 'image/png' }) }]
+  const saved = [{ path: '../附件/pic.png', caption: '图注' }]
+  const page = await mount('笔记正文', true, { files, saved }, undefined, undefined, '', '视觉收藏', '图片')
+  const click = (label: string) => organizeClick(page, label)
+  page.config.services.vision.apiKey = 'example'
+  vi.spyOn(pipeline, 'runJob').mockImplementation(async (job) => {
+    job.draft = { ...page.job.draft!, body: '新正文', image_captions: ['新图注'], image_texts: [] }
+  })
+  await click('重新整理')
+  await click('开始整理')
+  expect(page.editor.getText()).toContain('新正文')
+  expect(page.root.textContent).not.toContain('识别结果未按图片完整分开')
+})
+it('仅打开选段查看，开始整理前不得自动扩展已有小数秒范围', async () => {
+  const page = await mount(
+    '原笔记原文',
+    true,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '要点提炼',
+    '视频',
+    '原稿',
+    undefined,
+    undefined,
+    '../附件/大会.mp4',
+    undefined,
+    undefined,
+    undefined,
+    { mediaRange: { start: 2.5, end: 8.2 } },
+  )
+  const click = (label: string) => organizeClick(page, label)
+  page.config.services.text.apiKey = 'example'
+  page.config.services.asr.apiKey = 'example'
+  vi.mocked(readVideoAttachment).mockResolvedValue(new Blob(['视频']))
+  const run = vi.spyOn(pipeline, 'runJob').mockImplementation(async (job) => {
+    job.draft = { ...page.job.draft!, body: '重写正文' }
+  })
+  await click('重新整理')
+  await click('调整片段')
+  const player = document.querySelector<HTMLVideoElement>('.organize-pop video')!
+  Object.defineProperty(player, 'duration', { value: 12 })
+  player.dispatchEvent(new Event('loadedmetadata'))
+  await page.flush()
+  expect(document.querySelector('.organize-pop')?.textContent).toContain('复用已有转写稿')
+  await click('开始整理')
+  expect(run).toHaveBeenCalledOnce()
+  expect(run.mock.calls[0][0]).toMatchObject({ transcript: '原稿', mediaRange: { start: 2.5, end: 8.2 } })
+})
+
+it('首次多图提取只有合并正文时提示核对原图', async () => {
+  const files = [1, 2].map((n) => ({ file: new File(['pic'], n + '.png', { type: 'image/png' }) }))
+  const saved = files.map(({ file }) => ({ path: '../附件/' + file.name, caption: '' }))
+  const page = await mount('笔记正文', true, { files, saved }, undefined, undefined, '', '本地收藏', '图片')
+  page.config.services.vision.apiKey = 'example'
+  vi.spyOn(pipeline, 'runJob').mockImplementation(async (job) => {
+    job.draft = { ...page.job.draft!, body: '两张图合并正文', image_texts: [] }
+  })
+  await organizeClick(page, 'AI 整理')
+  await organizeClick(page, '提取内容')
+  await organizeClick(page, '开始整理')
+  expect(page.root.textContent).toContain('识别结果未按图片完整分开')
+})
+it('后整理自动补图注不能删掉原有图片缩放', async () => {
+  const files = [{ file: new File(['one'], 'a.png', { type: 'image/png' }), noteImageIndex: 0, zoom: 25 }]
+  const saved = parseNoteBody('<img src="../附件/a.png" alt="" style="zoom:25%;" />').images
+  const page = await mount('原笔记原文', true, { files, saved }, undefined, undefined, '', '本地收藏', '图片')
+  const click = (label: string) => organizeClick(page, label)
+  page.config.services.vision.apiKey = 'example'
+  vi.mocked(saveNote).mockResolvedValueOnce('为人处世/旧标题.md')
+  vi.spyOn(pipeline, 'runJob').mockImplementation(async (job) => {
+    job.draft = { ...page.job.draft!, body: '新正文', image_captions: ['花'] }
+  })
+  await click('AI 整理')
+  await click('开始整理')
+  await click('应用整理结果')
+  page.root.querySelector<HTMLButtonElement>('.action-row .btn-primary')!.click()
+  await page.flush()
+  const md = vi.mocked(saveNote).mock.calls[0][4]
+  expect(md).toContain('zoom:25%')
+  expect(md).toContain('alt="花"')
 })

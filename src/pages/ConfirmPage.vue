@@ -2,7 +2,7 @@
 import OrganizeMenu from '../components/OrganizeMenu.vue'
 import MediaSummary from '../components/MediaSummary.vue'
 import { parseShareText, type ShareInfo } from '../core/shareText'
-import { mediaSize, savedSupplement, type OrganizeSource } from '../core/organize'
+import { mediaSize, savedSupplement, type OrganizeSource, type Speech } from '../core/organize'
 import type { Organization } from '../core/noteRecovery'
 import { EditorState } from '@tiptap/pm/state'
 import { Editor } from '@tiptap/vue-3'
@@ -15,6 +15,7 @@ import {
   playbackTime,
   cueTime,
   rangeLabel,
+  sameRange,
 } from '../core/audio'
 import { currentRow, transcriptRows } from '../core/transcript'
 import { captureReference, frameSeconds, previewVideoFrames } from '../core/videoFrames'
@@ -69,6 +70,7 @@ import {
 import { isLocalPath, keepBodyAttachments } from '../core/importNote'
 import {
   buildMarkdown,
+  MEDIA_SOURCE,
   hasAuthorList,
   INLINE_IMAGE_FILE_PREFIX,
   rebaseBodyAttachments,
@@ -82,7 +84,7 @@ import {
   type NoteMeta,
 } from '../core/note'
 import { checkImages, cropForSave, type Rect } from '../core/image'
-import { imageFilePath, readImageHtml, rebaseImageHtml } from '../core/imageMarkup'
+import { imageFilePath, readImageHtml, rebaseImageHtml, addImageCaption } from '../core/imageMarkup'
 import { saveFailure, type SaveFailure } from '../core/saveFailure'
 import { createSourceMatcher, matchToSource } from '../core/sourceMatch'
 import { HeadingReplay, showHeadingTimes } from '../editor/headingReplay'
@@ -225,7 +227,7 @@ const organizing = ref(false)
 const reviewing = computed(() => !!organization.value && !organization.value.applied)
 const oldTab = ref(false)
 // 保存副本、部分成功或保存时仍有输入时，编辑器会继续使用刚写入的版本。
-const savedOrganization = ref<Pick<Organization, 'mode' | 'mediaSource' | 'imageOnly' | 'original'>>()
+const savedOrganization = ref<Pick<Organization, 'mode' | 'mediaSource' | 'imageOnly' | 'original' | 'mediaRange'>>()
 const activeOrganization = computed(() => organization.value ?? savedOrganization.value)
 const noteMode = computed(() => activeOrganization.value?.mode ?? props.job.mode)
 const mediaSource = computed(() =>
@@ -349,43 +351,65 @@ async function openSourceLink() {
 }
 
 const transcript = props.job.transcript ?? ''
-const mediaPreview = !!(transcript && !props.edit && (props.videoFile || props.audioFile))
-const frameLinks =
-  !props.edit && props.videoFile && props.job.type === '视频'
-    ? verifiedFrameLinks(FRAME_LINKS.parse(props.job.frameLinks), props.job.frameTimes ?? [])
-    : []
-const hasAssociations = frameLinks.length > 0
-let originalFrames: LocatedFrame[] = []
-const keepPlayer = mediaPreview || hasAssociations
-/** 提取内容：图片显示原图对照；视频只显示口播稿，不出现原图对照 */
+// 重开时只信任本次整理返回的时间和画面。旧笔记没有记录时仍按原文对照。
+const savedOriginal = computed(() => savedOrganization.value?.original ?? transcript)
+const contrastText = computed(() => organization.value?.original ?? savedOriginal.value)
+const savedRange = computed(() =>
+  savedOrganization.value ? (savedOrganization.value.mediaRange ?? undefined) : props.job.mediaRange,
+)
+const mediaRange = computed(() =>
+  organization.value?.mediaRange === undefined ? savedRange.value : (organization.value.mediaRange ?? undefined),
+)
+const mediaResult = computed(() => (props.edit ? organization.value : props.job))
+const mediaPreview = computed(
+  () =>
+    !!contrastText.value &&
+    (props.edit ? !!organization.value && !!retainedPath.value : !!(props.videoFile || props.audioFile)),
+)
+const frameTimes = computed(() => mediaResult.value?.frameTimes)
+const frameLinks = computed(() =>
+  props.job.type === '视频' && (props.videoFile || (organization.value && retainedPath.value))
+    ? verifiedFrameLinks(FRAME_LINKS.parse(mediaResult.value?.frameLinks), frameTimes.value ?? [])
+    : [],
+)
+const hasAssociations = computed(() => frameLinks.value.length > 0)
+const originalFrames = shallowRef<LocatedFrame[]>([])
+const keepPlayer = computed(() => mediaPreview.value || hasAssociations.value)
 const extracting = computed(() => noteMode.value === '提取内容')
-const savedOriginal = computed(() => savedOrganization.value?.original || transcript)
-const contrastText = computed(() => organization.value?.original || savedOriginal.value)
 // 第一次整理时「原笔记」已包含当前正文或原图，不重复显示相同的对照。
 const firstReview = computed(() => !!organization.value && !savedOrganization.value && props.job.mode === '本地收藏')
 const imageCompare = computed(
   () =>
-    !firstReview.value &&
+    (!firstReview.value || extracting.value) &&
     (extracting.value || (props.edit && noteMode.value !== '本地收藏')) &&
     comparisonImages.value.length > 0,
 )
 // 提取内容可以临时对照原稿，但保存时仍只保留用户确认的正文。
 const keepTranscript = computed(
-  () => !extracting.value && props.job.mode !== '导入笔记' && !!transcript && !imageCompare.value,
+  () => !extracting.value && props.job.mode !== '导入笔记' && !!contrastText.value && !imageCompare.value,
 )
 const textCompare = computed(
   () =>
-    mediaPreview ||
+    mediaPreview.value ||
     keepTranscript.value ||
     (!!props.edit && !!contrastText.value && !imageCompare.value && (!firstReview.value || isMedia.value)),
 )
-const imageTexts = computed(() => props.job.draft?.image_texts ?? [])
+const imageResults = computed(() => new Map(organization.value?.imageResults?.map((image) => [image.index, image])))
+function pictureCaption(index: number) {
+  if (!props.edit) return d.image_captions[index] ?? ''
+  return savedFrames.value[index]?.caption || imageResults.value.get(index)?.caption || ''
+}
+const imageTexts = computed(() => {
+  if (!organization.value?.imageResults?.some((image) => image.text !== undefined))
+    return props.job.draft?.image_texts ?? []
+  return pics.map((pic, i) => imageResults.value.get(pic.noteImageIndex ?? i)?.text ?? '')
+})
 const alignedImages = computed(() => imageTexts.value.length === pics.length)
 const missingImages = computed(() =>
   comparisonImages.value.flatMap(({ text, originalIndex }) => (text.trim() ? [] : [originalIndex + 1])),
 )
 const missingImagesText = computed(() => {
-  if (props.edit || !imageCompare.value) return ''
+  if (!extracting.value || (props.edit && !organization.value?.imageResults) || !imageCompare.value) return ''
   if (!alignedImages.value) return '识别结果未按图片完整分开，请对照原图核对正文。'
   const list = missingImages.value
   if (!list.length) return ''
@@ -396,12 +420,14 @@ const missingImagesText = computed(() => {
 // 图片放在正文前面，按裁剪框显示；悬停时可以调整裁剪或恢复原图
 const videoWithoutText = props.job.type === '视频' && props.job.mode === '视觉收藏' && props.job.transcript === ''
 const videoPanel = ref(
-  !mediaPreview && (videoWithoutText || props.job.frameTimes !== undefined) && !!props.videoFile && !props.edit,
+  !mediaPreview.value && (videoWithoutText || props.job.frameTimes !== undefined) && !!props.videoFile && !props.edit,
 )
 const videoPlayer = ref<HTMLVideoElement>()
 const audioPlayer = ref<HTMLAudioElement>()
 const playerEl = computed(() => audioPlayer.value ?? videoPlayer.value)
-const audioUrl = mediaPreview && props.audioFile ? URL.createObjectURL(props.audioFile) : ''
+const initialAudioUrl = mediaPreview.value && props.audioFile ? URL.createObjectURL(props.audioFile) : ''
+const recordingUrl = ref('')
+const audioUrl = computed(() => initialAudioUrl || (mediaPreview.value ? recordingUrl.value : ''))
 const speed = ref(1)
 const RATES = [0.75, 1, 1.25, 1.5, 2]
 const playbackFailed = ref(false)
@@ -497,9 +523,11 @@ function changeVolume(event: Event) {
 const playTime = ref(0)
 const playDuration = ref(0)
 // 选段时末尾不足一秒也能选中。总时长沿用新增页的刻度，跳转仍按原始秒数。
-const clockDuration = computed(() => (props.job.mediaRange ? Math.ceil(playDuration.value) : playDuration.value))
+const clockDuration = computed(() => (mediaRange.value ? Math.ceil(playDuration.value) : playDuration.value))
 const rows = computed(() =>
-  mediaPreview ? transcriptRows(transcript, props.job.timing, playbackFailed.value ? 0 : playDuration.value) : [],
+  mediaPreview.value
+    ? transcriptRows(contrastText.value, mediaResult.value?.timing, playbackFailed.value ? 0 : playDuration.value)
+    : [],
 )
 const timed = computed(() => rows.value.flatMap((r, index) => (r.cue ? [{ ...r, index }] : [])))
 // 起声前留一点余量，点句首后立即标出目标句。
@@ -508,11 +536,11 @@ const current = computed(() => timed.value[currentRow(timed.value, playTime.valu
 const playbackPercent = computed(() => (playDuration.value ? (100 * playTime.value) / playDuration.value : 0) + '%')
 const transcription = ref<InstanceType<typeof TranscriptPanel>>()
 const marks = computed(() =>
-  (props.job.frameTimes ?? []).filter((t) => Number.isFinite(t) && t >= 0 && t <= playDuration.value),
+  (frameTimes.value ?? []).filter((t) => Number.isFinite(t) && t >= 0 && t <= playDuration.value),
 )
 const videoAspect = ref(16 / 9)
 const { referencesOpen, leaving, toggleReferences, stop: stopVideoMotion } = useVideoLayout(videoPlayer, videoAspect)
-if (mediaPreview && props.job.frameTimes?.length) referencesOpen.value = true
+if (mediaPreview.value && frameTimes.value?.length) referencesOpen.value = true
 const showFrames = computed(() => videoPanel.value || videoExpanded.value)
 const selectedFrame = ref<number>()
 const seeAllFrames = ref(false)
@@ -556,8 +584,8 @@ function loadMetadata() {
   const player = playerEl.value
   if (!player) return
   playDuration.value = Number.isFinite(player.duration) ? player.duration : 0
-  const start = props.job.mediaRange?.start
-  if (start && start < playDuration.value) player.currentTime = start
+  const start = mediaRange.value?.start ?? 0
+  if ((start || organization.value) && start < playDuration.value) player.currentTime = start
   playTime.value = player.currentTime
   playbackFailed.value = false
   if (player instanceof HTMLVideoElement && player.videoHeight > 0)
@@ -617,7 +645,7 @@ function releaseVideoPlayer() {
 
 function switchFromVideo(compare: boolean) {
   oldTab.value = false
-  if (!keepPlayer) releaseVideoPlayer()
+  if (!keepPlayer.value) releaseVideoPlayer()
   videoPanel.value = false
   setComparing(compare)
 }
@@ -632,10 +660,13 @@ function confirmVideoSave() {
   void save(keepVideo.value)
 }
 
-async function showVideo() {
+function showVideo() {
   oldTab.value = false
   setComparing(false)
   videoPanel.value = true
+  return loadSavedVideo()
+}
+async function loadSavedVideo() {
   const edit = props.edit
   if (edit && savedVideo.value && !videoUrl.value && !videoLoadError.value) {
     try {
@@ -745,8 +776,8 @@ onBeforeUnmount(() => {
   disposed = true
   videoLoading.abort()
   releaseVideoPlayer()
-  if (audioUrl) URL.revokeObjectURL(audioUrl)
-  if (recordingUrl) URL.revokeObjectURL(recordingUrl)
+  if (initialAudioUrl) URL.revokeObjectURL(initialAudioUrl)
+  if (recordingUrl.value) URL.revokeObjectURL(recordingUrl.value)
   if (videoUrl.value) URL.revokeObjectURL(videoUrl.value)
   savedFrameUrls.forEach((url) => URL.revokeObjectURL(url))
 })
@@ -1147,9 +1178,14 @@ function hideFrameUndo() {
 onBeforeUnmount(hideFrameUndo)
 watch(() => props.active, hideFrameUndo)
 
+// 编辑已有音视频时，时间戳和画面可能在编辑器创建之后才到达。
+const canLinkMedia =
+  hasAssociations.value ||
+  !!(mediaPreview.value && props.job.timing?.length) ||
+  !!(props.edit && ['视频', '音频'].includes(props.job.type))
 const editor = useEditor({
   extensions: [
-    ...(hasAssociations || (mediaPreview && props.job.timing?.length) ? [HeadingReplay] : []),
+    ...(canLinkMedia ? [HeadingReplay] : []),
     ...editorExtensions(
       loadInlineImage,
       {
@@ -1158,7 +1194,7 @@ const editor = useEditor({
         copy: (blob) => void copyImage(blob, null),
         crop: cropBodyImage,
         missingLabel,
-        frameAt: hasAssociations ? bodyFrameAt : undefined,
+        frameAt: canLinkMedia ? bodyFrameAt : undefined,
       },
       // 粘贴的 Markdown 排好版后，在这段末尾放「改为原文」
       (revert, at, block) => showPasteUndo(revert, at, block),
@@ -1344,7 +1380,7 @@ function needsSource(body: string) {
 const localFile = computed(() =>
   !props.edit && props.job.mode === '本地收藏' ? (props.audioFile ?? props.videoFile) : undefined,
 )
-const cachedSpeech = ref('')
+const cachedSpeech = shallowRef<Speech>()
 const isMedia = computed(() => props.job.type === '视频' || props.job.type === '音频')
 const retainedPath = computed(() => {
   const e = props.edit
@@ -1354,7 +1390,6 @@ const retainedPath = computed(() => {
   const path = rel ? resolveAttachment(e.path, rel) : ''
   return path.startsWith('附件/') && !path.split(/[\\/]/).includes('..') ? path : ''
 })
-let recordingUrl = ''
 let recordingRead: Promise<Blob> | undefined
 const loadingAudio = ref(false)
 let playbackRequest = 0
@@ -1369,15 +1404,17 @@ function readRecording() {
 async function toggleRecording() {
   const player = audioPlayer.value
   if (!player || !retainedPath.value || loadingAudio.value || !props.active) return
-  if (!recordingUrl) {
+  if (!recordingUrl.value) {
     const request = ++playbackRequest
     loadingAudio.value = true
     try {
       const blob = await readRecording()
       if (disposed || request !== playbackRequest || player !== audioPlayer.value || !props.active) return
-      recordingUrl = URL.createObjectURL(blob)
+      recordingUrl.value = URL.createObjectURL(blob)
       recordingRead = undefined
-      player.src = recordingUrl
+      // 仅让模板设置一次地址。重复写 src 会打断刚开始的播放。
+      await nextTick()
+      if (disposed || request !== playbackRequest || player !== audioPlayer.value || !props.active) return
     } catch {
       if (!disposed && request === playbackRequest) playbackFailed.value = true
       return
@@ -1441,7 +1478,7 @@ const organizeSource = computed<OrganizeSource>(() => {
   const e = props.edit
   const trusted = e?.appNote !== false
   void bodyTick.value
-  const original = trusted && type !== '图片' ? savedOriginal.value || (isMedia.value ? cachedSpeech.value : '') : ''
+  const original = trusted && type !== '图片' ? savedOriginal.value : ''
   const body = local && !original && (type === '文字' || type === '文档') ? bodyToSave() : ''
   return {
     type,
@@ -1455,7 +1492,8 @@ const organizeSource = computed<OrganizeSource>(() => {
     },
     images: type === '图片' && trusted ? pics.filter((_, i) => pictureVisible(i)).map((p) => p.file) : [],
     media: trusted ? retainedPath.value : '',
-    range: props.job.mediaRange,
+    range: savedRange.value,
+    cached: trusted && isMedia.value ? cachedSpeech.value : undefined,
   }
 })
 const oldEditor = shallowRef<Editor>()
@@ -1539,7 +1577,81 @@ function setDraft(draft: NoteDraft, restore?: typeof priorState) {
   saveError.value = null
   if (paperEl.value) paperEl.value.scrollTop = 0
 }
-function previewOrganization(result: Job, original: string) {
+// 服务只看到当前未删除的图。按发出时的 File 找回原槽位，不按旧笔记里的序号猜测。
+function organizedImages(result: Job): Organization['imageResults'] {
+  const images = result.images
+  if (!images?.length || !result.draft) return
+  const { image_captions: captions, image_texts: texts } = result.draft
+  const visible = pics.flatMap((pic, i) => (pictureVisible(i) ? [{ pic, index: pic.noteImageIndex ?? i }] : []))
+  if (images.length !== visible.length || images.some((image, i) => image.file !== visible[i].pic.file)) return
+  return visible.map(({ pic, index }, i) => ({
+    index,
+    caption: captions.length === visible.length ? captions[i] : undefined,
+    text: texts?.length === visible.length ? texts[i] : undefined,
+    autoCrop:
+      !pic.crop &&
+      !savedImages[index]?.crop &&
+      !savedCrops[pics.indexOf(pic)] &&
+      !savedImages[index]?.markup &&
+      !savedImages[index]?.wiki
+        ? images[i].autoCrop
+        : undefined,
+  }))
+}
+function applyImageResults(restored = false) {
+  for (const [i, pic] of pics.entries()) {
+    const crop = imageResults.value.get(pic.noteImageIndex ?? i)?.autoCrop
+    if (!crop) continue
+    pic.autoCrop = { ...crop }
+    if (!restored) pic.crop = { ...crop }
+  }
+}
+function prepareMediaReview(file?: File, restored = false) {
+  const result = organization.value
+  if (!result || !isMedia.value) return
+  selectedFrame.value = undefined
+  seeAllFrames.value = false
+  referencesOpen.value = !!result.frameTimes?.length
+  if (result.original && (restored || !cachedSpeech.value))
+    cachedSpeech.value = { transcript: result.original, mediaRange: mediaRange.value, timing: result.timing }
+  if (!retainedPath.value) return
+  const e = editor.value
+  if (e && !sourceMode.value && hasAssociations.value) {
+    const matches = locateFrames(e.view.state.doc, frameLinks.value, frameTimes.value ?? [])
+    // 恢复时仍须核对原段落，不能把入口转给后来写入的相似文字。
+    if (restored)
+      originalFrames.value = matches.filter((item) =>
+        result.frameParagraphs?.some((p) => p.frame === item.frame && p.text === item.text),
+      )
+    else {
+      originalFrames.value = matches
+      result.frameParagraphs = matches.map(({ frame, text }) => ({ frame, text }))
+    }
+  }
+  if (!keepPlayer.value) return
+  playbackRequest++
+  playbackFailed.value = false
+  playDuration.value = playTime.value = 0
+  if (props.job.type === '视频') {
+    if (file && !videoUrl.value) videoUrl.value = URL.createObjectURL(file)
+    if (!videoUrl.value) void loadSavedVideo()
+    // 同一视频已经加载完成时，切换对照不会再次触发 loadedmetadata。
+    else if (videoPlayer.value?.duration) loadMetadata()
+  } else if (!recordingUrl.value) {
+    if (file) recordingUrl.value = URL.createObjectURL(file)
+    else
+      void readRecording()
+        .then((blob) => {
+          recordingRead = undefined
+          if (!disposed && organization.value === result && !recordingUrl.value)
+            recordingUrl.value = URL.createObjectURL(blob)
+        })
+        .catch(() => {
+          if (!disposed && organization.value === result) playbackFailed.value = true
+        })
+  }
+}
+function previewOrganization(result: Job, original: string, file?: File) {
   if (!props.edit || !result.draft || props.fileBlocked || result.mode === '导入笔记' || result.mode === '本地收藏')
     return
   applySourceLink()
@@ -1558,6 +1670,11 @@ function previewOrganization(result: Job, original: string) {
   organization.value = {
     mode: result.mode,
     original,
+    mediaRange: result.mediaRange ?? null,
+    timing: result.timing,
+    frameTimes: result.frameTimes,
+    frameLinks: result.frameLinks,
+    imageResults: organizedImages(result),
     mediaSource: jobMediaSource(result),
     imageOnly: result.type === '图片' ? !result.transcript?.trim() : undefined,
     before,
@@ -1569,7 +1686,7 @@ function previewOrganization(result: Job, original: string) {
       removed: [...removedFrames.value],
       pictures: pics.flatMap((p, i) => {
         const index = p.noteImageIndex ?? i
-        return index < 0 ? [] : [{ index, width: p.width, crop: p.crop ? { ...p.crop } : null }]
+        return index < 0 ? [] : [{ index, width: p.width, crop: p.crop ? { ...p.crop } : null, autoCrop: p.autoCrop }]
       }),
       name: priorState.name,
       renamed: priorState.renamed,
@@ -1588,6 +1705,8 @@ function previewOrganization(result: Job, original: string) {
       supplement.trim() ? [body, supplementSection(supplement)].filter(Boolean).join('\n\n') : body,
     ),
   })
+  applyImageResults()
+  prepareMediaReview(file)
   generatedSnapshot = snapshot()
   showOldNote()
 }
@@ -1608,6 +1727,8 @@ function revertOrganization() {
   sourceEdit.value = null
   sourceLink.value = prior.sourceLink
   sourceCredit.value = prior.sourceCredit ?? originalCredit
+  originalFrames.value = []
+  selectedFrame.value = undefined
   organization.value = undefined
   setDraft(prior.before, priorState)
   const previous = prior.previous
@@ -1621,6 +1742,7 @@ function revertOrganization() {
       const saved = previous.pictures.find((item) => item.index === (p.noteImageIndex ?? i))
       if (saved) {
         p.width = saved.width
+        p.autoCrop = saved.autoCrop
         p.crop = saved.crop
       }
     }
@@ -1648,15 +1770,15 @@ watch(
     e.view.dispatch(e.state.tr.setMeta('addToHistory', false))
     // 用现有 Markdown 词法器识别未安装对应节点的格式，不自行解析 Markdown。
     sourceMode.value = needsSource(start.body)
-    if (hasAssociations && !sourceMode.value) {
+    if (hasAssociations.value && !sourceMode.value) {
       // 恢复草稿时要核对最初的整理结果，不能把已经改写的段落当成原文。
       try {
         const original =
           start.body === d.body ? e.view.state.doc : e.markdown && e.schema.nodeFromJSON(e.markdown.parse(d.body))
-        if (original) originalFrames = locateFrames(original, frameLinks, props.job.frameTimes ?? [])
+        if (original) originalFrames.value = locateFrames(original, frameLinks.value, frameTimes.value ?? [])
       } catch {
         // 无法核对原段落时仍可照常编辑，使用全部画面手动选图。
-        originalFrames = []
+        originalFrames.value = []
       }
     }
     blockBaseline = sourceMode.value ? null : buildBlockBaseline(e, start.body)
@@ -1707,7 +1829,8 @@ watch(
       organization.value = recovery.organization ? { ...recovery.organization } : undefined
       if (organization.value) {
         oldTab.value = reviewing.value
-        if (isMedia.value) cachedSpeech.value = organization.value.original
+        applyImageResults(true)
+        prepareMediaReview(undefined, true)
       }
       bodyTick.value++
     }
@@ -1865,7 +1988,7 @@ function flushDraft() {
 watch([form, videoFrames, removedDraftPictures], rememberEdits, { deep: true })
 
 const duration = computed(() => {
-  if (props.job.mediaRange) return rangeLabel(props.job.mediaRange)
+  if (mediaRange.value) return rangeLabel(mediaRange.value)
   const seconds = props.job.duration ?? 0
   return seconds >= 0.5 ? formatDuration(seconds) : ''
 })
@@ -1873,10 +1996,10 @@ const duration = computed(() => {
 // ---------------- 对照原文 ----------------
 // 右栏两个标签页：「属性信息」（默认，所有修改在这里做）和「原文对照」。
 // 对照原文时，标题下多出一行属性（只看不改），点它回到属性信息。
-const comparing = ref(mediaPreview)
-const showPlayer = computed(() => videoPanel.value || (mediaPreview && comparing.value))
+const comparing = ref(mediaPreview.value)
+const showPlayer = computed(() => videoPanel.value || (mediaPreview.value && comparing.value))
 watch(
-  () => props.active && (showPlayer.value || !!savedAudio.value),
+  () => props.active && (showPlayer.value || (!!savedAudio.value && !mediaPreview.value)),
   (visible) => {
     if (!visible) playbackRequest++
     if (!visible && !playerEl.value?.paused) playerEl.value?.pause()
@@ -1910,7 +2033,7 @@ function setComparing(on: boolean) {
     void nextTick(() => (paper.scrollTop += body.getBoundingClientRect().top - top))
   activeImage.value = null
   if (!on) clearLink()
-  else if (textCompare.value && !mediaPreview) refreshCoverage(bodyBlocks())
+  else if (textCompare.value && !mediaPreview.value) refreshCoverage(bodyBlocks())
 }
 
 /** 正文里参与比对的段落：段落、列表项、引用里的段落，按出现顺序 */
@@ -1922,9 +2045,9 @@ function bodyBlocks(): HTMLElement[] {
   ]
 }
 
-const matcher = computed(() => createSourceMatcher(contrastText.value, mediaPreview ? rows.value : undefined))
+const matcher = computed(() => createSourceMatcher(contrastText.value, mediaPreview.value ? rows.value : undefined))
 // 没有播放器时，笔记内查找在打开对照之前也需要原句。
-const coverage = shallowRef(mediaPreview ? matchToSource([], '') : matcher.value([]))
+const coverage = shallowRef(mediaPreview.value ? matchToSource([], '') : matcher.value([]))
 let matchedTick = -1
 let lastMatcher: typeof matcher.value | undefined
 function refreshCoverage(blocks: HTMLElement[]) {
@@ -1938,14 +2061,16 @@ const activeMatch = ref<{ from: number; to: number } | 'none' | null>(null)
 
 // 正文编辑不改变原片或转写稿，避免每敲一个字都遍历长视频的转写稿。
 const playableLinks = computed(() => {
-  const times = props.job.frameTimes ?? []
-  return frameLinks.filter((link) => marks.value.includes(times[link.frame - 1]) && compatibleTime(link, rows.value))
+  const times = frameTimes.value ?? []
+  return frameLinks.value.filter(
+    (link) => marks.value.includes(times[link.frame - 1]) && compatibleTime(link, rows.value),
+  )
 })
 const frameGroups = computed(() => {
   void bodyTick.value
   const instance = editor.value
   if (
-    !hasAssociations ||
+    !hasAssociations.value ||
     !instance ||
     instance.isDestroyed ||
     sourceMode.value ||
@@ -1953,8 +2078,8 @@ const frameGroups = computed(() => {
     !playDuration.value
   )
     return []
-  const items = locateFrames(instance.view.state.doc, playableLinks.value, props.job.frameTimes ?? [])
-  return groupFrames(items, originalFrames)
+  const items = locateFrames(instance.view.state.doc, playableLinks.value, frameTimes.value ?? [])
+  return groupFrames(items, originalFrames.value)
 })
 const selectedGroup = computed(() =>
   frameGroups.value.find((group) => group.items.some((item) => item.frame === selectedFrame.value)),
@@ -1965,7 +2090,7 @@ const relatedGroup = computed(() =>
 const insertedFrames = computed(() => {
   void bodyTick.value
   const positions = new Map<number, number>()
-  if (hasAssociations && inlineImages.size)
+  if (hasAssociations.value && inlineImages.size)
     editor.value?.view.state.doc.descendants((node, pos) => {
       if (node.type.name !== 'image') return
       const frame = inlineImages.get(node.attrs.original?.src ?? node.attrs.src)?.frame
@@ -1990,7 +2115,7 @@ function framePosition(item: LocatedFrame) {
 function bodyFrameAt(src: string) {
   const frame = inlineImages.get(src)?.frame
   if (frame === undefined || playbackFailed.value) return
-  const time = props.job.frameTimes?.[frame - 1]
+  const time = frameTimes.value?.[frame - 1]
   if (time === undefined || !marks.value.includes(time)) return
   return { time, show: () => showRelatedFrame(frame), aspect: videoAspect.value }
 }
@@ -2012,7 +2137,7 @@ function showInserted(frame: number) {
   })
 }
 function showRelatedFrame(frame: number) {
-  const time = props.job.frameTimes?.[frame - 1]
+  const time = frameTimes.value?.[frame - 1]
   if (time === undefined || !marks.value.includes(time) || !videoPlayer.value || playbackFailed.value) return
   const previous = relatedGroup.value
   selectedFrame.value = frame
@@ -2066,7 +2191,7 @@ function updateHeadingTimes() {
       replay(time)
       void nextTick(() => transcription.value?.resume())
     },
-    hasAssociations
+    hasAssociations.value
       ? {
           groups: frameGroups.value,
           selected: relatedGroup.value ? selectedFrame.value : undefined,
@@ -2075,16 +2200,21 @@ function updateHeadingTimes() {
       : undefined,
   )
 }
-if (hasAssociations || (mediaPreview && props.job.timing?.length)) {
+if (canLinkMedia) {
   // 只在是否展示关联发生切换时马上更新。输入中的段落对象会不断变化，沿用下方停笔重算。
   const showingRelated = computed(() => !!relatedGroup.value)
-  watch([editor, rows, playDuration, playbackFailed, showingRelated, selectedFrame], updateHeadingTimes, {
-    flush: 'post',
-  })
+  watch(
+    [editor, rows, frameLinks, originalFrames, playDuration, playbackFailed, showingRelated, selectedFrame],
+    updateHeadingTimes,
+    {
+      flush: 'post',
+    },
+  )
   watch(
     [bodyTick, () => insertedFrames.value.size],
     ([, count], [, previous], onCleanup) => {
       // 插图或撤销后立即恢复小节入口，打字仍然等到停笔后才重算。
+      if (!hasAssociations.value && !timed.value.length) return
       if (count !== previous) return updateHeadingTimes()
       const timer = window.setTimeout(updateHeadingTimes, 300)
       onCleanup(() => window.clearTimeout(timer))
@@ -2298,6 +2428,9 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
   const title = form.title.trim()
   const domain = domainName.value
   const attachments = [...savedAttachments.value]
+  const changedRange = !!organization.value && isMedia.value && !sameRange(savedRange.value, mediaRange.value)
+  // 原稿可能属于另一段。只增加指向原文件的链接，不能覆盖、删除或再拿来核对这次的转写。
+  if (changedRange && savedTranscript && !attachments.includes(savedTranscript)) attachments.push(savedTranscript)
   const submittedFields = snapshotFields(false, attachments)
   const submittedEditorBody = editorBody()
   const submittedBody = bodyToSave()
@@ -2338,13 +2471,18 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
     cover: savedCover,
     video: savedVideo.value,
     audio: savedAudio.value,
-    transcript: savedTranscript,
+    mediaRange: mediaRange.value,
+    transcript: changedRange ? undefined : savedTranscript,
     source: sourceLink.value,
     ...sourceCredit.value,
     originalText: savedFrontmatterText,
     originalDraft: savedFrontmatterDraft,
   }
-  let newOriginal = organization.value?.original && !savedOriginal.value ? organization.value.original : ''
+  // 音视频提取只留确认后的正文，用户删掉的原话不能另存成新附件。
+  let newOriginal =
+    organization.value?.original && !(isMedia.value && extracting.value) && (changedRange || !savedOriginal.value)
+      ? organization.value.original
+      : ''
   const written: string[] = []
   const folder = folderOf(e.path)
   const oldPrefix = attachmentPrefix(folder)
@@ -2355,11 +2493,14 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
       if (removedFrames.value.includes(p.index) || !images[p.index]) continue
       const original = images[p.index]
       const sameSize = original.width === p.width && original.zoom === p.zoom
+      const caption = pictureCaption(p.index)
+      const markup = sameSize && !p.changed ? original.markup : undefined
       images[p.index] = {
         ...original,
+        caption,
         width: p.width ?? (p.zoom || (original.markup && sameSize) ? undefined : p.fallbackWidth),
         zoom: p.zoom,
-        markup: sameSize && !p.changed ? original.markup : undefined,
+        markup: markup && caption && !original.caption ? addImageCaption(markup, caption) : markup,
       }
       if (!p.changed) continue
       const previous = images[p.index]
@@ -2485,6 +2626,7 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
       video: meta.video ?? '',
       mode: meta.mode,
       audio: meta.audio,
+      mediaRange: meta.mediaRange,
       transcript: meta.transcript ?? '',
     }
     const previousRecoveryPath = recoveryPath
@@ -2548,8 +2690,14 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
       originalEditorBody = submittedEditorBody
     }
     if (organization.value) {
-      const { mode, mediaSource, imageOnly, original } = organization.value
-      savedOrganization.value = { mode, mediaSource, imageOnly, original: newOriginal || original }
+      const { mode, mediaSource, imageOnly } = organization.value
+      savedOrganization.value = {
+        mode,
+        mediaSource,
+        imageOnly,
+        mediaRange: meta.mediaRange ?? null,
+        original: newOriginal || (changedRange ? '' : savedOriginal.value),
+      }
       organization.value = undefined
       priorState = undefined
       priorFiles = undefined
@@ -2868,7 +3016,7 @@ onBeforeUnmount(() => {
           </button>
           <template #status>
             <span v-if="organization || dirty" class="draft-label" role="status">{{
-              reviewing ? '整理结果 · 可编辑' : organization ? '已应用，尚未保存' : '尚未保存'
+              reviewing ? '整理结果可编辑' : organization ? '已应用，尚未保存' : '尚未保存'
             }}</span>
           </template>
         </NoteFind>
@@ -2939,7 +3087,7 @@ onBeforeUnmount(() => {
             >
               <img
                 :src="picUrls[i]"
-                :alt="edit ? (edit.images[p.noteImageIndex ?? i]?.caption ?? '') : (d.image_captions[i] ?? '')"
+                :alt="pictureCaption(p.noteImageIndex ?? i)"
                 :style="cropView(i).img"
                 @load="onPicLoad(i, $event)"
               />
@@ -2998,7 +3146,7 @@ onBeforeUnmount(() => {
               </button>
             </div>
           </figure>
-          <p v-if="cropNote && !edit" class="pic-note">{{ cropNote }}</p>
+          <p v-if="cropNote && (!edit || organization)" class="pic-note">{{ cropNote }}</p>
         </div>
         <p v-if="missingImagesText" class="body-notice" role="status">{{ missingImagesText }}</p>
         <div v-if="missingFrames.length" class="pics">
@@ -3041,6 +3189,7 @@ onBeforeUnmount(() => {
             :blocked="saving || fileBlocked || capturing"
             @configure="emit('goSettings', $event)"
             @transcribed="cachedSpeech = $event"
+            @preview="playerEl?.pause()"
             @busy="organizing = $event"
             @result="previewOrganization"
           />
@@ -3050,9 +3199,10 @@ onBeforeUnmount(() => {
         <p v-if="sourceMode" class="body-notice">正文含暂不支持的 HTML，可在下方编辑 Markdown 源码。</p>
         <div ref="bodyWrap" class="body-wrap" :inert="organizing" style="view-transition-name: note-body">
           <MediaSummary v-if="mediaName && (noteMode === '本地收藏' || savedAudio)" v-bind="mediaInfo">
-            <template v-if="savedAudio && retainedPath" #default>
+            <template v-if="savedAudio && retainedPath && !mediaPreview" #default>
               <audio
                 ref="audioPlayer"
+                :src="recordingUrl || undefined"
                 @loadedmetadata="loadMetadata"
                 @timeupdate="playTime = audioPlayer?.currentTime ?? 0"
                 @play="playing = true"
@@ -3236,7 +3386,7 @@ onBeforeUnmount(() => {
                 />
                 <div v-if="audioUrl" class="audio-preview">
                   <span class="audio-title"
-                    ><AudioLines :size="16" /><span>{{ job.fileName }}</span></span
+                    ><AudioLines :size="16" /><span>{{ mediaName || job.fileName }}</span></span
                   >
                   <div v-if="job.waveform?.length" class="waveform">
                     <span
@@ -3261,7 +3411,7 @@ onBeforeUnmount(() => {
                   ref="videoPlayer"
                   :playbackRate.prop="speed"
                   playsinline
-                  :src="hasAssociations || job.mediaRange ? videoUrl : `${videoUrl}#t=0.1`"
+                  :src="keepPlayer || mediaRange ? videoUrl : `${videoUrl}#t=0.1`"
                   :muted="muted"
                   :volume.prop="volume"
                   preload="metadata"
@@ -3428,12 +3578,12 @@ onBeforeUnmount(() => {
                                 : '未保留原视频，只可查看已截取的画面。'
                           }}
                         </p>
-                        <p v-if="job.frameTimes?.length === 0" class="video-status">
-                          未选到可用画面。{{ job.transcript ? '已按语音整理。' : '可手动截取画面。' }}
+                        <p v-if="frameTimes?.length === 0" class="video-status">
+                          未选到可用画面。{{ contrastText ? '已按语音整理。' : '可手动截取画面。' }}
                         </p>
-                        <p v-else-if="!edit && job.frameTimes?.length && !transcript" class="video-status">
+                        <p v-else-if="frameTimes?.length && !contrastText" class="video-status">
                           {{
-                            job.supplement?.trim()
+                            (edit ? mediaSource === MEDIA_SOURCE.framesExtra : job.supplement?.trim())
                               ? '本次分析了视频画面和补充文字，未生成转写稿。'
                               : '本次仅分析视频画面，未生成转写稿。'
                           }}
@@ -3620,7 +3770,7 @@ onBeforeUnmount(() => {
                     :rows="rows"
                     :current="current"
                     :active="activeMatch"
-                    :failed="playbackFailed"
+                    :failed="playbackFailed || videoLoadError"
                     :ready="playDuration > 0"
                     @seek="replay"
                     @scroll="updateLink"
@@ -3702,7 +3852,7 @@ onBeforeUnmount(() => {
                   <dd class="file" :title="retainedPath.split('/').at(-1)">{{ retainedPath.split('/').at(-1) }}</dd>
                 </div>
                 <div v-if="duration" class="fact">
-                  <dt><Clock :size="16" />{{ job.mediaRange ? '所选片段' : '时长' }}</dt>
+                  <dt><Clock :size="16" />{{ mediaRange ? '所选片段' : '时长' }}</dt>
                   <dd>{{ duration }}</dd>
                 </div>
                 <div v-if="!edit?.meta.presentKeys || edit.meta.presentKeys.includes('mode')" class="fact">
@@ -3833,7 +3983,7 @@ onBeforeUnmount(() => {
             :inert="!comparing || videoPanel"
             class="side-main"
             :images="comparisonImages"
-            :show-text="!edit && alignedImages"
+            :show-text="alignedImages"
             @preview="openPreview"
           />
           <SourcePanel
@@ -4376,7 +4526,7 @@ onBeforeUnmount(() => {
 }
 .summary {
   margin-top: var(--sp-2);
-  font-size: var(--fs-lg);
+  font-size: max(var(--fs-lg), var(--fs-reading));
   line-height: 1.7;
   color: var(--muted);
 }
@@ -4469,11 +4619,12 @@ onBeforeUnmount(() => {
   overflow: auto;
   overflow-wrap: anywhere;
 }
-.old-note h3 {
-  font-size: var(--fs-lg);
+.old-note > h3 {
+  font-size: max(var(--fs-lg), var(--fs-reading));
   margin: 0 0 var(--sp-3);
 }
-.old-note p {
+.old-note > p {
+  font-size: max(var(--fs-lg), var(--fs-reading));
   color: var(--muted);
   line-height: 1.6;
 }

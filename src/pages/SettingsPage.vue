@@ -21,9 +21,6 @@ import {
   SERVICE_LABELS,
   OTHER_DOMAIN_ID,
   isServiceConfigured,
-  PROVIDERS,
-  PROVIDER_MODELS,
-  type Provider,
   checkDomainName,
   nextDomainId,
   mergeCollectionDomains,
@@ -39,7 +36,7 @@ import {
 } from '../core/config'
 import { useModelServices } from './useModelServices'
 import ServiceFields from '../components/ServiceFields.vue'
-import CopyErrorButton from '../components/CopyErrorButton.vue'
+import ServiceConnection from '../components/ServiceConnection.vue'
 import AnnotationColorPicker from '../components/AnnotationColorPicker.vue'
 import { sentence } from '../core/errors'
 import { bundledFontOption, defaultFontLabel, isMac, systemTrashName, trashName } from '../shell/platform'
@@ -82,7 +79,7 @@ import NewFolderField from '../components/NewFolderField.vue'
 import NoticeDialog from '../components/NoticeDialog.vue'
 import UnsavedDialog from '../components/UnsavedDialog.vue'
 import { dismiss, toast } from '../components/useToast'
-import { Check, ChevronLeft, ChevronRight, Circle, CircleCheck, Plus, X, LoaderCircle } from '../components/icons'
+import { Check, ChevronLeft, ChevronRight, Circle, CircleCheck, Plus, X } from '../components/icons'
 
 const props = defineProps<{
   config: Config
@@ -843,13 +840,6 @@ async function selectVaultFolder() {
 // ---- 服务 ----
 const services = useModelServices(draft, savedServices, resetPrice)
 const { state: edit, batch, todo, failed, problem, busy: testing, paused } = services
-const serviceOptions = (kind: ServiceKind) =>
-  Object.keys(PROVIDER_MODELS[kind]).map((key) => {
-    // 选项来自服务商预设表。
-    const value = key as Provider
-    return { value, label: PROVIDERS[value].label }
-  })
-const testLabels = { idle: '测试连接', ok: '连接成功', testing: '测试中…', fail: '重新测试' }
 const SERVICE_HELP: Record<ServiceKind, string> = {
   text: '用于整理文字、文档和音视频的转写内容。',
   vision: '用于识别图片中的文字、分析图片和视频画面。',
@@ -1545,40 +1535,8 @@ onMounted(() => {
             还需配置{{ SERVICE_LABELS[nextService] }}
           </button>
         </div>
-        <ServiceFields
-          :k="k"
-          :service="draft.services[k]"
-          :editor="services"
-          :providers="serviceOptions(k)"
-          :inert="!!batch"
-        />
-        <p v-if="services.issue(k)" class="err">{{ services.issue(k) }}</p>
-        <div class="row">
-          <button
-            v-press
-            class="soft small connection"
-            :class="'is-' + edit[k].test"
-            :disabled="
-              saving ||
-              edit[k].test === 'testing' ||
-              edit[k].gettingId ||
-              edit[k].ask ||
-              !!services.issue(k) ||
-              !services.hasKey(k)
-            "
-            :aria-label="
-              SERVICE_LABELS[k] + '，' + (edit[k].test === 'ok' ? '连接成功，可重新测试' : testLabels[edit[k].test])
-            "
-            @mouseenter="edit[k].retest = edit[k].test === 'ok'"
-            @mouseleave="edit[k].retest = false"
-            @focus="edit[k].retest = edit[k].test === 'ok'"
-            @blur="edit[k].retest = false"
-            @click="services.manualTest(k)"
-          >
-            <LoaderCircle v-if="edit[k].test === 'testing'" :size="14" class="test-spinner" aria-hidden="true" />
-            <Check v-else-if="edit[k].test === 'ok' && !edit[k].retest" :size="14" aria-hidden="true" />
-            {{ edit[k].test === 'ok' && edit[k].retest ? '重新测试' : testLabels[edit[k].test] }}
-          </button>
+        <ServiceFields :k="k" :service="draft.services[k]" :editor="services" :inert="!!batch" />
+        <ServiceConnection :k="k" :editor="services" :saving="saving">
           <button v-press class="price-toggle" :aria-expanded="priceOpen[k]" @click="priceOpen[k] = !priceOpen[k]">
             价格（{{
               draft.services[k].price ? (priceComplete(k, draft.services[k]) ? '已填写' : '未填全') : '选填'
@@ -1588,17 +1546,10 @@ onMounted(() => {
           <Transition name="fade">
             <span v-if="priceJustSaved[k]" class="price-saved"><Check :size="14" aria-hidden="true" />已保存</span>
           </Transition>
-          <span v-if="edit[k].error" class="err" role="alert">{{ edit[k].error }}</span>
-          <CopyErrorButton v-if="edit[k].detail" :detail="edit[k].detail" />
-          <span v-if="edit[k].info" class="service-info" role="status">{{ edit[k].info }}</span>
-          <button v-if="edit[k].listFailed" v-press class="link" @click="services.load(k)">重试</button>
-          <span v-if="spendText(k)" class="spend">{{ spendText(k) }}</span>
-        </div>
-        <div v-if="edit[k].ask" class="row test-notice" @keydown.esc="edit[k].ask = false">
-          <span>将发送一段示例语音测试转写和回听，可能产生费用。</span>
-          <button v-press class="link" @click="edit[k].ask = false">取消</button>
-          <button v-press class="soft small" @click="services.manualTest(k)">继续测试</button>
-        </div>
+          <template #spend>
+            <span v-if="spendText(k)" class="spend">{{ spendText(k) }}</span>
+          </template>
+        </ServiceConnection>
         <div v-if="priceOpen[k]" class="price" :inert="!!batch">
           <label v-for="f in priceFields(k)" :key="f.key" class="price-field">
             <span class="price-label">{{ f.label }}</span>
@@ -1873,7 +1824,7 @@ onMounted(() => {
         </div>
         <div>
           <dt>正文字号</dt>
-          <dd>{{ sizeLabels[draft.readingSize] }} · {{ draft.readingSize }} px</dd>
+          <dd>{{ sizeLabels[draft.readingSize] }} {{ draft.readingSize }} px</dd>
         </div>
         <div>
           <dt>界面字体</dt>
@@ -2067,7 +2018,10 @@ onMounted(() => {
       @activate="activate('privacy', $event)"
     >
       <ul class="privacy">
-        <li>整理时会按需向你配置的服务发送材料、文件名、本次要求、分享文字、领域名称和已有标签，用于整理和分类。</li>
+        <li>本地收藏不会把素材发送给 AI 服务商。</li>
+        <li>整理时按需发送文字、音频、压缩图片或视频截图，以及文件名、分享文字、本次要求、领域和标签名称。</li>
+        <li>不会附带其他笔记的正文、收藏时的想法、文件路径、文件夹结构或设备信息。</li>
+        <li>发送前，文字中识别出的本机路径会替换为 local-file 或编号。图片和录音中的隐私信息请自行检查。</li>
         <li>软件没有自己的服务器，不收集任何使用数据。</li>
         <li v-if="isMac">密钥加密后只保存在这台 Mac 上，换电脑后要重新填写。</li>
         <li v-else>密钥只保存在本机的 Windows 凭据管理器里。</li>
@@ -2504,12 +2458,6 @@ h3 {
 .soft:hover:not(:disabled) {
   background: var(--line);
 }
-.soft.small,
-.primary.small {
-  height: var(--h-xs);
-  padding: 0 var(--px-sm);
-  font-size: var(--fs-sm);
-}
 .custom-settings textarea:focus {
   background: var(--card);
   border-color: var(--accent);
@@ -2730,37 +2678,8 @@ h3 {
   align-items: center;
   margin-bottom: var(--sp-2);
 }
-.connection {
-  min-width: calc(var(--h-md) * 3);
-  display: inline-flex;
-  justify-content: center;
-  align-items: center;
-  gap: var(--sp-1);
-}
-.connection.is-ok {
-  color: var(--ok);
-}
-.connection.is-fail,
 .bar-text.invalid {
   color: var(--err);
-}
-.service-info,
-.test-notice {
-  font-size: var(--fs-sm);
-  color: var(--muted);
-}
-.test-notice {
-  margin-top: var(--sp-3);
-}
-@media (prefers-reduced-motion: no-preference) {
-  .test-spinner {
-    animation: service-spin 1s linear infinite;
-  }
-}
-@keyframes service-spin {
-  to {
-    transform: rotate(1turn);
-  }
 }
 .field {
   display: flex;

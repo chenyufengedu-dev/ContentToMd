@@ -1,11 +1,29 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import { isServiceConfigured, notesRoot, SERVICE_LABELS, type Config, type ServiceKind } from '../core/config'
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import {
+  isServiceConfigured,
+  notesRoot,
+  sameConnection,
+  type ServiceConfig,
+  SERVICE_LABELS,
+  type Config,
+  type ServiceKind,
+} from '../core/config'
 import { DEFAULT_PROMPTS, resolvePrompts } from '../core/defaultPrompts'
 import { AppError, describeError } from '../core/errors'
 import { toAiDataUrls, readPixels } from '../core/image'
-import { organizeModes, organizePlan, organizeJob, type OrganizeSource } from '../core/organize'
-import { runJob, type Job } from '../core/pipeline'
+import {
+  organizeModes,
+  organizePlan,
+  organizeJob,
+  requestPlaceholder,
+  REQUEST_MAX,
+  type Speech,
+  type OrganizeSource,
+} from '../core/organize'
+import MediaRangeEditor from './MediaRangeEditor.vue'
+import { sameRange, waveformEnvelope, type MediaRange } from '../core/audio'
+import { decodeAudio, runJob, type Job } from '../core/pipeline'
 import type { Mode, NoteMode, Prompts } from '../core/note'
 import { readVideoFrames } from '../core/videoFrames'
 import { audioInput } from '../shell/audioInput'
@@ -24,8 +42,9 @@ const props = defineProps<{
   blocked: boolean
 }>()
 const emit = defineEmits<{
-  result: [job: Job, original: string]
-  transcribed: [text: string]
+  result: [job: Job, original: string, file?: File]
+  transcribed: [speech: Speech]
+  preview: []
   busy: [value: boolean]
   configure: [ServiceKind[]]
 }>()
@@ -35,8 +54,30 @@ const selected = ref<Mode>(
 )
 const includeFrames = ref(false)
 const includeText = ref(false)
+const range = ref<MediaRange | undefined>(props.source.range)
+const editor = ref<InstanceType<typeof MediaRangeEditor>>()
+const expanded = ref(false)
+const invalid = ref(false)
+const player = ref<HTMLMediaElement>()
+const duration = ref(0)
+const previewUrl = ref('')
+const previewFile = shallowRef<File>()
+const requests = ref<Partial<Record<Mode, string>>>({})
 const plan = computed(() =>
-  organizePlan(props.source, selected.value, { frames: includeFrames.value, text: includeText.value }),
+  organizePlan(props.source, selected.value, {
+    frames: includeFrames.value,
+    text: includeText.value,
+    range: range.value,
+  }),
+)
+const requestHint = computed(() =>
+  requestPlaceholder(
+    selected.value,
+    props.source.type,
+    isServiceConfigured(props.config.services.text),
+    plan.value.frames,
+    !!plan.value.supplement,
+  ),
 )
 const missing = computed(() => plan.value.services.filter((k) => !isServiceConfigured(props.config.services[k])))
 const empty = computed(() => {
@@ -61,6 +102,56 @@ const visible = computed(() => open.value && props.active)
 const message = ref('')
 const progress = ref('')
 const position = ref({})
+async function readMedia(path: string, signal: AbortSignal) {
+  if (previewFile.value) return previewFile.value
+  const blob = await readVideoAttachment(notesRoot(props.config), path, signal).catch(() => {
+    throw new AppError('decode', '无法读取原文件，请检查收藏库附件。')
+  })
+  signal.throwIfAborted()
+  return new File([blob], path.split('/').at(-1) ?? '', { type: blob.type })
+}
+async function readWave(cancel: AbortSignal) {
+  const { samples } = await decodeAudio({ ...audioInput(previewFile.value ?? null, '音频', cancel), cancel })
+  return waveformEnvelope(samples, cancel)
+}
+function mediaReady() {
+  const seconds = player.value?.duration
+  if (seconds && Number.isFinite(seconds) && (!range.value || range.value.end <= seconds)) {
+    duration.value = seconds
+  } else previewFailed()
+}
+function previewFailed() {
+  range.value = props.source.range
+  message.value = '无法预览原文件，仍可按原范围整理。'
+  expanded.value = false
+}
+function toggleRange() {
+  if (expanded.value && editor.value && !editor.value.commit()) return
+  message.value = ''
+  expanded.value = !expanded.value
+}
+// 只在点选段后本地读取。关掉浮窗或去设置时，立即停播并释放预览。
+watch([visible, expanded], async ([show, openRange], _, cleanup) => {
+  if (!show || !openRange) return
+  emit('preview')
+  const controller = new AbortController()
+  cleanup(() => {
+    controller.abort()
+    if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
+    previewUrl.value = ''
+    previewFile.value = undefined
+    duration.value = 0
+    invalid.value = false
+  })
+  try {
+    const file = await readMedia(props.source.media, controller.signal)
+    if (controller.signal.aborted) return
+    previewFile.value = file
+    previewUrl.value = URL.createObjectURL(file)
+  } catch {
+    if (!controller.signal.aborted) previewFailed()
+  }
+})
 function chooseMode(mode: Mode) {
   selected.value = mode
   message.value = ''
@@ -133,7 +224,9 @@ watch(
   },
 )
 let running: AbortController | undefined
-let partial: Pick<Job, 'chunkStarts' | 'transcribedChunks' | 'timing'> | undefined
+let partial:
+  | { range?: MediaRange; service: ServiceConfig; data: Pick<Job, 'chunkStarts' | 'transcribedChunks' | 'timing'> }
+  | undefined
 function cancel() {
   if (!running) return
   running.abort()
@@ -148,6 +241,7 @@ function cancel() {
 onBeforeUnmount(() => running?.abort())
 async function start() {
   if (running || props.blocked || !visible.value || empty.value || !choices.value.includes(selected.value)) return
+  if (expanded.value && !editor.value?.commit()) return
   if (missing.value.length) {
     message.value = ''
     emit('configure', missing.value)
@@ -155,25 +249,21 @@ async function start() {
   }
   const p = plan.value
   const job = organizeJob(p)
-  if (p.transcribe && partial) Object.assign(job, { ...partial, transcribedChunks: partial.transcribedChunks?.slice() })
+  if (requestHint.value) job.request = requests.value[selected.value]?.trim()
+  const asr = props.config.services.asr
+  if (p.transcribe && partial && sameRange(p.range, partial.range) && sameConnection(asr, partial.service))
+    Object.assign(job, { ...partial.data, transcribedChunks: partial.data.transcribedChunks?.slice() })
   const controller = new AbortController()
   running = controller
   const signal = controller.signal
   const config = props.config
-  const root = notesRoot(config)
   close()
   progress.value = p.media ? '读取原文件…' : p.images.length ? '读取原图…' : '正在整理…'
   emit('busy', true)
   let succeeded = false
   try {
-    let file: File | null = null
-    if (p.media) {
-      const blob = await readVideoAttachment(root, p.media, signal).catch(() => {
-        throw new AppError('decode', '无法读取原文件，请检查收藏库附件。')
-      })
-      signal.throwIfAborted()
-      file = new File([blob], p.media.split('/').at(-1) ?? '', { type: blob.type })
-    }
+    const file = p.media ? await readMedia(p.media, signal) : null
+    signal.throwIfAborted()
     const frames = p.frames ? file : null
     const audio = audioInput(p.transcribe ? file : null, p.type, signal)
     let completed = false
@@ -189,9 +279,13 @@ async function start() {
       // 每次进入下一段转写时保留已完成的片段。取消后，旧任务不得再改写重试用的数据。
       if (p.transcribe && job.transcribedChunks?.length)
         partial = {
-          chunkStarts: job.chunkStarts?.slice(),
-          transcribedChunks: [...job.transcribedChunks],
-          timing: job.timing?.slice(),
+          range: p.range,
+          service: { ...asr },
+          data: {
+            chunkStarts: job.chunkStarts?.slice(),
+            transcribedChunks: [...job.transcribedChunks],
+            timing: job.timing?.slice(),
+          },
         }
       if (
         p.transcribe &&
@@ -201,7 +295,13 @@ async function start() {
       ) {
         completed = true
         partial = undefined
-        emit('transcribed', job.transcript)
+        emit('transcribed', {
+          transcript: job.transcript,
+          mediaRange: p.range,
+          timing: job.timing,
+          transcriptOffsets: job.transcriptOffsets,
+          chunkStarts: job.chunkStarts,
+        })
       }
     }
     await runJob(job, {
@@ -222,7 +322,7 @@ async function start() {
     const noFrames = p.type === '视频' && p.mode === '视觉收藏' && !job.frameTimes?.length
     if (noFrames || !job.draft?.body.trim()) throw new AppError('no_text', '没有可用的整理结果，请换一种整理方式。')
     succeeded = true
-    emit('result', job, p.type === '图片' ? '' : job.transcript || props.source.original)
+    emit('result', job, p.type === '图片' ? '' : (job.transcript ?? ''), file ?? undefined)
   } catch (e) {
     if (signal.aborted) return
     message.value = describeError(e).message
@@ -272,6 +372,37 @@ async function start() {
           </button>
         </div>
         <p role="status">{{ message || plan.help }}</p>
+        <div v-if="source.media" class="range-options">
+          <button v-press class="link" :aria-expanded="expanded" @click="toggleRange">
+            {{ expanded ? '收起' : range ? '调整片段' : '选择片段' }}
+          </button>
+          <template v-if="expanded">
+            <p v-if="!duration">正在读取原文件…</p>
+            <component
+              :is="source.type === '视频' ? 'video' : 'audio'"
+              v-if="previewUrl"
+              ref="player"
+              class="preview"
+              :src="previewUrl"
+              playsinline
+              preload="metadata"
+              @loadedmetadata="mediaReady"
+              @error="previewFailed"
+            />
+            <MediaRangeEditor
+              v-if="player && duration"
+              ref="editor"
+              v-model="range"
+              :player="player"
+              :url="previewUrl"
+              :duration="duration"
+              open
+              :active="visible"
+              :read-wave="readWave"
+              @invalid="invalid = $event"
+            />
+          </template>
+        </div>
         <div v-if="plan.offerFrames" class="extra-source">
           <label>
             分析视频画面
@@ -286,9 +417,21 @@ async function start() {
           </label>
           <p class="extra-text">{{ source.supplement }}</p>
         </div>
+        <label v-if="requestHint" class="organize-request">
+          <span
+            >{{ selected === '提取内容' && source.type !== '图片' ? '标题与分段要求' : '本次要求'
+            }}<span class="optional"> 选填</span></span
+          >
+          <textarea v-model="requests[selected]" rows="2" :maxlength="REQUEST_MAX" :placeholder="requestHint" />
+        </label>
         <footer>
           <p :class="{ issue: !!issue }" aria-live="polite">{{ issue || plan.hint }}</p>
-          <button v-press="'tactile'" class="primary" :disabled="empty" @click="start">
+          <button
+            v-press="'tactile'"
+            class="primary"
+            :disabled="empty || (expanded && (!duration || invalid))"
+            @click="start"
+          >
             {{ !empty && missing.length ? '去配置' : '开始整理' }}
           </button>
         </footer>
@@ -361,7 +504,8 @@ async function start() {
 .organize-pop {
   position: fixed;
   z-index: 30;
-  width: min(calc(11 * var(--h-dialog)), 95vw);
+  box-sizing: border-box;
+  width: min(calc(12 * var(--h-dialog)), 95vw);
   border-radius: var(--panel-radius);
   box-shadow: var(--shadow-pop);
   border: 1px solid var(--line);
@@ -406,6 +550,37 @@ async function start() {
 }
 .choices + p {
   margin-top: var(--sp-2);
+}
+.range-options,
+.organize-request {
+  display: grid;
+  gap: var(--sp-2);
+  margin-top: var(--sp-3);
+}
+.range-options .link {
+  justify-self: start;
+}
+.preview {
+  width: 100%;
+  max-height: calc(3 * var(--h-dialog));
+  border-radius: var(--radius-md);
+}
+.organize-request {
+  font-weight: var(--fw-label);
+}
+.organize-request .optional {
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+.organize-request textarea {
+  resize: none;
+  background: var(--card-muted);
+  color: var(--fg);
+  border: 0;
+  padding: var(--sp-2) var(--sp-3);
+  border-radius: var(--radius-md);
+  font-size: var(--fs-md);
+  line-height: 1.5;
 }
 .extra-source {
   margin-top: var(--sp-4);

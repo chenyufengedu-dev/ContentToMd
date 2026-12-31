@@ -1,4 +1,7 @@
 import { z } from 'zod'
+import { MediaRangeSchema } from './audio'
+import { TIMING } from './transcript'
+import { FRAME_LINKS } from './frameLinks'
 import { NoteDraftSchema, MODES, MEDIA_SOURCE } from './note'
 
 const rect = z.object({
@@ -23,6 +26,22 @@ const organizationSchema = z.object({
   sourceLink: z.string(),
   sourceCredit,
   original: z.string(),
+  // null 表示明确改回整段。没有此字段的旧副本继续沿用笔记范围。
+  mediaRange: MediaRangeSchema.nullish(),
+  timing: TIMING.optional(),
+  frameTimes: z.array(z.number().nonnegative()).optional(),
+  frameLinks: FRAME_LINKS.optional(),
+  frameParagraphs: z.array(z.object({ frame: z.number().int().positive(), text: z.string() })).optional(),
+  imageResults: z
+    .array(
+      z.object({
+        index: z.number().int().nonnegative(),
+        caption: z.string().optional(),
+        text: z.string().optional(),
+        autoCrop: rect.nullish(),
+      }),
+    )
+    .optional(),
   mediaSource: z.enum(MEDIA_SOURCE).optional(),
   imageOnly: z.boolean().optional(),
   applied: z.boolean(),
@@ -35,6 +54,7 @@ const organizationSchema = z.object({
           index: z.number().int().nonnegative(),
           width: z.number().positive().optional(),
           crop: rect.nullable(),
+          autoCrop: rect.nullish(),
         }),
       ),
       name: z.string().nullable(),

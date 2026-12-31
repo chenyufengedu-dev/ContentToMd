@@ -29,6 +29,7 @@ import {
   modeAvailable,
   preselectMode,
 } from '../core/note'
+import { REQUEST_MAX, requestPlaceholder } from '../core/organize'
 import { resolvePrompts } from '../core/defaultPrompts'
 import {
   COST_MISSED,
@@ -232,7 +233,6 @@ const source = ref('')
 /** 认出的分享文字：原文、平台、作者。“改回原文”时清掉 */
 const share = ref<(ShareInfo & { raw: string }) | null>(null)
 const requests = ref<Partial<Record<Job['mode'], string>>>({})
-const REQUEST_MAX = 500
 const errors = ref<string[]>([])
 const mode = ref<Mode>('要点提炼')
 const includeFrames = ref(false)
@@ -276,10 +276,7 @@ function chooseImportMode(type: SourceType, suggested = preselectMode(type, useP
   const preferred = manualMode.value
   importChosen.value = type === '文字' && isMarkdown.value && !preferred
   importManual.value = false
-  mode.value =
-    preferred && (preferred !== '提取内容' || type === '图片' || type === '视频') && modeAvailable(preferred, type)
-      ? preferred
-      : suggested
+  mode.value = preferred && modeAvailable(preferred, type) ? preferred : suggested
 }
 const dragging = ref(false)
 const fileInput = ref<HTMLInputElement>()
@@ -927,31 +924,16 @@ const request = computed({
   },
 })
 const transcriptOnly = computed(() => modeLabel.value === '提取内容' && kind.value !== '图片')
-const requestHint = computed(() => {
-  switch (modeLabel.value) {
-    case '导入笔记':
-      return isServiceConfigured(props.config.services.text) ? '保留笔记正文。例如：用项目名称作为标签' : ''
-    case '提取内容':
-      if (!transcriptOnly.value) return '例如：只提取表格中的文字，保留换行'
-      return isServiceConfigured(props.config.services.text) ? '保留完整转写。例如：按话题分段' : ''
-    case '原文精修':
-      if (kind.value === '图片' || kind.value === '文字') return '例如：保留原来的小标题和段落'
-      return '例如：保留说话语气，按话题分段'
-    case '视觉收藏':
-      return kind.value === '视频' && !useFrames.value
-        ? usePost.value
-          ? '例如：结合简介整理讲解中的具体步骤'
-          : '仅整理语音。例如：保留讲解中的具体步骤'
-        : '例如：重点描述画面中值得借鉴的细节'
-    default:
-      return '例如：重点整理可借鉴的方法，或用三句话总结'
-  }
-})
-const visibleModes = computed(() =>
-  MODES.filter((m) =>
-    m === '提取内容' ? kind.value === '图片' || kind.value === '视频' : !kind.value || modeAvailable(m, kind.value),
+const requestHint = computed(() =>
+  requestPlaceholder(
+    modeLabel.value,
+    kind.value,
+    isServiceConfigured(props.config.services.text),
+    useFrames.value,
+    usePost.value,
   ),
 )
+const visibleModes = computed(() => MODES.filter((m) => (kind.value ? modeAvailable(m, kind.value) : m !== '提取内容')))
 const modeSummary = computed(() => {
   const multiple = images.value.length > 1
   switch (modeLabel.value) {

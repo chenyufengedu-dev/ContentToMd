@@ -1,5 +1,5 @@
-import { rangeLabel, validRange, type MediaRange } from './audio'
-import { MODES, type Mode, type SourceType } from './note'
+import { rangeLabel, sameRange, validRange, type MediaRange } from './audio'
+import { MODES, type Mode, type NoteMode, type SourceType } from './note'
 import { newFrameJob, newImageJob, newJob, newTextJob, type Job } from './pipeline'
 import type { ServiceKind } from './config'
 import { fromMarkdown } from 'mdast-util-from-markdown'
@@ -24,11 +24,41 @@ export function savedSupplement(body: string) {
 export function mediaSize(bytes: number) {
   return bytes < 1024 ** 2 ? Math.ceil(bytes / 1024) + ' KB' : (bytes / 1024 ** 2).toFixed(1) + ' MB'
 }
+export const REQUEST_MAX = 500
+export function requestPlaceholder(
+  mode: NoteMode,
+  type: SourceType | null,
+  hasTextService: boolean,
+  frames: boolean,
+  post: boolean,
+) {
+  switch (mode) {
+    case '导入笔记':
+      return hasTextService ? '保留笔记正文。例如：用项目名称作为标签' : ''
+    case '提取内容':
+      if (type === '图片') return '例如：只提取表格中的文字，保留换行'
+      return hasTextService ? '保留完整转写。例如：按话题分段' : ''
+    case '原文精修':
+      if (type === '图片' || type === '文字') return '例如：保留原来的小标题和段落'
+      return '例如：保留说话语气，按话题分段'
+    case '视觉收藏':
+      return type === '视频' && !frames
+        ? post
+          ? '例如：结合简介整理讲解中的具体步骤'
+          : '仅整理语音。例如：保留讲解中的具体步骤'
+        : '例如：重点描述画面中值得借鉴的细节'
+    default:
+      return '例如：重点整理可借鉴的方法，或用三句话总结'
+  }
+}
+
+export type Speech = Pick<Job, 'mediaRange' | 'timing' | 'transcriptOffsets' | 'chunkStarts'> & { transcript: string }
 export interface OrganizeSource {
   type: SourceType
   local: boolean
   body: string
   original: string
+  cached?: Speech
   media: string
   /** 只有能从原图笔记明确识别出的补充文字才能供用户选择。 */
   supplement?: string
@@ -40,15 +70,17 @@ export function organizeModes(s: OrganizeSource): Mode[] {
   if (s.type === '图片') return s.images.length ? MODES : []
   if (s.type === '视频' || s.type === '音频') {
     if (!validRange(s.range) || (!s.media && !s.original.trim())) return []
-    return MODES.filter((m) =>
-      m === '视觉收藏' ? s.type === '视频' && !!s.media : m !== '提取内容' || s.type === '视频',
-    )
+    return MODES.filter((m) => m !== '视觉收藏' || (s.type === '视频' && !!s.media))
   }
   return s.local || s.original.trim() ? ['要点提炼', '原文精修'] : []
 }
 
 /** 界面的依据、所需服务和执行步骤从同一次选择派生，避免展示与实际外发不一致。 */
-export function organizePlan(s: OrganizeSource, mode: Mode, include: { frames?: boolean; text?: boolean } = {}) {
+export function organizePlan(
+  s: OrganizeSource,
+  mode: Mode,
+  include: { frames?: boolean; text?: boolean; range?: MediaRange } = {},
+) {
   const type = s.type
   const picture = type === '图片'
   const video = type === '视频'
@@ -58,9 +90,13 @@ export function organizePlan(s: OrganizeSource, mode: Mode, include: { frames?: 
   const offerText = (picture || spoken) && mode !== '提取内容' && !!s.supplement?.trim()
   const frames = visual || (offerFrames && !!include.frames)
   const speech = spoken && !visual
-  const transcribe = speech && !s.original.trim()
+  const range = 'range' in include ? include.range : s.range
+  const changed = !sameRange(range, s.range)
+  const cached = speech && sameRange(range, s.cached?.mediaRange) ? s.cached : undefined
+  const spokenText = cached?.transcript ?? (changed ? '' : s.original)
+  const transcribe = speech && !spokenText.trim()
   const media = frames || transcribe ? s.media : ''
-  const original = picture || visual ? '' : s.original || (spoken ? '' : s.local ? s.body : '')
+  const original = picture || visual ? '' : speech ? spokenText : s.original || (s.local ? s.body : '')
   const services: ServiceKind[] = []
   if (transcribe) services.push('asr')
   if (picture || frames) services.push('vision')
@@ -79,9 +115,13 @@ export function organizePlan(s: OrganizeSource, mode: Mode, include: { frames?: 
           ? '结合画面和补充文字，不发送声音'
           : '只分析画面，不发送声音'
         : transcribe
-          ? frames
-            ? '将转写语音并选取画面'
-            : '将调用语音转写服务'
+          ? changed && (s.original || s.cached)
+            ? frames
+              ? '范围已变，将重新转写并选取画面'
+              : '范围已变，将重新转写'
+            : frames
+              ? '将转写语音并选取画面'
+              : '将调用语音转写服务'
           : '复用已有转写稿，不重复转写'
   const help = picture
     ? {
@@ -104,7 +144,8 @@ export function organizePlan(s: OrganizeSource, mode: Mode, include: { frames?: 
     type,
     mode,
     media,
-    range: s.range,
+    range,
+    cached,
     images: s.images,
     original,
     frames,
@@ -113,7 +154,7 @@ export function organizePlan(s: OrganizeSource, mode: Mode, include: { frames?: 
     offerFrames,
     offerText,
     supplement,
-    hint: spoken && s.range ? rangeLabel(s.range) + '，' + hint : hint,
+    hint: spoken && range ? rangeLabel(range) + '，' + hint : hint,
     help,
   }
 }
@@ -132,6 +173,9 @@ export function organizeJob(p: OrganizePlan): Job {
   job.mediaRange = range
   if (!p.transcribe && mode !== '视觉收藏') {
     job.transcript = original
+    job.timing = p.cached?.timing
+    job.transcriptOffsets = p.cached?.transcriptOffsets
+    job.chunkStarts = p.cached?.chunkStarts
     // 保留正常的音视频步骤结构，只有视频单独取画面时才用纯画面任务。
     for (const step of job.steps) if (step.id !== 'organize') step.status = 'done'
   }

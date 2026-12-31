@@ -1,4 +1,4 @@
-import type { MediaRange } from './audio'
+import { sameRange, type MediaRange } from './audio'
 import { trimMarkdownEnd } from './markdownEnd'
 import { redactLocalPaths } from './modelPrivacy'
 import { FRAME_LINKS, type FrameLink } from './frameLinks'
@@ -39,8 +39,9 @@ export function preselectMode(type: SourceType, hasText = false): Mode {
   return '原文精修'
 }
 
-/** 视觉收藏整理的是画面，只有图片和视频能选；其余方式不限 */
+/** 提取内容需要图像或语音，视觉收藏还需要画面。 */
 export function modeAvailable(mode: Mode, type: SourceType): boolean {
+  if (mode === '提取内容') return type === '图片' || type === '视频' || type === '音频'
   return mode !== '视觉收藏' || type === '图片' || type === '视频'
 }
 
@@ -431,6 +432,7 @@ export interface OriginalNoteFields {
   video: string
   audio?: string
   transcript: string
+  mediaRange?: MediaRange
 }
 
 export const MEDIA_SOURCE = {
@@ -627,6 +629,12 @@ function patchFrontmatter(d: NoteDraft, m: NoteMeta): string | null {
   if (m.cover !== orig.cover) updates.push({ key: 'cover', line: `cover: ${q(m.cover)}`, addIfMissing: !!m.cover })
   if ((m.video ?? '') !== orig.video)
     updates.push({ key: 'video', line: `video: ${q(m.video ?? '')}`, addIfMissing: !!m.video })
+  if (!sameRange(m.mediaRange, orig.mediaRange))
+    updates.push({
+      key: 'contenttomd_range',
+      line: m.mediaRange ? rangeProperty(m.mediaRange) : '',
+      addIfMissing: !!m.mediaRange,
+    })
   if ((m.transcript ?? '') !== orig.transcript)
     updates.push({ key: 'transcript', line: `transcript: ${q(m.transcript ?? '')}`, addIfMissing: !!m.transcript })
 
@@ -732,6 +740,7 @@ export function titleFromText(text: string, fileName: string): string {
 
 /** YAML 里统一用 JSON 风格的双引号字符串，避免冒号、井号等特殊字符出错 */
 const q = (s: string) => JSON.stringify(s)
+const rangeProperty = (range: MediaRange) => `contenttomd_range: [${range.start}, ${range.end}]`
 const list = (xs: string[]) => `[${xs.map(q).join(', ')}]`
 
 /** 笔记里的一张图：path 是相对于笔记文件的位置，比如 ../附件/2026-10/xxx-1.png */
@@ -798,7 +807,7 @@ export function buildMarkdown(d: NoteDraft, m: NoteMeta, images: NoteImage[] = [
       ...(had('cover', !!m.cover) ? [`cover: ${q(m.cover)}`] : []),
       ...(m.transcript ? [`transcript: ${q(m.transcript)}`] : []),
       ...(m.audio ? [`contenttomd_audio: ${q(m.audio)}`] : []),
-      ...(m.mediaRange ? [`contenttomd_range: [${m.mediaRange.start}, ${m.mediaRange.end}]`] : []),
+      ...(m.mediaRange ? [rangeProperty(m.mediaRange)] : []),
       ...(m.video ? [`video: ${q(m.video)}`] : []),
       ...(had('schema') ? ['schema: 1'] : []),
       ...(extra ? [extra] : []),

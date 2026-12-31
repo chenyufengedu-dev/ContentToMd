@@ -227,3 +227,26 @@ it('恢复副本保存失败时只清掉这次新写的文件，以前存好的�
     vi.resetModules()
   }
 })
+
+it('恢复已插入正文的画面时仍能定位到原画面编号', async () => {
+  vi.resetModules()
+  let json = ''
+  const invoke = vi.fn(async (command: string, args?: { json: string }) => {
+    if (command === 'edit_recovery_media') return '/恢复'
+    if (command === 'write_attachment') return '图.png'
+    if (command === 'edit_recovery_write') json = args!.json
+    if (command === 'read_cover') return new Uint8Array([1]).buffer
+  })
+  vi.doMock('@tauri-apps/api/core', () => ({ isTauri: () => true, invoke }))
+  try {
+    const { saveEditRecovery, readEditRecoveryMedia } = await import('./tauri')
+    const record = { root: '/库', path: '其他/甲.md' } as Parameters<typeof saveEditRecovery>[0]
+    const file = new File(['图'], '图.png', { type: 'image/png' })
+    await saveEditRecovery(record, { attachments: [], frames: [], inlineImages: [{ src: 'inline:2', file, frame: 2 }] })
+    const media = await readEditRecoveryMedia(JSON.parse(json))
+    expect(media.inlineImages?.[0]).toMatchObject({ src: 'inline:2', frame: 2 })
+  } finally {
+    vi.doUnmock('@tauri-apps/api/core')
+    vi.resetModules()
+  }
+})

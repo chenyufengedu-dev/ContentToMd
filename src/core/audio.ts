@@ -226,7 +226,7 @@ const PAUSE = 0.4 * SAMPLE_RATE
 const sampleCount = (samples: Samples | Blob) => (samples instanceof Blob ? samples.size / 2 : samples.length)
 
 /** 原片秒数，含起点、不含终点。未指定时沿用整段。 */
-const MediaRangeSchema = z
+export const MediaRangeSchema = z
   .object({ start: z.number().nonnegative(), end: z.number() })
   .refine(({ start, end }) => end > start)
 export type MediaRange = z.infer<typeof MediaRangeSchema>

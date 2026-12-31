@@ -9,7 +9,7 @@ const SPAN = z.object({
   end: z.number().positive(),
 })
 type Span = z.infer<typeof SPAN>
-const TIMING = z.array(SPAN.extend({ words: z.array(SPAN).optional() }))
+export const TIMING = z.array(SPAN.extend({ words: z.array(SPAN).optional() }))
 export type Cue = z.infer<typeof TIMING>[number]
 export interface TranscriptRow extends Sentence {
   cue?: Cue

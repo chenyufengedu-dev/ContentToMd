@@ -495,10 +495,13 @@ it.each([
   expect(beforeClose).toHaveBeenCalledTimes(settingsSaved ? 1 : 0)
   expect(destroyWindow).not.toHaveBeenCalled()
 })
-it('隐私说明使用三句简明说明', async () => {
+it('隐私说明区分本地收藏和 AI 整理，列出发送范围、路径处理和密钥去向', async () => {
   const { root } = await mount()
   expect([...root.querySelectorAll('.privacy li')].map((li) => li.textContent)).toEqual([
-    '整理时会按需向你配置的服务发送材料、文件名、本次要求、分享文字、领域名称和已有标签，用于整理和分类。',
+    '本地收藏不会把素材发送给 AI 服务商。',
+    '整理时按需发送文字、音频、压缩图片或视频截图，以及文件名、分享文字、本次要求、领域和标签名称。',
+    '不会附带其他笔记的正文、收藏时的想法、文件路径、文件夹结构或设备信息。',
+    '发送前，文字中识别出的本机路径会替换为 local-file 或编号。图片和录音中的隐私信息请自行检查。',
     '软件没有自己的服务器，不收集任何使用数据。',
     '密钥只保存在本机的 Windows 凭据管理器里。',
   ])

@@ -1597,22 +1597,51 @@ it('视频提取只接受标题和分段要求，切回提炼仍保留原要求'
   expect(root.querySelector<HTMLTextAreaElement>('textarea[maxlength]')!.value).toBe('只写结论')
 })
 
-it('视频选提取内容时，只配了语音转写服务就能开始处理，不强制要求文字服务', async () => {
-  const { root, pick, config } = await mount()
-  config.services.text.apiKey = ''
+it.each(['演示.mp4', '采访.m4a'])(
+  '%s 选提取内容时，只配了语音转写服务就能开始处理，不强制要求文字服务',
+  async (name) => {
+    const { root, pick, config } = await mount()
+    config.services.text.apiKey = ''
+    config.services.asr.apiKey = 'asr-only'
+    pick(name)
+    await flush()
+    const extractBtn = [...root.querySelectorAll<HTMLButtonElement>('.mode')].find(
+      (b) => b.textContent?.trim() === '提取内容',
+    )
+    if (!extractBtn) throw new Error(name + ' 缺少提取内容按钮')
+    extractBtn.click()
+    await flush()
+    expect(root.querySelector('textarea')).toBeNull()
+    const button = root.querySelector<HTMLButtonElement>('.actions .primary')!
+    expect(button.textContent).toContain('开始处理')
+    expect(button.disabled).toBe(false)
+  },
+)
+
+it('提取录音时保留模式，换一段录音不会发送补充文字或画面', async () => {
+  const { root, config, pick } = await mount()
   config.services.asr.apiKey = 'asr-only'
-  pick('演示.mp4')
+  pick('采访.mp3')
   await flush()
-  const extractBtn = [...root.querySelectorAll<HTMLButtonElement>('.mode')].find(
-    (b) => b.textContent?.trim() === '提取内容',
-  )
-  if (!extractBtn) throw new Error('视频缺少提取内容按钮')
-  extractBtn.click()
+  clickButton(root, '提取内容')
   await flush()
-  expect(root.querySelector('textarea')).toBeNull()
-  const button = root.querySelector<HTMLButtonElement>('.actions .primary')!
-  expect(button.textContent).toContain('开始处理')
-  expect(button.disabled).toBe(false)
+  pick('会议.wav')
+  await flush()
+  expect(root.querySelector('.mode.on')?.textContent?.trim()).toBe('提取内容')
+  expect(root.querySelector('.modes')?.textContent).not.toContain('视觉收藏')
+  clickButton(root, '要点提炼')
+  await flush()
+  pasteText('不发送的会议说明')
+  await flush()
+  clickButton(root, '提取内容')
+  await flush()
+  startButton(root).click()
+  await vi.waitFor(() => expect(runJob).toHaveBeenCalledOnce())
+  const [job, context] = vi.mocked(runJob).mock.calls[0]
+  expect(job).toMatchObject({ type: '音频', mode: '提取内容', fileName: '会议.wav' })
+  expect(job.postDraft?.text).toBe('不发送的会议说明')
+  expect(job.supplement).toBe('')
+  expect(context.readVideoFrames).toBeUndefined()
 })
 
 it('导入笔记含本地图片时弹窗提示，点取消停留原页，点继续导入后开始处理', async () => {

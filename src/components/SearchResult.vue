@@ -61,7 +61,7 @@ const location = computed(() => {
   const h = hit.value
   if (!h) return ''
   const area = h.area === '摘要' ? '正文' : h.area
-  return h.image ? area + ' · 图 ' + h.image : area
+  return h.image ? area + '（图 ' + h.image + '）' : area
 })
 const excerpt = computed(() => {
   const h = hit.value

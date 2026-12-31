@@ -257,6 +257,15 @@ describe('buildMarkdown', () => {
     cover: '',
   }
 
+  it('后整理保存改选范围，再选完整音视频时移除原范围，保留第三方属性', () => {
+    const originalText = '---\ncontenttomd_range: [5, 15]\naliases: [讲座]\n---\n原稿'
+    const originalDraft = { ...draft, ...meta, video: '', transcript: '', mediaRange: { start: 5, end: 15 } }
+    const edit = { ...meta, originalText, originalDraft }
+    const md = buildMarkdown(draft, { ...edit, mediaRange: { start: 8, end: 10 } })
+    expect(md).toContain('contenttomd_range: [8, 10]')
+    expect(md).toContain('aliases: [讲座]')
+    expect(buildMarkdown(draft, edit)).not.toContain('contenttomd_range')
+  })
   it('应用 AI 结果只更新整理方式和原文，保留自定义字段与注释', () => {
     const originalText = '---\nmode: 本地收藏 # 整理方式\naliases: [讲座]\n---\n原稿'
     const md = buildMarkdown(draft, {
@@ -655,6 +664,13 @@ it('重名序号同时加进标题和全文，其他文件名不动', () => {
   expect(noteTitle('为什么?', '为什么-')).toBe('为什么?')
 })
 
+it('提取内容只适用于图像或语音，纯文字和文档不展示', () => {
+  expect(modeAvailable('提取内容', '音频')).toBe(true)
+  expect(modeAvailable('提取内容', '图片')).toBe(true)
+  expect(modeAvailable('提取内容', '视频')).toBe(true)
+  expect(modeAvailable('提取内容', '文字')).toBe(false)
+  expect(modeAvailable('提取内容', '文档')).toBe(false)
+})
 it('视觉收藏需要画面：纯文字、文档和音频不能选，图片和视频可以', () => {
   expect(modeAvailable('视觉收藏', '文字')).toBe(false)
   expect(modeAvailable('视觉收藏', '文档')).toBe(false)

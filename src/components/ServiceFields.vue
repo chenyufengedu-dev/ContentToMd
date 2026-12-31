@@ -1,6 +1,14 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { maskKey, SERVICE_LABELS, type Provider, type ServiceConfig, type ServiceKind } from '../core/config'
+import {
+  maskKey,
+  SERVICE_LABELS,
+  PROVIDERS,
+  PROVIDER_MODELS,
+  type Provider,
+  type ServiceConfig,
+  type ServiceKind,
+} from '../core/config'
 import type { useModelServices } from '../pages/useModelServices'
 import { Link2, RefreshCw, X } from './icons'
 import { vPress } from './pressFeedback'
@@ -10,9 +18,16 @@ import ServiceKeyLink from './ServiceKeyLink.vue'
 const props = defineProps<{
   k: ServiceKind
   service: ServiceConfig
+  onboarding?: boolean
   editor: ReturnType<typeof useModelServices>
-  providers: { value: Provider; label: string }[]
 }>()
+const providers = computed(() =>
+  Object.keys(PROVIDER_MODELS[props.k]).map((key) => {
+    // 选项来自服务商预设表。
+    const value = key as Provider
+    return { value, label: PROVIDERS[value].label }
+  }),
+)
 const row = computed(() => props.editor.state[props.k])
 const source = computed(() => props.editor.source(props.k))
 const name = computed(() => SERVICE_LABELS[props.k])
@@ -31,7 +46,7 @@ const attrs = { autocomplete: 'off', spellcheck: false, autocorrect: 'off', auto
 const valueOf = (event: Event) => (event.target instanceof HTMLInputElement ? event.target.value : '')
 </script>
 <template>
-  <div class="service-fields">
+  <div class="service-fields" :class="{ 'in-guide': onboarding }">
     <div class="fields" :class="{ paired: custom || tencent }">
       <div class="control">
         <span>服务商</span>
@@ -149,10 +164,10 @@ const valueOf = (event: Event) => (event.target instanceof HTMLInputElement ? ev
       在腾讯云开通录音文件识别极速版，再到「访问管理」的「API 密钥管理」创建 SecretId 和 SecretKey。
       <ServiceKeyLink :base-url="service.baseUrl" compact />
     </div>
-    <p v-if="hint" class="help" role="status">{{ hint }}</p>
+    <p v-if="hint && !(onboarding && tencent)" class="help" role="status">{{ hint }}</p>
     <template v-if="tencent">
-      <p v-if="row.gettingId" class="help" role="status">正在获取 AppID…</p>
-      <div v-else-if="row.idFailed" class="help">
+      <p v-if="row.gettingId && !onboarding" class="help" role="status">{{ editor.appIdHint() }}</p>
+      <div v-else-if="row.idFailed && !row.gettingId" class="help">
         当前密钥无法自动获取 AppID。<button v-press class="link" @click="editor.run(k, true)">重试</button>
         <div class="manual-id">
           <label for="manual-app-id">AppID</label>
@@ -169,19 +184,17 @@ const valueOf = (event: Event) => (event.target instanceof HTMLInputElement ? ev
           <span>请在腾讯云「账号信息」中复制 AppID，勿填账号 ID（UIN）。</span>
         </div>
       </div>
-      <p v-else class="help" role="status">
-        {{
-          !service.appId ? '测试连接或保存时自动获取 AppID。' : row.automatic ? '已自动获取 AppID。' : '已配置 AppID。'
-        }}
-      </p>
+      <p v-else-if="!onboarding" class="help" role="status">{{ editor.appIdHint() }}</p>
     </template>
   </div>
 </template>
 <style scoped src="./settingsInput.css"></style>
 <style scoped>
 .service-fields {
-  margin-bottom: var(--sp-3);
   container-type: inline-size;
+}
+.service-fields:not(.in-guide) {
+  margin-bottom: var(--sp-3);
 }
 .fields {
   display: grid;

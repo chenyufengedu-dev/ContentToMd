@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import ServiceConnection from '../components/ServiceConnection.vue'
+import ServiceFields from '../components/ServiceFields.vue'
+import { DEFAULT_ASR_HINT, useModelServices } from './useModelServices'
 import ServiceKeyLink from '../components/ServiceKeyLink.vue'
 import InfoTip from '../components/InfoTip.vue'
 import { computed, nextTick, onMounted, onBeforeUnmount, reactive, ref, watch } from 'vue'
@@ -75,6 +78,7 @@ const subfolder = ref('')
 const aiMode = ref<'recommended' | 'custom'>('recommended')
 const customKind = ref<ServiceKind>('text')
 const customTabs = ref<HTMLButtonElement[]>([])
+const customScroll = ref<HTMLElement>()
 const recommendedKey = ref('')
 const audioOpen = ref(false)
 const savedServices = defaultConfig().services
@@ -87,30 +91,34 @@ interface OnboardingService {
   message: string
   detail?: string
 }
-function newService(kind: ServiceKind, recommended: boolean): OnboardingService {
+function newService(kind: ServiceKind): OnboardingService {
   return {
     kind,
-    baseUrl: recommended ? savedServices[kind].baseUrl : '',
-    model: recommended ? savedServices[kind].model : '',
+    baseUrl: savedServices[kind].baseUrl,
+    model: savedServices[kind].model,
     apiKey: '',
     status: 'idle',
     message: '',
   }
 }
 const recommendedServices = reactive({
-  text: newService('text', true),
-  vision: newService('vision', true),
-  asr: newService('asr', true),
+  text: newService('text'),
+  vision: newService('vision'),
+  asr: newService('asr'),
 })
-const customServices = reactive({
-  text: newService('text', false),
-  vision: newService('vision', false),
-  asr: newService('asr', false),
-})
-const services = computed(() => (aiMode.value === 'recommended' ? recommendedServices : customServices))
-const currentCustom = computed(() => customServices[customKind.value])
+// 推荐配置的自动检测和自定义的手动测试互不借用密钥、地址或连接状态。
+const custom = reactive(defaultConfig())
+const editor = useModelServices(
+  custom,
+  computed(() => savedServices),
+)
+const sameVision = ref(false)
+const manualText = computed(() => editor.state.text.provider === 'custom')
 const followsText = computed(() => sameVision.value && customKind.value === 'vision')
-const allServices = [...Object.values(recommendedServices), ...Object.values(customServices)]
+const isCustom = computed(() => aiMode.value === 'custom')
+const status = (k: ServiceKind) => (isCustom.value ? editor.state[k].test : recommendedServices[k].status)
+const entered = (k: ServiceKind) =>
+  isCustom.value ? !!(custom.services[k].apiKey || custom.services[k].secretId) : !!recommendedServices[k].apiKey.trim()
 const recommendedState = computed(() => {
   const required = [recommendedServices.text, recommendedServices.vision]
   const failed = required.find((s) => s.status === 'fail')
@@ -125,22 +133,34 @@ const statusText = (s: OnboardingService) =>
 const vaults = ref<{ name: string; path: string }[]>([])
 const subfolderList = ref<string[]>([])
 const selectedVault = computed(() => vaults.value.find((v) => v.path === vault.value))
-const canFinish = computed(() =>
-  Object.values(services.value).every((s) => (s.kind === 'asr' && !s.apiKey.trim()) || s.status === 'ok'),
+const hasUntestedKey = computed(() => SERVICE_KINDS.some((k) => entered(k) && status(k) !== 'ok'))
+const canFinish = computed(
+  () =>
+    !hasUntestedKey.value &&
+    (isCustom.value
+      ? SERVICE_KINDS.some((k) => status(k) === 'ok')
+      : status('text') === 'ok' && status('vision') === 'ok'),
 )
-const isTesting = computed(() => Object.values(services.value).some((s) => s.status === 'testing'))
+const isTesting = computed(() =>
+  SERVICE_KINDS.some((k) => status(k) === 'testing' || (isCustom.value && editor.state[k].gettingId)),
+)
 const finalActionLabel = computed(() => (isTesting.value ? '正在连接…' : canFinish.value ? '开始使用' : '暂时跳过'))
-const hasUntestedKey = computed(() => Object.values(services.value).some((s) => !!s.apiKey.trim() && s.status !== 'ok'))
-/** 没连上的服务：原因和重试固定显示在底部按钮上方，不用往下滚动就能看到 */
+/** 失败原因固定显示在底部，滚动表单时仍能看见。 */
 const failure = computed(() => {
-  const list = Object.values(services.value)
-  const service =
-    list.find((s) => s === currentCustom.value && s.status === 'fail') ?? list.find((s) => s.status === 'fail')
-  if (!service) return undefined
-  // 推荐配置的文字和看图共用一把密钥，不用分开说
-  const name = SERVICE_LABELS[service.kind]
-  const plain = service.message.startsWith(name) || (aiMode.value === 'recommended' && service.kind !== 'asr')
-  return { message: plain ? service.message : `${name}：${service.message}`, detail: service.detail }
+  const kind =
+    isCustom.value && status(customKind.value) === 'fail'
+      ? customKind.value
+      : SERVICE_KINDS.find((k) => status(k) === 'fail')
+  if (!kind) return
+  const name = SERVICE_LABELS[kind]
+  const row = editor.state[kind]
+  const message = isCustom.value ? row.error || '无法自动获取 AppID。' : recommendedServices[kind].message
+  const plain = message.startsWith(name) || (!isCustom.value && kind !== 'asr')
+  return {
+    kind,
+    message: plain ? message : name + '：' + message,
+    detail: isCustom.value ? row.detail : recommendedServices[kind].detail,
+  }
 })
 const newFolder = ref(false)
 function onFolderCreated(name: string) {
@@ -178,7 +198,8 @@ const requests = new Map<OnboardingService, AbortController>()
 function cancelTests() {
   requests.forEach((controller) => controller.abort())
   requests.clear()
-  allServices.forEach((s) => {
+  for (const k of SERVICE_KINDS) editor.cancel(k)
+  Object.values(recommendedServices).forEach((s) => {
     if (s.status === 'testing') s.status = 'idle'
   })
 }
@@ -187,14 +208,7 @@ function scheduleTest(s: OnboardingService) {
   s.status = 'idle'
   s.message = ''
   s.detail = undefined
-  if (
-    !Object.values(services.value).includes(s) ||
-    step.value !== 2 ||
-    result.value ||
-    !s.apiKey.trim() ||
-    !s.model.trim() ||
-    !s.baseUrl.trim()
-  )
+  if (isCustom.value || step.value !== 2 || result.value || !s.apiKey.trim() || !s.model.trim() || !s.baseUrl.trim())
     return
   const controller = new AbortController()
   requests.set(s, controller)
@@ -214,7 +228,7 @@ function scheduleTest(s: OnboardingService) {
     } catch (error) {
       if (controller.signal.aborted) return
       s.status = 'fail'
-      const provider = aiMode.value === 'recommended' ? (s.kind === 'asr' ? '硅基流动' : 'DeepSeek') : undefined
+      const provider = s.kind === 'asr' ? '硅基流动' : 'DeepSeek'
       const described = describeError(error, provider)
       s.message = described.message
       s.detail = described.detail
@@ -222,7 +236,7 @@ function scheduleTest(s: OnboardingService) {
   }, 600)
   controller.signal.addEventListener('abort', () => clearTimeout(timer), { once: true })
 }
-allServices.forEach((s) =>
+Object.values(recommendedServices).forEach((s) =>
   watch(
     () => [s.baseUrl, s.model, s.apiKey],
     () => scheduleTest(s),
@@ -232,28 +246,60 @@ watch(recommendedKey, (key) => {
   recommendedServices.text.apiKey = key
   recommendedServices.vision.apiKey = key
 })
-/** 看图和文字用同一个服务时，三个框都跟着文字走 */
-const sameVision = ref(false)
+// 手填地址时保留原来的同服务选项。内置预设由「复用密钥」处理，可分别选不同模型。
 watch(
-  () => [sameVision.value, customServices.text.baseUrl, customServices.text.model, customServices.text.apiKey],
-  () => {
-    if (!sameVision.value) return
-    const { baseUrl, model, apiKey } = customServices.text
-    Object.assign(customServices.vision, { baseUrl, model, apiKey })
+  () => [
+    sameVision.value,
+    manualText.value,
+    custom.services.text.baseUrl,
+    custom.services.text.model,
+    custom.services.text.apiKey,
+    isCustom.value,
+    step.value,
+    saving.value,
+  ],
+  (_, __, cleanup) => {
+    if (!manualText.value) sameVision.value = false
+    if (!sameVision.value || !isCustom.value || step.value !== 2 || saving.value) return
+    const text = custom.services.text
+    editor.changeProvider('vision', 'custom')
+    editor.editAddress('vision', text.baseUrl)
+    editor.chooseModel('vision', text.model)
+    editor.editKey('vision', text.apiKey, false, true)
+    // 勾选同服务时沿用原来的双项自动测试，已完成或手动启动的不重复发请求。
+    const timer = window.setTimeout(() => {
+      for (const k of ['text', 'vision'] as const) if (status(k) === 'idle') void editor.run(k)
+    }, 600)
+    cleanup(() => window.clearTimeout(timer))
   },
 )
 function retryFailed() {
-  for (const service of Object.values(services.value)) if (service.status === 'fail') scheduleTest(service)
+  if (isCustom.value) {
+    if (failure.value) customKind.value = failure.value.kind
+    return
+  }
+  for (const service of Object.values(recommendedServices)) if (service.status === 'fail') scheduleTest(service)
 }
 function resumeTests() {
   cancelTests()
-  Object.values(services.value).forEach((s) => {
-    if (s.status !== 'ok') scheduleTest(s)
-  })
+  if (!isCustom.value)
+    Object.values(recommendedServices).forEach((s) => {
+      if (s.status !== 'ok') scheduleTest(s)
+    })
 }
-watch(aiMode, () => {
-  resumeTests()
+watch(aiMode, resumeTests)
+watch(customKind, (_, previous) => {
+  editor.state[previous].ask = false
 })
+// 分页只滚动字段区，测试按钮和费用确认始终可见。完成时露出回听能力或手填 AppID 的入口。
+watch(
+  () => editor.state.asr.test,
+  (status) => {
+    if (customKind.value !== 'asr' || !customScroll.value) return
+    if (status === 'ok' || status === 'fail') customScroll.value.scrollTop = customScroll.value.scrollHeight
+  },
+  { flush: 'post' },
+)
 watch(vault, async (path) => {
   subfolder.value = path && path === last?.vault ? last.subfolder : ''
   subfolderList.value = []
@@ -303,6 +349,15 @@ async function finish(skip = false) {
   cancelTests()
   try {
     const base = parseConfig(JSON.stringify(props.config))
+    // 在首次异步操作前只截取当前面板的已验证配置，包括腾讯云身份和实测的时间戳能力。
+    const prepared = isCustom.value ? editor.prepared() : undefined
+    for (const kind of SERVICE_KINDS) {
+      if (status(kind) !== 'ok') continue
+      const { baseUrl, model, apiKey } = recommendedServices[kind]
+      const service = prepared?.[kind] ?? { baseUrl, model, apiKey: apiKey.trim() }
+      if (service.keySource && status(service.keySource) !== 'ok') delete service.keySource
+      base.services[kind] = service
+    }
     const chosenVault = locationKind.value === 'obsidian' ? vault.value : ''
     base.vaultPath = chosenVault || (usingDefaultFolder.value ? await defaultCollectionFolder(true) : folder.value)
     base.vault = {
@@ -321,15 +376,6 @@ async function finish(skip = false) {
     }
     const collection = await inspectCollection(base)
     base.domains = collection.config.domains
-    for (const kind of SERVICE_KINDS) {
-      const service = services.value[kind]
-      if (skip && service.status !== 'ok') continue
-      base.services[kind] = {
-        baseUrl: service.baseUrl.trim(),
-        model: service.model.trim(),
-        apiKey: service.apiKey.trim(),
-      }
-    }
     await saveConfig(base)
     await saveOnboarding({ finished: true, celebrated: false })
     let welcomeFailure = ''
@@ -580,7 +626,7 @@ async function chooseVault(path: string) {
                   </div>
                 </div>
               </div>
-              <div v-else key="services" class="services">
+              <div v-else key="services" class="services" :inert="saving">
                 <header class="step-heading">
                   <h1 ref="heading" tabindex="-1">
                     {{ CONNECT_AI_TITLE }}<span class="optional-label">{{ OPTIONAL_LABEL }}</span>
@@ -612,7 +658,7 @@ async function chooseVault(path: string) {
                   </div>
                 </header>
                 <p class="subtitle">
-                  跳过也能收藏文字、图片和文档。<span class="cost">使用 AI 整理时，费用由服务商收取。</span>
+                  跳过也能本地收藏，包括音视频。<span class="cost">测试连接和使用 AI 时，费用由服务商收取。</span>
                 </p>
                 <Transition name="mode" mode="out-in">
                   <div
@@ -684,6 +730,7 @@ async function chooseVault(path: string) {
                           aria-label="音视频转写 API 密钥"
                           :aria-invalid="recommendedServices.asr.status === 'fail'"
                         />
+                        <p class="timing-hint">{{ DEFAULT_ASR_HINT }}</p>
                       </template>
                     </div>
                   </div>
@@ -691,7 +738,7 @@ async function chooseVault(path: string) {
                     v-else
                     id="ai-mode-panel"
                     key="custom"
-                    class="form-flow custom-panel"
+                    class="custom-panel"
                     role="tabpanel"
                     aria-labelledby="mode-custom"
                   >
@@ -710,71 +757,40 @@ async function chooseVault(path: string) {
                           @keydown="onCustomTabKey($event, i)"
                         >
                           {{ SERVICE_LABELS[kind] }}<span v-if="kind === 'asr'" class="optional">选填</span
-                          ><Check v-if="customServices[kind].status === 'ok'" :size="12" />
+                          ><Check v-if="editor.state[kind].test === 'ok'" :size="12" />
                         </button>
                       </div>
-                      <label class="same-service">
+                      <label v-if="manualText && customKind !== 'asr'" class="same-service">
                         <input v-model="sameVision" type="checkbox" />
                         <span>看图使用相同的服务</span>
                       </label>
                     </div>
                     <div
                       id="custom-fields"
-                      class="custom-fields"
+                      ref="customScroll"
+                      :key="customKind"
+                      class="custom-fields form-flow"
                       role="tabpanel"
                       :aria-labelledby="`purpose-${customKind}`"
                     >
-                      <label
-                        >接口地址<input
-                          v-model="currentCustom.baseUrl"
-                          type="url"
-                          autocomplete="off"
-                          spellcheck="false"
-                          autocorrect="off"
-                          autocapitalize="off"
-                          placeholder="https://…"
-                          :aria-label="`${SERVICE_LABELS[customKind]}接口地址`"
-                          :disabled="followsText"
-                      /></label>
-                      <label
-                        >模型名称<input
-                          v-model="currentCustom.model"
-                          autocomplete="off"
-                          spellcheck="false"
-                          autocorrect="off"
-                          autocapitalize="off"
-                          placeholder="填写模型名称"
-                          :aria-label="`${SERVICE_LABELS[customKind]}模型名称`"
-                          :disabled="followsText"
-                      /></label>
-                      <label
-                        >API 密钥<input
-                          v-model="currentCustom.apiKey"
-                          type="password"
-                          autocomplete="off"
-                          spellcheck="false"
-                          autocorrect="off"
-                          autocapitalize="off"
-                          placeholder="粘贴 API 密钥"
-                          :aria-label="`${SERVICE_LABELS[customKind]} API 密钥`"
-                          :disabled="followsText"
-                          :aria-invalid="currentCustom.status === 'fail'"
-                      /></label>
-                      <p
-                        v-show="currentCustom.status !== 'fail'"
-                        class="test-state"
-                        :class="currentCustom.status"
+                      <ServiceFields
+                        :k="customKind"
+                        :service="custom.services[customKind]"
+                        :editor="editor"
+                        :inert="followsText"
+                        onboarding
+                      />
+                    </div>
+                    <ServiceConnection :k="customKind" :editor="editor" :saving="saving" pinned>
+                      <span
+                        v-if="customKind === 'asr' && editor.state.asr.provider === 'tencent'"
+                        class="service-hint"
                         role="status"
                       >
-                        <span v-if="currentCustom.status === 'testing'" class="spinner" /><Check
-                          v-else-if="currentCustom.status === 'ok'"
-                          :size="14"
-                        />{{
-                          statusText(currentCustom) ||
-                          (currentCustom.status === 'idle' ? '填写完成后自动测试连接。' : '')
-                        }}
-                      </p>
-                    </div>
+                        <span>{{ editor.capability('asr') }}</span
+                        ><span>{{ editor.appIdHint(true) }}</span>
+                      </span>
+                    </ServiceConnection>
                   </div>
                 </Transition>
               </div>
@@ -786,7 +802,9 @@ async function chooseVault(path: string) {
           <p v-if="!result && step === 2 && failure" class="failure" role="alert">
             <span :title="failure.message">{{ failure.message }}</span>
             <CopyErrorButton v-if="failure.detail" :detail="failure.detail" />
-            <button v-press class="link" @click="retryFailed">重试</button>
+            <button v-if="!isCustom || customKind !== failure.kind" v-press class="link" @click="retryFailed">
+              {{ isCustom ? '查看' : '重试' }}
+            </button>
           </p>
           <button
             v-if="!result && step === 2"
@@ -1296,6 +1314,7 @@ h1 {
 }
 .audio-section .provider-heading {
   margin-top: var(--sp-1);
+  margin-bottom: var(--sp-1);
 }
 /* 将按压底色向两侧延伸，保留文字的左边缘。透明边框让点击范围略高于底色。 */
 .audio-toggle {
@@ -1347,12 +1366,29 @@ h1 {
 .audio-toggle[aria-expanded='true'] .audio-chevron {
   transform: rotate(180deg);
 }
+.custom-panel {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+}
+.custom-fields {
+  margin-bottom: var(--sp-1);
+}
+.service-hint {
+  flex: 1;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: var(--sp-1);
+}
 .capability-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
   border-bottom: 1px solid var(--line);
-  margin-bottom: var(--sp-4);
+  margin-bottom: var(--sp-2);
 }
 .capability-tabs {
   display: flex;
@@ -1389,8 +1425,10 @@ h1 {
 .capability-tabs svg {
   color: var(--ok);
 }
-.custom-fields .test-state {
-  padding-left: 72px;
+.timing-hint {
+  margin-top: var(--sp-1);
+  color: var(--muted);
+  font-size: var(--fs-sm);
 }
 .same-service {
   display: flex;
@@ -1488,16 +1526,6 @@ input:focus-visible {
   border-top-color: var(--accent);
   border-radius: var(--radius-pill);
   animation: spin 1s linear infinite;
-}
-.custom-fields {
-  display: grid;
-  gap: var(--sp-4);
-}
-.custom-fields label {
-  display: grid;
-  grid-template-columns: 72px minmax(0, 1fr);
-  align-items: center;
-  color: var(--muted);
 }
 .skip {
   position: absolute;

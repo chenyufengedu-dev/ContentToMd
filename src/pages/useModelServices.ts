@@ -21,6 +21,7 @@ import { describeError, isAppError } from '../core/errors'
 import { getTencentAppId, listModels, testService } from '../core/services'
 import { httpFetch } from '../shell/tauri'
 
+export const DEFAULT_ASR_HINT = '仅生成文字稿，没有时间戳。可拖动进度条回听。'
 const TIMING_HINTS = {
   word: '支持逐词时间戳。点击词语回听，播放时逐句跟随。',
   sentence: '支持逐句时间戳。点击句子回听，播放时逐句跟随。',
@@ -59,7 +60,7 @@ function initial(k: ServiceKind, s: ServiceConfig) {
 export function useModelServices(
   draft: Config,
   saved: ComputedRef<Config['services']>,
-  refreshPrice: (k: ServiceKind) => void,
+  refreshPrice?: (k: ServiceKind) => void,
 ) {
   const state = reactive({
     text: initial('text', draft.services.text),
@@ -111,7 +112,7 @@ export function useModelServices(
     if (v.timing) return TIMING_HINTS[v.timing]
     if ((isTencent(s) && s.model === '16k_zh') || (v.provider === 'openai' && s.model === 'whisper-1'))
       return TIMING_HINTS.word
-    if (isDefaultAsr(s)) return '仅生成文字稿，没有时间戳。可拖动进度条回听。'
+    if (isDefaultAsr(s)) return DEFAULT_ASR_HINT
     return '时间戳支持情况需根据实际转写结果确认。'
   }
   function source(k: ServiceKind) {
@@ -185,7 +186,7 @@ export function useModelServices(
     }
     draft.services[k] = next
     state[k] = { ...initial(k, next), provider: p }
-    refreshPrice(k)
+    refreshPrice?.(k)
     if (hasKey(k) && p !== 'custom' && p !== 'tencent') void load(k)
   }
   function editAddress(k: ServiceKind, value: string) {
@@ -309,6 +310,13 @@ export function useModelServices(
       }
     }
   }
+  function appIdHint(onboarding = false) {
+    const row = state.asr
+    if (row.gettingId) return '正在获取 AppID…'
+    if (row.idFailed) return ''
+    if (!draft.services.asr.appId) return onboarding ? '测试连接时自动获取 AppID。' : '测试连接或保存时自动获取 AppID。'
+    return row.automatic ? '已自动获取 AppID。' : '已配置 AppID。'
+  }
   function inputAppId(value: string) {
     draft.services.asr.appId = value.trim()
     invalidate('asr')
@@ -421,10 +429,12 @@ export function useModelServices(
     modelOptions,
     chooseModel,
     load,
+    appIdHint,
     inputAppId,
     manualTest,
     run,
     batch,
+    cancel,
     cancelBatch,
     paused,
     todo,

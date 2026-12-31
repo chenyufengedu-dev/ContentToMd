@@ -87,7 +87,19 @@ it('已有转写稿时不取音频，原视频缺失仍能按文字整理', () =
   ).toEqual(['organize'])
   expect(organizeJob(plan).transcript).toBe(video.original)
   expect(organizeModes({ ...video, original: '' })).toEqual([])
-  expect(organizeModes({ ...video, type: '音频' })).toEqual(['要点提炼', '原文精修'])
+  const audio = { ...video, type: '音频' as const }
+  expect(organizeModes(audio)).toEqual(['要点提炼', '原文精修', '提取内容'])
+  const extracted = organizePlan(audio, '提取内容')
+  expect(extracted.services).toEqual([])
+  expect(organizeJob(extracted).transcript).toBe(audio.original)
+})
+it('本地录音可提取原话，只要求语音转写，不附加手记', () => {
+  const audio: OrganizeSource = { ...source, type: '音频', media: '附件/录音.m4a', supplement: '手记' }
+  expect(organizeModes(audio)).toEqual(['要点提炼', '原文精修', '提取内容'])
+  const plan = organizePlan(audio, '提取内容', { frames: true, text: true })
+  expect(plan.services).toEqual(['asr'])
+  expect(plan.frames).toBe(false)
+  expect(organizeJob(plan).supplement).toBeUndefined()
 })
 it('本地路径只在发给模型时脱敏，原文对照和本地留档保留原始链接', () => {
   const body = '[说明](file:///Users/test/资料.pdf)'
@@ -99,4 +111,17 @@ it('重新整理不能把旧摘要当成原文，只有本地文字能用正文'
   expect(organizeModes({ ...t, local: false })).toEqual([])
   expect(organizeJob(organizePlan({ ...t, original: '原话' }, '原文精修')).transcript).toBe('原话')
   expect(organizeJob(organizePlan(t, '原文精修')).transcript).toBe(t.body)
+})
+it('范围变更不沿用旧时间戳，切回原范围复用原稿，重试可用同段缓存', () => {
+  const cached = { transcript: '全片的转写', timing: [{ from: 0, to: 5, start: 2, end: 3 }] }
+  const s = { ...source, original: '原片段的转写', cached }
+  const other = organizePlan(s, '要点提炼', { range: { start: 11, end: 24 } })
+  expect(other.transcribe).toBe(true)
+  expect(other.hint).toContain('重新转写')
+  expect(organizeJob(other).transcript).toBeUndefined()
+  expect(organizeJob(organizePlan(s, '要点提炼', { range: undefined }))).toMatchObject(cached)
+  const original = organizeJob(organizePlan(s, '要点提炼', { range: source.range }))
+  expect(original.transcript).toBe(s.original)
+  expect(original.timing).toBeUndefined()
+  expect(organizeJob(organizePlan(s, '视觉收藏', { range: undefined })).transcript).toBe('')
 })

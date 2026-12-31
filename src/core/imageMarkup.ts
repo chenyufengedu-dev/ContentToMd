@@ -70,8 +70,23 @@ export function rebaseImageHtml(html: string, rebase: (path: string) => string):
   return html.slice(0, src.startOffset) + `src="${encoded}"` + html.slice(src.endOffset)
 }
 
+function altAttribute(alt: string) {
+  const caption = alt.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+  return `alt="${caption}"`
+}
+
+/** 为已有的 Typora 图片补图注，保留原有的缩放比例和标题。 */
+export function addImageCaption(html: string, caption: string) {
+  if (readImageHtml(html)?.alt !== '') return html
+  const [image] = parseFragment(html, { sourceCodeLocationInfo: true }).childNodes.filter((node) => 'tagName' in node)
+  const alt = image?.sourceCodeLocation?.attrs?.alt
+  const attr = altAttribute(caption.replace(/\s+/g, ' ').trim())
+  return alt
+    ? html.slice(0, alt.startOffset) + attr + html.slice(alt.endOffset)
+    : html.replace(/<img/i, (tag) => tag + ' ' + attr)
+}
+
 export function sizedImageHtml(path: string, alt: string, width: number): string {
   const src = path.split('/').map(encodeURIComponent).join('/')
-  const caption = alt.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
-  return `<img src="${src}" alt="${caption}" width="${width}" />`
+  return `<img src="${src}" ${altAttribute(alt)} width="${width}" />`
 }

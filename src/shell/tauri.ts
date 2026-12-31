@@ -94,7 +94,8 @@ export const saveEditRecovery = (recovery: NoteRecovery, media?: RecoveryMedia) 
       const frames = []
       for (const { file, ...frame } of media.frames) frames.push({ ...frame, asset: await keep(file) })
       const inlineImages = []
-      for (const { src, file } of media.inlineImages ?? []) inlineImages.push({ src, asset: await keep(file) })
+      for (const { src, file, frame } of media.inlineImages ?? [])
+        inlineImages.push({ src, frame, asset: await keep(file) })
       await invoke<void>('edit_recovery_write', {
         root,
         path,
@@ -131,7 +132,8 @@ export async function readEditRecoveryMedia(record: NoteRecovery, signal?: Abort
   for (const { asset, ...frame } of record.frames ?? []) media.frames.push({ ...frame, file: await read(asset) })
   if (record.inlineImages?.length) {
     media.inlineImages = []
-    for (const { src, asset } of record.inlineImages) media.inlineImages.push({ src, file: await read(asset) })
+    for (const { src, asset, frame } of record.inlineImages)
+      media.inlineImages.push({ src, frame, file: await read(asset) })
   }
   recoveryFiles.set(JSON.stringify([record.root, record.path]), files)
   return media

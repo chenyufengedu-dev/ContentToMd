@@ -1409,6 +1409,32 @@ describe('视频画面', () => {
     expect(JSON.stringify(job)).not.toContain('base64')
   })
 
+  it('后整理复用转写时沿用实际切段位置标注画面参考时间', async () => {
+    const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
+    const context = ctx(fetch)
+    context.config.services.vision.apiKey = 'test'
+    context.readVideoFrames = async () => [{ time: 590, url: 'data:image/jpeg;base64,TEST' }]
+    const range = { start: 10, end: 1000 }
+    const cached = {
+      transcript: '第一段第二段',
+      mediaRange: range,
+      transcriptOffsets: [0, 3],
+      chunkStarts: [0, 573 * SAMPLE_RATE],
+    }
+    const job = organizeJob(
+      organizePlan(
+        { type: '视频', local: true, body: '', media: '示例.mp4', images: [], original: '', range, cached },
+        '要点提炼',
+        { frames: true },
+      ),
+    )
+    await runJob(job, context)
+    expect(calls).toMatchObject({ chat: 1, asr: 0 })
+    const body = JSON.stringify(calls.bodies[0])
+    expect(body).toContain('第 583 秒起')
+    expect(body).not.toContain('第 610 秒起')
+  })
+
   it('一次发送时间、画面和口播，任务只保留时间', async () => {
     const { fetch, calls } = fakeServices([chatOk(AI_RESULT)])
     const context = ctx(fetch)

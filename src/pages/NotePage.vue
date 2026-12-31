@@ -833,6 +833,7 @@ async function loadVersion(f: FileVersion, accept = () => !loading.signal.aborte
         video: f.video,
         audio: f.audio,
         mode: f.mode,
+        mediaRange: f.mediaRange,
         transcript: f.transcript,
       },
     },

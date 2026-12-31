@@ -20,7 +20,7 @@ const band = ref<HTMLElement>()
 const width = ref(0)
 const total = computed(() => Math.ceil(props.duration))
 const start = computed(() => range.value?.start ?? 0)
-const end = computed(() => Math.ceil(range.value?.end ?? props.duration))
+const end = computed(() => range.value?.end ?? total.value)
 const pos = ref(start.value)
 const muted = ref(props.player.muted)
 const playing = ref(false)
@@ -139,17 +139,18 @@ const fields = [
   { id: 'start', label: '开始' },
   { id: 'end', label: '结束' },
 ] as const
-const typed = ref({ start: cueTime(start.value), end: cueTime(end.value) })
+const fieldsFor = (a: number, b: number) => ({ start: cueTime(a), end: cueTime(Math.ceil(b)) })
+const typed = ref(fieldsFor(start.value, end.value))
 const error = ref<{ id: Edge; message: string }>()
 function sync() {
-  typed.value = { start: cueTime(start.value), end: cueTime(end.value) }
+  typed.value = fieldsFor(start.value, end.value)
   error.value = undefined
   emit('invalid', false)
 }
 function select(a: number, b: number, time: number) {
   range.value = a === 0 && b === total.value ? undefined : { start: a, end: Math.min(b, props.duration) }
   seek(time)
-  typed.value = { start: cueTime(a), end: cueTime(b) }
+  typed.value = fieldsFor(a, b)
   error.value = undefined
   emit('invalid', false)
 }
@@ -159,9 +160,16 @@ function parse(text: string) {
   const m = value.match(/^(\d+):([0-5]?\d)$/)
   return m ? Number(m[1]) * 60 + Number(m[2]) : NaN
 }
+// 旧笔记的边界可能带小数秒。只读预览和修改另一端都不能扩大发送范围。
+function inputRange() {
+  const shown = fieldsFor(start.value, end.value)
+  return {
+    start: typed.value.start === shown.start ? start.value : parse(typed.value.start),
+    end: typed.value.end === shown.end ? end.value : parse(typed.value.end),
+  }
+}
 function commit(show = true) {
-  const a = parse(typed.value.start),
-    b = parse(typed.value.end)
+  const { start: a, end: b } = inputRange()
   function fail(id: Edge, message: string) {
     error.value = show ? { id, message } : undefined
     emit('invalid', true)
@@ -198,8 +206,8 @@ const handles = computed(
 function move(id: Handle, value: number) {
   if (id === 'pos') return seek(clamp(value, start.value, end.value))
   const t = Math.round(value)
-  const a = id === 'start' ? clamp(t, 0, end.value - 1) : start.value
-  const b = id === 'end' ? clamp(t, start.value + 1, total.value) : end.value
+  const a = id === 'start' ? clamp(t, 0, Math.ceil(end.value) - 1) : start.value
+  const b = id === 'end' ? clamp(t, Math.floor(start.value) + 1, total.value) : end.value
   select(a, b, id === 'start' ? a : b)
 }
 function keydown(event: KeyboardEvent, id: Handle) {
@@ -256,8 +264,7 @@ function down(event: PointerEvent) {
   const handle = handles.value.find(
     (h) => h.id === (event.target as Element).closest<HTMLElement>('[data-handle]')?.dataset.handle,
   )
-  const a = parse(typed.value.start),
-    b = parse(typed.value.end)
+  const { start: a, end: b } = inputRange()
   const mode = handle?.id ?? (t < a ? 'start' : t > b ? 'end' : 'move')
   drag.value = {
     id: event.pointerId,
@@ -268,7 +275,7 @@ function down(event: PointerEvent) {
     a,
     b,
     pos: pos.value,
-    offset: handle ? Math.min(props.duration, handle.id === 'pos' ? pos.value : parse(typed.value[handle.id])) - t : 0,
+    offset: handle ? Math.min(props.duration, handle.id === 'pos' ? pos.value : handle.id === 'start' ? a : b) - t : 0,
     moved: false,
   }
   band.value.setPointerCapture(event.pointerId)
@@ -310,7 +317,7 @@ function cancelDrag() {
 }
 
 watch(
-  () => props.open && props.active,
+  () => props.open && props.active && band.value,
   (visible, _, cleanup) => {
     if (!visible || !band.value) return
     const el = band.value

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 import { createApp, h, nextTick, type App } from 'vue'
 import OnboardingPage from './OnboardingPage.vue'
 import { defaultConfig, type Config } from '../core/config'
@@ -16,7 +16,7 @@ import {
   ensureSubfolder,
   type OnboardingProgress,
 } from '../shell/tauri'
-import { testService } from '../core/services'
+import { testService, listModels, getTencentAppId } from '../core/services'
 import { AppError } from '../core/errors'
 import { toast } from '../components/useToast'
 
@@ -37,7 +37,11 @@ vi.mock('../shell/tauri', () => ({
   openLink: vi.fn(),
   guardClose: vi.fn().mockResolvedValue(() => {}),
 }))
-vi.mock('../core/services', () => ({ testService: vi.fn().mockResolvedValue(undefined) }))
+vi.mock('../core/services', () => ({
+  testService: vi.fn().mockResolvedValue(undefined),
+  listModels: vi.fn().mockResolvedValue(['qwen-plus', 'qwen-vl-plus']),
+  getTencentAppId: vi.fn().mockResolvedValue('1250000072'),
+}))
 vi.mock('../components/useToast', () => ({ toast: vi.fn() }))
 vi.mock('../components/OnboardingBrand.vue', () => ({ default: { template: '<span>品牌动画</span>' } }))
 
@@ -101,7 +105,7 @@ it('三步引导说明可直接收藏，配置 AI 可跳过且费用由服务商
   expectStep('连接 AI（选填）')
   expect(document.querySelector('h1')?.textContent).toBe('连接 AI（选填）')
   expect(document.querySelector('.services .subtitle')?.textContent?.trim()).toBe(
-    '跳过也能收藏文字、图片和文档。使用 AI 整理时，费用由服务商收取。',
+    '跳过也能本地收藏，包括音视频。测试连接和使用 AI 时，费用由服务商收取。',
   )
   expect(document.querySelector('.finish-action')?.textContent?.trim()).toBe('暂时跳过')
   expect(testService).not.toHaveBeenCalled()
@@ -174,6 +178,7 @@ it('展开转写才显示对应的申请入口，收起再展开保留密钥和�
   toggle.click()
   await settle()
   expect(field('音视频转写 API 密钥').value).toBe('example-asr')
+  expect(document.body.textContent).toContain('没有时间戳')
   expect(field('DeepSeek API 密钥').value).toBe('')
 })
 
@@ -189,11 +194,13 @@ it('未选目录直接跳过使用默认目录，仍写欢迎笔记，不保存�
   expect(writeNote).toHaveBeenCalledTimes(1)
   const content = vi.mocked(writeNote).mock.calls[0][3]
   expect(content).toMatch(/^mode: 本地收藏$/m)
-  expect(content).toMatch(/「新增」.*粘贴[\s\S]*「AI 整理」.*「下一步」.*「继续收藏」[\s\S]*「保存」/)
+  expect(content).toMatch(/「新增」.*粘贴[\s\S]*「AI 整理」.*「下一步」.*「继续收藏」[\s\S]*「保存到收藏库」/)
+  expect(content).toMatch(/完整的音频或视频.*附件.*暂不转写/)
+  expect(content).toMatch(/「收藏库」.*「AI 整理」.*「开始整理」.*「应用整理结果」.*「保存修改」/)
   expect(content).toContain('本地收藏不产生 AI 服务费用')
   expect(content).toMatch(/本地收藏.*原图/)
   expect(content).toMatch(/视觉收藏.*手动截取.*结合视频画面整理/)
-  expect(content).toMatch(/提取内容.*图片.*文字.*视频/)
+  expect(content).toMatch(/提取内容.*图片.*文字.*录音.*视频.*完整转写稿/)
   expect(content).toMatch(/导入笔记.*Markdown.*正文.*标签/)
 })
 
@@ -383,7 +390,7 @@ it.each([
   }
 })
 
-it('引导页自定义服务的接口地址、模型名称和密钥关闭自动更正与自动大写', async () => {
+async function customPage() {
   await click('开始')
   await vi.advanceTimersByTimeAsync(40)
   await click('下一步')
@@ -391,9 +398,36 @@ it('引导页自定义服务的接口地址、模型名称和密钥关闭自动�
   await click('自定义')
   await vi.advanceTimersByTimeAsync(300)
   await settle()
-  const address = document.querySelector<HTMLInputElement>('input[aria-label$="接口地址"]')!
-  const model = document.querySelector<HTMLInputElement>('input[aria-label$="模型名称"]')!
-  const key = document.querySelector<HTMLInputElement>('input[aria-label$="API 密钥"]')!
+  if (!Element.prototype.scrollIntoView) {
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
+    onTestFinished(() => {
+      Reflect.deleteProperty(Element.prototype, 'scrollIntoView')
+    })
+  }
+}
+async function choose(label: string, option: string) {
+  await click(label)
+  const item = [...document.querySelectorAll<HTMLElement>('[role=option]')].find(
+    (el) => el.textContent?.trim() === option,
+  )
+  if (!item) throw new Error('没有选项' + option)
+  item.click()
+  await settle()
+}
+const customField = (name: string) =>
+  document.querySelector<HTMLInputElement>(`.custom-fields input[data-field="${name}"]`)!
+async function typeCustom(name: string, value: string) {
+  const input = customField(name)
+  input.value = value
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+  await settle()
+}
+it('引导页自定义服务的接口地址、模型名称和密钥关闭自动更正与自动大写', async () => {
+  await customPage()
+  await choose('文字整理服务商', '自定义')
+  const address = customField('address')
+  const model = customField('model')
+  const key = customField('key')
   for (const input of [address, model, key]) {
     expect(input.getAttribute('spellcheck')).toBe('false')
     expect(input.getAttribute('autocorrect')).toBe('off')
@@ -435,28 +469,25 @@ it('没连上时，原因和重试在滚动区外、按钮上方；跳过是不�
 })
 
 it('自定义服务勾选后，看图跟着文字走，只填一份就能完成', async () => {
-  await click('开始')
-  await vi.advanceTimersByTimeAsync(40)
-  await click('下一步')
-  await vi.advanceTimersByTimeAsync(40)
-  await click('自定义')
-  await vi.advanceTimersByTimeAsync(300)
-  await settle()
+  await customPage()
+  await choose('文字整理服务商', '自定义')
   const same = document.querySelector<HTMLInputElement>('.same-service input')!
   same.checked = true
   same.dispatchEvent(new Event('change', { bubbles: true }))
-  const text = document.querySelector('[id=purpose-text]')!.textContent!.trim()
-  await fill(`${text}接口地址`, 'https://example.com/v1')
-  await fill(`${text}模型名称`, 'some-model')
-  await fill(`${text} API 密钥`, 'example-key')
+  await typeCustom('address', 'https://example.com/v1')
+  await typeCustom('model', 'some-model')
+  await typeCustom('key', 'example-key')
   await vi.advanceTimersByTimeAsync(650)
   await settle()
   expect(vi.mocked(testService).mock.calls.map(([kind]) => kind)).toEqual(['text', 'vision'])
   document.querySelector<HTMLButtonElement>('#purpose-vision')!.click()
   await settle()
-  expect([...document.querySelectorAll<HTMLInputElement>('.custom-fields label input')].map((i) => i.disabled)).toEqual(
-    [true, true, true],
-  )
+  expect(document.querySelector('.custom-fields .service-fields')?.hasAttribute('inert')).toBe(true)
+  expect([...document.querySelectorAll<HTMLInputElement>('.custom-fields input')].map((i) => i.value)).toEqual([
+    'https://example.com/v1',
+    'example-key',
+    'some-model',
+  ])
   await click('开始使用')
   const { services } = vi.mocked(saveConfig).mock.calls[0][0]
   expect(services.vision).toMatchObject({
@@ -505,4 +536,135 @@ it('中途关掉再打开，从原来那一步继续，已选的仓库和文件�
     vi.mocked(listObsidianVaults).mockResolvedValue([])
     vi.mocked(listSubfolders).mockResolvedValue([])
   }
+})
+
+it('自定义使用预设的模型列表，共用密钥通过两项测试后才启用，保存不重复验证', async () => {
+  await customPage()
+  await choose('文字整理服务商', '通义千问')
+  await typeCustom('key', 'example-qwen')
+  await vi.advanceTimersByTimeAsync(660)
+  expect(listModels).toHaveBeenCalledTimes(1)
+  await choose('文字整理模型', 'qwen-plus')
+  await click('测试连接')
+  await click('看图理解')
+  await choose('看图理解服务商', '通义千问')
+  await click('复用密钥')
+  await choose('看图理解模型', 'qwen-vl-plus')
+  await click('测试连接')
+  await click('开始使用')
+  const { services } = vi.mocked(saveConfig).mock.calls[0][0]
+  expect(services.text).toMatchObject({ model: 'qwen-plus', apiKey: 'example-qwen' })
+  expect(services.vision).toMatchObject({ model: 'qwen-vl-plus', apiKey: 'example-qwen', keySource: 'text' })
+  expect(vi.mocked(testService).mock.calls.map(([kind]) => kind)).toEqual(['text', 'vision'])
+})
+it('引导切换服务商会清空显示的旧密钥并取消测试，不保存未验证的替代密钥', async () => {
+  await customPage()
+  let complete!: () => void
+  vi.mocked(testService).mockReturnValueOnce(new Promise<void>((resolve) => (complete = resolve)))
+  await typeCustom('key', 'example-first')
+  await click('测试连接')
+  const signal = vi.mocked(testService).mock.calls[0][3]
+  await choose('文字整理服务商', '通义千问')
+  expect(signal?.aborted).toBe(true)
+  expect(customField('key').value).toBe('')
+  await typeCustom('key', 'example-second')
+  complete()
+  await settle()
+  await click('暂时跳过')
+  await click('跳过并进入')
+  expect(vi.mocked(saveConfig).mock.calls[0][0].services.text.apiKey).toBe('')
+  expect(testService).toHaveBeenCalledTimes(1)
+})
+it('引导中腾讯云先确认样音再查 AppID，保留服务返回的时间戳能力和密钥，切换引擎后重新测试', async () => {
+  await customPage()
+  await click('语音转写选填')
+  await choose('语音转写服务商', '腾讯云')
+  await typeCustom('secretId', 'example-id')
+  await typeCustom('key', 'example-secret')
+  await vi.advanceTimersByTimeAsync(700)
+  await click('测试连接')
+  expect(document.body.textContent).toContain('示例语音')
+  expect(getTencentAppId).not.toHaveBeenCalled()
+  expect(testService).not.toHaveBeenCalled()
+  vi.mocked(testService).mockImplementationOnce(async (_k, _s, _f, _c, detected) => detected?.('sentence'))
+  await click('继续测试')
+  expect(document.body.textContent).toContain('已自动获取 AppID')
+  expect(document.body.textContent).toContain('支持逐句时间戳')
+  await choose('语音转写模型', '粤语（16k_yue）')
+  expect(document.body.textContent).not.toContain('支持逐句时间戳')
+  await click('测试连接')
+  vi.mocked(testService).mockImplementationOnce(async (_k, _s, _f, _c, detected) => detected?.('text'))
+  await click('继续测试')
+  expect(document.body.textContent).toContain('本次只返回文字稿')
+  await click('开始使用')
+  const saved = vi.mocked(saveConfig).mock.calls[0][0].services
+  expect(saved.asr).toMatchObject({
+    appId: '1250000072',
+    secretId: 'example-id',
+    apiKey: 'example-secret',
+    timing: 'text',
+    model: '16k_yue',
+  })
+  expect(getTencentAppId).toHaveBeenCalledTimes(1)
+  expect(testService).toHaveBeenCalledTimes(2)
+})
+
+it('腾讯云自动获取失败时可以手填 AppID，取消费用确认不发转写，手填后只发一次', async () => {
+  await customPage()
+  await click('语音转写选填')
+  await choose('语音转写服务商', '腾讯云')
+  await typeCustom('secretId', 'example-test-id')
+  await typeCustom('key', 'example-test-token')
+  vi.mocked(getTencentAppId).mockRejectedValueOnce(new AppError('forbidden', '权限不足'))
+  await click('测试连接')
+  await click('继续测试')
+  expect(testService).not.toHaveBeenCalled()
+  expect(document.querySelector('.failure')?.textContent).toContain('无法自动获取 AppID')
+  await typeCustom('appId', '1250000073')
+  await click('测试连接')
+  await click('取消')
+  expect(testService).not.toHaveBeenCalled()
+  await click('测试连接')
+  await click('继续测试')
+  await click('开始使用')
+  expect(vi.mocked(saveConfig).mock.calls[0][0].services.asr.appId).toBe('1250000073')
+  expect(testService).toHaveBeenCalledTimes(1)
+  expect(getTencentAppId).toHaveBeenCalledTimes(1)
+})
+it('共用密钥的服务独立验证，跳过失败项后保留成功项，不保留已失效的复用关系', async () => {
+  await customPage()
+  await typeCustom('key', 'example-text-key')
+  await click('看图理解')
+  await click('复用密钥')
+  await click('测试连接')
+  await click('暂时跳过')
+  await click('跳过并进入')
+  const { text, vision } = vi.mocked(saveConfig).mock.calls[0][0].services
+  expect(text.apiKey).toBe('')
+  expect(vision.apiKey).toBe('example-text-key')
+  expect(vision.keySource).toBeUndefined()
+})
+it('离开自定义配置后，潜在的自动取模型和迟到的 AppID 请求不会继续发起转写或进入推荐配置', async () => {
+  await customPage()
+  await typeCustom('key', 'example-text-key')
+  await click('语音转写选填')
+  await choose('语音转写服务商', '腾讯云')
+  await typeCustom('secretId', 'example-id')
+  await typeCustom('key', 'example-token')
+  let resolve!: (v: string) => void
+  vi.mocked(getTencentAppId).mockReturnValueOnce(new Promise<string>((r) => (resolve = r)))
+  await click('测试连接')
+  await click('继续测试')
+  const signal = vi.mocked(getTencentAppId).mock.calls[0][2]
+  await click('推荐配置')
+  resolve('1250000074')
+  await vi.advanceTimersByTimeAsync(710)
+  expect(signal?.aborted).toBe(true)
+  expect(testService).not.toHaveBeenCalled()
+  expect(listModels).not.toHaveBeenCalled()
+  await click('暂时跳过')
+  const { asr, text } = vi.mocked(saveConfig).mock.calls[0][0].services
+  expect(asr.appId).toBeUndefined()
+  expect(asr.apiKey).toBe('')
+  expect(text.apiKey).toBe('')
 })
