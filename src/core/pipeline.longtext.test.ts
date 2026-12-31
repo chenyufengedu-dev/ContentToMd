@@ -144,6 +144,36 @@ describe('长文的整理', () => {
     expect(job.transcript).toBe(input)
   })
 
+  it.each(['', '保留操作顺序'])('长文汇总只用编号，最终标题和各段标签在本地还原，要求为「%s」', async (request) => {
+    const source =
+      '编辑 ~/.zshrc。' + para('甲') + '\n' + para('乙') + '\n' + para('丙') + '\n' + para('丁') + '运行 ./setup.sh。'
+    const job = newTextJob('教程.txt', source, '原文精修')
+    job.request = request
+    const sent: string[] = []
+    await runJob(
+      job,
+      ctx(async (_, init) => {
+        const message = JSON.parse(String(init?.body)).messages[1].content
+        sent.push(message)
+        const part = /第 (\d+)\/\d+ 段/.exec(message)
+        if (!part) return reply({ title: '配置 ⟦path1⟧', summary: '再运行 ⟦path2⟧' })
+        const token = '⟦path' + part[1] + '⟧'
+        return reply({ ...AI_RESULT, title: token, tags: [token], keywords: [token], body: token + filler(1) })
+      }),
+    )
+    expect(sent).toHaveLength(3)
+    expect(sent.join('')).not.toMatch(/zshrc|setup\.sh/)
+    expect(sent[2]).toContain('⟦path1⟧')
+    expect(sent[2]).toContain('⟦path2⟧')
+    expect(job.draft).toMatchObject({
+      title: '配置 ~/.zshrc',
+      summary: '再运行 ./setup.sh',
+      tags: ['~/.zshrc', './setup.sh'],
+      keywords: ['~/.zshrc', './setup.sh'],
+      body: '~/.zshrc' + filler(1) + '\n\n./setup.sh' + filler(1),
+    })
+  })
+
   it('汇总补充原句时保留跨行否定，排除以数字开头的本机路径', async () => {
     const { fetch, outlines } = chunkFetch((n) => filler(n))
     const input = '北门不\n取消夜间值班。最终决定保存到 D:/2026年/12月/28日工资表.xlsx。'

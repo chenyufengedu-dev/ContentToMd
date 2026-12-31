@@ -1,25 +1,41 @@
+import type { NoteDraft } from './note'
+
 // 先跳过完整网址，避免把其中的 /Users/ 等当成本机目录。裸斜杠只认常见的根目录。
 const START =
   /((?:https?|ftps?):\/\/[^\s<>"“”‘’\x60，。！？；、]+)|file:[\\/]+|(?<![a-z0-9])[a-z]:[\\/]|\\\\(?=[^\\\s])|(?:~|\.\.?)[\\/]|(?<![\w./\\-])\/(?:Users|Volumes|private|home|root|tmp|var|mnt|media|storage|opt|Applications|Library|System|usr|etc)\//gi
 const QUOTES: Record<string, string> = { '"': '"', "'": "'", '“': '”', '‘': '’', '\x60': '\x60' }
 const WORD =
-  /(?:[^\s<>"“”‘’\x60，。！？；：、（）【】《》()[\],;!?|]|\([^()\r\n]*\)|（[^（）\r\n]*）|\[[^\]\r\n]*\]|【[^】\r\n]*】)+/y
+  /(?:\\[ \t]|[^\s<>"“”‘’\x60，。！？；：、（）【】《》()[\],;!?|]|\([^()\r\n]*\)|（[^（）\r\n]*）|\[[^\]\r\n]*\]|【[^】\r\n]*】)+/y
 
 function pathEnd(text: string, index: number, start: number) {
   const close = QUOTES[text[index - 1]]
   if (close) {
     const end = text.indexOf(close, start)
     if (end >= 0 && !/[\r\n]/.test(text.slice(start, end))) {
-      // 引号也可能包住整句。只在文件扩展名能确定边界时提前停止，带空格的文件名仍整体隐藏。
+      // 行内命令的选项不属于可执行文件名。后面的参数仍按正常路径规则逐个检查。
       const quoted = text.slice(start, end)
+      if (close === '\x60') {
+        const command = /^\S+(?=\s+--?[a-z][\w-]*(?:[=\s]|$))/i.exec(quoted)
+        if (command) return start + command[0].length
+      }
+      // 引号可能包住整句。先找最后一个扩展名，避免露出“合同.pdf 备份版.docx”的后半截。
       const firstClause = quoted.split(/[，。；！？、]/, 1)[0]
-      const extensions = firstClause.matchAll(/\.[a-z][a-z0-9]{0,9}(?=\s|$)/gi)
+      // 文件夹名里也能有逗号。后面仍有路径层级时不在标点处拆开，日期中的斜杠除外。
+      if (/\\|(?<!\d)\/|\/(?!\d)|\.[a-z]\w{0,9}$/i.test(quoted.slice(firstClause.length))) return end
+      const extensions = firstClause.matchAll(/\.[a-z][a-z0-9]{0,9}(?=\s|$|[\u3400-\u9fff])/gi)
       let offset = 0
       for (const match of extensions) offset = match.index + match[0].length
       if (offset) {
         const rest = quoted.slice(offset)
-        if (!/[\\/]/.test(firstClause.slice(offset)) && /[，。；！？、.!?]|^\s+[a-z]+\s+\S+/i.test(rest))
+        if (
+          !/[\\/]/.test(firstClause.slice(offset)) &&
+          /[，。；！？、.!?]|^\s+[a-z]+\s+\S+|^(?:已|将|请|需|应|被|未)[\u3400-\u9fff]/i.test(rest)
+        )
           return start + offset
+      } else {
+        // 目录名可以含空格，只有后面明显是句子时才提前结束。
+        const boundary = firstClause.search(/\s+(?=[里中内下](?:有|没|找|不|已|还|存|可|需|请))/)
+        if (boundary > 0 && !/[\\/]/.test(firstClause.slice(boundary))) return start + boundary
       }
       return end
     }
@@ -77,9 +93,20 @@ export function protectExamples(text: string) {
     if (reserved || !/^(?:\.\.?\/|~\/\.|\/(?:etc|usr|var|tmp|opt)\/)[\w./+-]+$/.test(path)) return 'local-file'
     return '⟦path' + paths.push(path) + '⟧'
   })
+  const restore = (value: string) => value.replace(EXAMPLE, (token, n) => paths[Number(n) - 1] ?? token)
   return {
     material,
-    restore: (body: string) =>
-      paths.length ? body.replace(EXAMPLE, (token, n) => paths[Number(n) - 1] ?? token) : body,
+    // 分段结果还要交给模型汇总，只在最终交给编辑器时还原，避免改动续做缓存。
+    restoreDraft(draft: NoteDraft): NoteDraft {
+      if (!paths.length) return draft
+      return {
+        ...draft,
+        title: restore(draft.title),
+        summary: restore(draft.summary),
+        body: restore(draft.body),
+        tags: [...new Set(draft.tags.map(restore))],
+        keywords: [...new Set(draft.keywords.map(restore))],
+      }
+    },
   }
 }

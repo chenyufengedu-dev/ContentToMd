@@ -114,6 +114,26 @@ it('引号包住整句话时保留决定，也不能泄露带空格的目录和�
   expect(modelText('“/Users/A/测试.pdf，预算改至12/28执行。”')).toBe('“local-file，预算改至12/28执行。”')
 })
 
+it('中文引号中的文件名和目录只隐藏路径，保留紧跟的结论和期限', () => {
+  expect(modelText('他说：“~/桌面/旧方案.pdf已经作废，预算降到 50 万。”')).toBe(
+    '他说：“local-file已经作废，预算降到 50 万。”',
+  )
+  expect(modelText('“~/Downloads 里没有那份合同，周五前必须补交。”')).toBe(
+    '“local-file 里没有那份合同，周五前必须补交。”',
+  )
+  expect(modelText('“C:\\My Files\\项目 A\\清单.xlsx已批准”')).toBe('“local-file已批准”')
+  expect(modelText('“~/工作 资料/客户 名单”与“~/目录/合同.pdf备份版.docx”')).toBe('“local-file”与“local-file”')
+  expect(modelText('`/Users/Test/Project Alpha/内部 资料`')).toBe('`local-file`')
+})
+
+it('引号中的文件名带逗号、扩展名或转义空格时不外发后半段', () => {
+  expect(modelText('“/Users/A/项目 内部资料，客户名单/预算.xlsx”')).toBe('“local-file”')
+  expect(modelText('“C:\\My Files\\财务 内部，审计\\工资表.xlsx”')).toBe('“local-file”')
+  expect(modelText('“/Users/A/合同.pdf备份 张三名单”')).toBe('“local-file”')
+  expect(modelText('“/Users/A/合同.pdf备份”')).toBe('“local-file”')
+  expect(modelText('`./setup --file /Users/A\\ B/私密\\ 合同`')).toBe('`local-file --file local-file`')
+})
+
 it('正常网址、接口、日期、单位和普通斜杠不作本机路径处理', () => {
   const text = [
     '见 https://example.org/Users/test/file?a=/home/page 与 [链接](https://example.com/x/D:/data)',

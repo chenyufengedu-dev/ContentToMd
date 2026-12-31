@@ -186,6 +186,34 @@ it('技术教程的示例路径只在本地还原，实际目录不外发，原�
   expect(job.draft?.body).toBe(source)
 })
 
+it('行内命令保留参数，示例路径在生成笔记后统一还原，参数里的私人文件仍隐藏', async () => {
+  const command = '运行 `./install.sh --port 8080 --file "/Users/A B/私人 合同.pdf"` 启动'
+  const job = newTextJob('配置.txt', command, '原文精修')
+  const { fetch, calls } = fakeServices([
+    chatOk({
+      ...AI_RESULT,
+      title: '运行 ⟦path1⟧',
+      summary: '给 ⟦path1⟧ 设置端口',
+      tags: ['⟦path1⟧'],
+      keywords: ['安装', '⟦path1⟧'],
+      body: '`⟦path1⟧ --port 8080`',
+    }),
+  ])
+  await runJob(job, ctx(fetch))
+  expect(calls.chat).toBe(1)
+  const sent = JSON.stringify(calls.bodies)
+  expect(sent).toContain('⟦path1⟧ --port 8080 --file')
+  expect(sent).not.toMatch(/install\.sh|Users|私人|合同/)
+  expect(job.draft).toMatchObject({
+    title: '运行 ./install.sh',
+    summary: '给 ./install.sh 设置端口',
+    tags: ['./install.sh'],
+    keywords: ['安装', './install.sh'],
+    body: '`./install.sh --port 8080`',
+  })
+  expect(job.transcript).toBe(command)
+})
+
 it('超长转写只发一次有限的摘要材料，正文按本地规则分段，保留末句和全部原文', async () => {
   const original = '今天是一场测试。'.repeat(10000) + '最后决定延期。'
   const job = organizeJob(

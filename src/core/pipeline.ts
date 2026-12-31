@@ -696,7 +696,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
           const intro = supplement ? '以下文字根据视频里的说话内容和补充文字整理。' : VIDEO_SPEECH_INTRO
           parsed.draft.body = `> ${intro}\n\n${parsed.draft.body}`
         }
-        if (examples) parsed.draft.body = examples.restore(parsed.draft.body)
+        if (examples) parsed.draft = examples.restoreDraft(parsed.draft)
         if (mode === '原文精修' && supplement) parsed.draft.body += '\n\n' + supplementSection(supplement)
         job.draft = parsed.draft
         if (frames.length && job.frameTimes && parsed.frameLinks.length) {
@@ -1146,11 +1146,9 @@ async function organizeInChunks(
       }
     }
   }
-  job.draft = {
-    ...head,
-    // 精修的补充文字不进各段正文，在文末保留一次
-    body: examples.restore(body) + (supplement && refining ? '\n\n' + supplementSection(supplement) : ''),
-  }
+  job.draft = examples.restoreDraft({ ...head, body })
+  // 精修的补充文字不进各段正文，在文末原样保留一次。
+  if (supplement && refining) job.draft.body += '\n\n' + supplementSection(supplement)
   job.domainFallback = domainFallback
   job.chunkResults = undefined
   job.chunkPlan = undefined
