@@ -151,7 +151,9 @@ fn directwrite_finds_installed_pingfang() {
     println!("DirectWrite 字体名称：{pingfang:?}");
 }
 
-use tauri::{Emitter, Manager};
+#[cfg(target_os = "macos")]
+use tauri::Emitter;
+use tauri::Manager;
 use tauri_plugin_window_state::AppHandleExt;
 
 // 软件名还没定（方案第 17 节），先用 ContentToMd

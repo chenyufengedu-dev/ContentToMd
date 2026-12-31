@@ -1,5 +1,5 @@
 // 笔记保存失败时给用户看的原因和下一步（方案第 7、8 节）。
-// 外壳笔记写入返回一句中文（main.rs 的 write_note、save_note、io_msg），这里统一转换原因与下一步
+// 外壳笔记写入返回一句中文（note_save.rs 的 write_note、save_note 和 file_io.rs 的 io_msg），这里统一转换原因与下一步
 
 export interface SaveFailure {
   /** 一句话原因，提示框和按钮上方那一行都用它 */

@@ -504,7 +504,7 @@ function sameStringList(a: string[], b: string[]): boolean {
 }
 
 /**
- * 拆出属性区，判断方法和外壳的 split_frontmatter（main.rs）一致：从第二行起，第一行去掉行尾空白后是 --- 的就是结尾。
+ * 拆出属性区，判断方法和外壳的 split_frontmatter（note_read.rs）一致。从第二行起，第一行去掉行尾空白后是 --- 的就是结尾。
  * 空属性区、结尾带空格都要认得，否则会把正文里的分隔线当成结尾，把正文重复写进文件
  */
 function splitFrontmatter(text: string): { open: string; lines: string[]; close: string } | null {
@@ -890,7 +890,7 @@ export function noteTitle(title: string, stem: string): string {
   return !stem || [stem, base, base && base + number].includes(original) ? title : stem
 }
 
-/** 外壳遇到重名会给文件名和标题一起加“-2”（main.rs 的 with_numbered_title）；这里推算出写入的标题和全文 */
+/** 外壳遇到重名会给文件名和标题一起加“-2”（note_save.rs 的 with_numbered_title），这里推算出写入的标题和全文 */
 export function numberedNote(md: string, title: string, stem: string, path: string) {
   const file = path.split('/').at(-1)!.replace(/\.md$/i, '')
   const suffix = file.startsWith(stem) ? file.slice(stem.length) : ''

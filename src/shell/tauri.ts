@@ -402,7 +402,7 @@ export const listSubfolders = (vault: string) => invoke<string[]>('list_subfolde
 export const ensureSubfolder = (vault: string, sub: string) => invoke<void>('ensure_subfolder', { vault, sub })
 export const writeNote = (vault: string, domain: string, title: string, content: string) =>
   invoke<string>('write_note', { vault, domain, title, content })
-/** 图片写进 收藏库/附件/年-月/；图片内容直接放在请求体里，参数放请求头（见 main.rs 的 write_attachment） */
+/** 图片写进「收藏库/附件/年-月/」，内容放在请求体里，参数放请求头（见 attachments.rs 的 write_attachment） */
 const ATTACHMENT_CHUNK = 4 * 1024 ** 2
 
 /** 逐块送到系统转换器。转换后的声音也分块接收，避免整段 WAV 的进程间复制。 */
