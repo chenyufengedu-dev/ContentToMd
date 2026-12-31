@@ -13,6 +13,7 @@ import {
   listEditRecoveries,
   listVaultTags,
   locateAttachments,
+  restoreAttachments,
   readNote,
   readCover,
   readEditRecoveryMedia,
@@ -32,6 +33,7 @@ vi.mock('../shell/tauri', () => ({
   findMovedNote: vi.fn(),
   listVaultTags: vi.fn().mockResolvedValue([]),
   locateAttachments: vi.fn().mockResolvedValue({ kind: 'ok' }),
+  restoreAttachments: vi.fn(),
   guardClose: vi.fn().mockResolvedValue((): void => {}),
   deleteNote: vi.fn(),
   destroyWindow: vi.fn(),
@@ -46,7 +48,7 @@ const { overwriteFile, discardRecovery, saveSucceeds } = vi.hoisted(() => ({
 vi.mock('./ConfirmPage.vue', () => {
   const editor = {
     props: ['existingTags', 'config', 'job', 'edit', 'recovery', 'recoveryMedia', 'recoveryPaused'],
-    emits: ['configChanged', 'back', 'dirty', 'remove', 'fileConflict', 'acceptVersion'],
+    emits: ['configChanged', 'back', 'dirty', 'remove', 'fileConflict', 'acceptVersion', 'restoreAttachments'],
     setup(
       props: {
         existingTags: string[]
@@ -67,6 +69,7 @@ vi.mock('./ConfirmPage.vue', () => {
         remove: []
         fileConflict: []
         acceptVersion: []
+        restoreAttachments: [string]
       }>,
     ) {
       const openedAttachment = props.recoveryMedia?.attachments[0]?.name
@@ -98,6 +101,7 @@ vi.mock('./ConfirmPage.vue', () => {
               'data-recovered-attachment': openedAttachment,
               'data-image-name': props.job.images?.[0]?.file.name,
               'data-image-count': props.job.images?.length,
+              'data-home': props.edit.attachmentsHome?.kind,
               'data-image-texts': JSON.stringify(props.job.draft?.image_texts ?? null),
               'data-paused': String(!!props.recoveryPaused),
               'data-body': props.job.draft?.body,
@@ -118,6 +122,7 @@ vi.mock('./ConfirmPage.vue', () => {
           h('button', { class: 'test-edit', onClick: () => emit('dirty', true) }, '修改'),
           h('button', { class: 'test-remove', onClick: () => emit('remove') }, '删除入口'),
           h('button', { class: 'test-save', onClick: () => emit('fileConflict') }, '保存修改'),
+          h('button', { class: 'test-restore', onClick: () => emit('restoreAttachments', '工作') }, '移回原处'),
         ])
     },
   }
@@ -590,6 +595,50 @@ it('笔记关窗后在外部移动，重开可以在新路径恢复编辑', asyn
   for (let i = 0; i < 8; i++) await nextTick()
   expect(readNote).toHaveBeenLastCalledWith(record.root, moved)
   expect(root.querySelector('[data-recovered-body]')?.getAttribute('data-recovered-body')).toBe('恢复正文')
+})
+
+it('无法判断附件位置时不触发移回或批量删除提示', async () => {
+  vi.mocked(locateAttachments).mockResolvedValueOnce({ kind: 'uncertain' })
+  vi.mocked(readNote).mockResolvedValueOnce(version('正文里的附件/图.png'))
+  const root = await mountNote('其他/笔记.md')
+  expect(locateAttachments).toHaveBeenCalledOnce()
+  expect(root.querySelector('[data-home]')).toBeNull()
+  root.querySelector<HTMLButtonElement>('.test-restore')!.click()
+  expect(restoreAttachments).not.toHaveBeenCalled()
+})
+
+it('移回时核对最初找到的附件目录，被替换后提示重开并保留编辑', async () => {
+  const home = { kind: 'moved', folder: '工作', identity: 'original' } as const
+  vi.mocked(locateAttachments).mockResolvedValueOnce(home)
+  vi.mocked(readNote).mockResolvedValueOnce(version('正文里的附件/图.png'))
+  vi.mocked(restoreAttachments).mockRejectedValueOnce('附件文件夹已变化，请重新打开笔记后再试。')
+  const root = await mountNote('其他/笔记.md')
+  root.querySelector<HTMLButtonElement>('.test-edit')!.click()
+  root.querySelector<HTMLButtonElement>('.test-restore')!.click()
+  await nextTick()
+  expect(restoreAttachments).toHaveBeenCalledWith(notesRoot(defaultConfig()), home)
+  expect(currentToast.value?.text).toBe('没能移回：附件文件夹已变化，请重新打开笔记后再试。')
+  expect(readNote).toHaveBeenCalledOnce()
+  dismiss(currentToast.value!.id)
+})
+
+it('移回附件后等待重新读取时输入的修改不会被覆盖', async () => {
+  vi.mocked(locateAttachments).mockResolvedValueOnce({ kind: 'moved', folder: '工作', identity: 'original' })
+  vi.mocked(restoreAttachments).mockResolvedValueOnce()
+  let finish!: (note: ReturnType<typeof parseNoteFile>) => void
+  vi.mocked(readNote)
+    .mockResolvedValueOnce(version('正文里的附件/图.png'))
+    .mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+  const root = await mountNote('其他/笔记.md')
+  root.querySelector<HTMLButtonElement>('.test-restore')!.click()
+  await vi.waitFor(() => expect(readNote).toHaveBeenCalledTimes(2))
+  root.querySelector<HTMLButtonElement>('.test-edit')!.click()
+  finish(version('迟到的内容'))
+  await nextTick()
+  await nextTick()
+  expect(root.querySelector('[data-body]')?.getAttribute('data-body')).toBe('正文里的附件/图.png')
+  expect(currentToast.value?.text).toBe('附件文件夹已移回。保存后重新打开这篇笔记，图片就会显示。')
+  dismiss(currentToast.value!.id)
 })
 
 it('想法里举例的附件路径不会触发寻找附件文件夹', async () => {

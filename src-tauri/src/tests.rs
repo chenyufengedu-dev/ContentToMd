@@ -18,25 +18,6 @@ use crate::note_save::*;
 use crate::recycle::*;
 
 #[test]
-fn attachments_folder_found_and_moved_back() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().to_string_lossy().into_owned();
-    assert_eq!(locate_attachments(root.clone()).kind, "missing");
-    std::fs::create_dir_all(dir.path().join("工作/附件/2026-12")).unwrap();
-    let found = locate_attachments(root.clone());
-    assert_eq!(
-        (found.kind, found.folder.as_deref()),
-        ("moved", Some("工作"))
-    );
-    assert!(restore_attachments(root.clone(), "../工作".into()).is_err());
-    restore_attachments(root.clone(), "工作".into()).unwrap();
-    assert!(dir.path().join("附件/2026-12").is_dir());
-    assert_eq!(locate_attachments(root.clone()).kind, "ok");
-    std::fs::create_dir_all(dir.path().join("工作/附件")).unwrap();
-    assert!(restore_attachments(root, "工作".into()).is_err());
-}
-
-#[test]
 fn legacy_prompt_matches_only_unedited_defaults() {
     let points = include_str!("legacy-要点提炼.md");
     assert!(is_legacy_default_prompt("要点提炼", points));

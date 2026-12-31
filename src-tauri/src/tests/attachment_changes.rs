@@ -1,4 +1,178 @@
+use super::file_paths::directory_link;
 use super::*;
+
+fn moved(root: &str) -> (String, String) {
+    let AttachmentsHome::Moved { folder, identity } = locate_attachments(root.into()) else {
+        panic!("应只找到一个可移回的附件目录");
+    };
+    (folder, identity)
+}
+
+#[test]
+fn attachments_folder_found_and_moved_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_string_lossy().into_owned();
+    assert_eq!(locate_attachments(root.clone()), AttachmentsHome::Missing);
+    std::fs::create_dir_all(dir.path().join("工作/附件/2026-12")).unwrap();
+    let (folder, identity) = moved(&root);
+    assert_eq!(folder, "工作");
+    assert!(restore_attachments(root.clone(), "../工作".into(), identity.clone()).is_err());
+    restore_attachments(root.clone(), folder.clone(), identity.clone()).unwrap();
+    assert!(dir.path().join("附件/2026-12").is_dir());
+    assert_eq!(locate_attachments(root.clone()), AttachmentsHome::Ok);
+    std::fs::create_dir_all(dir.path().join("工作/附件")).unwrap();
+    assert!(restore_attachments(root, folder, identity).is_err());
+}
+
+#[test]
+fn attachment_restore_does_not_offer_a_linked_domain() {
+    let vault = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    fs::create_dir_all(outside.path().join("附件/私人资料")).unwrap();
+    directory_link(outside.path(), &vault.path().join("工作"));
+    let home = locate_attachments(vault.path().to_string_lossy().into_owned());
+    assert_eq!(home, AttachmentsHome::Uncertain);
+    fs::create_dir_all(vault.path().join("个人/附件")).unwrap();
+    assert_eq!(
+        locate_attachments(vault.path().to_string_lossy().into_owned()),
+        AttachmentsHome::Uncertain
+    );
+}
+
+#[test]
+fn attachment_restore_rechecks_domain_after_prompt() {
+    let vault = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let root = vault.path().to_string_lossy().into_owned();
+    let domain = vault.path().join("工作");
+    fs::create_dir_all(domain.join("附件")).unwrap();
+    let (folder, identity) = moved(&root);
+    fs::rename(&domain, vault.path().join("原工作")).unwrap();
+    fs::create_dir(outside.path().join("附件")).unwrap();
+    let private = outside.path().join("附件/账单.txt");
+    fs::write(&private, "外部文件").unwrap();
+    directory_link(outside.path(), &domain);
+    let result = restore_attachments(root, folder, identity);
+    assert!(private.is_file(), "库外文件被移动");
+    assert_eq!(fs::read_to_string(private).unwrap(), "外部文件");
+    assert!(!vault.path().join("附件").exists());
+    assert!(result.is_err());
+}
+
+#[test]
+fn attachment_restore_does_not_follow_a_redirected_vault() {
+    let temp = tempfile::tempdir().unwrap();
+    let first = temp.path().join("原库");
+    let other = temp.path().join("另一个库");
+    let root = first.to_string_lossy().into_owned();
+    fs::create_dir_all(first.join("工作/附件")).unwrap();
+    fs::create_dir(&other).unwrap();
+    let (folder, identity) = moved(&root);
+    fs::rename(first.join("工作"), other.join("工作")).unwrap();
+    fs::rename(&first, temp.path().join("旧位置")).unwrap();
+    directory_link(&other, &first);
+    assert!(restore_attachments(root, folder, identity).is_err());
+    assert!(other.join("工作/附件").is_dir());
+    assert!(!other.join("附件").exists());
+}
+
+#[test]
+fn attachment_restore_never_overwrites_a_dangling_destination() {
+    let vault = tempfile::tempdir().unwrap();
+    let root = vault.path().to_string_lossy().into_owned();
+    let target = vault.path().join("附件");
+    fs::create_dir_all(vault.path().join("工作/附件")).unwrap();
+    let (folder, identity) = moved(&root);
+    let removed = tempfile::tempdir().unwrap();
+    directory_link(removed.path(), &target);
+    removed.close().unwrap();
+    assert_eq!(locate_attachments(root.clone()), AttachmentsHome::Uncertain);
+    assert!(restore_attachments(root, folder, identity).is_err());
+    assert!(fs::symlink_metadata(target).is_ok());
+    assert!(vault.path().join("工作/附件").is_dir());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn attachment_restore_on_disks_without_exclusive_rename() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let domain = root.join("工作");
+    fs::create_dir_all(domain.join("附件/截图")).unwrap();
+    let (_, identity) = moved(&root.to_string_lossy());
+    let vault = fs::File::open(root).unwrap();
+    let parent = fs::File::open(&domain).unwrap();
+    // 失败后既不留下占位目录，也不覆盖同步时新到的目录。
+    assert!(move_to_reserved_home(&vault, &parent, "失效").is_err());
+    let target = root.join("附件");
+    assert!(!target.exists());
+    fs::create_dir(&target).unwrap();
+    assert!(move_to_reserved_home(&vault, &parent, &identity).is_err());
+    fs::remove_dir(&target).unwrap();
+    move_to_reserved_home(&vault, &parent, &identity).unwrap();
+    assert!(target.join("截图").is_dir());
+    assert!(!domain.join("附件").exists());
+}
+
+#[test]
+fn attachment_restore_rejects_a_link_in_place_of_the_folder() {
+    let vault = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let root = vault.path().to_string_lossy().into_owned();
+    let from = vault.path().join("工作/附件");
+    fs::create_dir_all(&from).unwrap();
+    let (folder, identity) = moved(&root);
+    fs::remove_dir(&from).unwrap();
+    directory_link(outside.path(), &from);
+    assert!(restore_attachments(root.clone(), folder, identity).is_err());
+    assert!(from.is_dir());
+    assert!(!vault.path().join("附件").exists());
+    assert_eq!(locate_attachments(root), AttachmentsHome::Uncertain);
+}
+
+#[test]
+fn attachment_restore_does_not_guess_between_candidates() {
+    let vault = tempfile::tempdir().unwrap();
+    let root = vault.path().to_string_lossy().into_owned();
+    fs::create_dir_all(vault.path().join("工作/附件")).unwrap();
+    let (folder, identity) = moved(&root);
+    fs::create_dir_all(vault.path().join("个人/附件")).unwrap();
+    assert_eq!(locate_attachments(root.clone()), AttachmentsHome::Uncertain);
+    assert!(restore_attachments(root, folder, identity).is_err());
+    assert!(vault.path().join("工作/附件").is_dir());
+    assert!(vault.path().join("个人/附件").is_dir());
+}
+
+#[test]
+fn attachment_restore_rejects_replaced_directory() {
+    let vault = tempfile::tempdir().unwrap();
+    let root = vault.path().to_string_lossy().into_owned();
+    let from = vault.path().join("工作/附件");
+    fs::create_dir_all(&from).unwrap();
+    let (folder, identity) = moved(&root);
+    fs::rename(&from, vault.path().join("原目录")).unwrap();
+    fs::create_dir(&from).unwrap();
+    fs::write(from.join("私有.txt"), "其他内容").unwrap();
+    assert!(restore_attachments(root, folder, identity).is_err());
+    assert_eq!(
+        fs::read_to_string(from.join("私有.txt")).unwrap(),
+        "其他内容"
+    );
+}
+
+#[test]
+fn attachment_restore_rejects_file_instead_of_directory() {
+    let vault = tempfile::tempdir().unwrap();
+    let root = vault.path().to_string_lossy().into_owned();
+    let from = vault.path().join("工作/附件");
+    fs::create_dir_all(&from).unwrap();
+    let (folder, identity) = moved(&root);
+    fs::remove_dir(&from).unwrap();
+    fs::write(&from, "同名文件").unwrap();
+    assert!(restore_attachments(root.clone(), folder, identity).is_err());
+    assert_eq!(fs::read_to_string(&from).unwrap(), "同名文件");
+    assert_eq!(locate_attachments(root), AttachmentsHome::Uncertain);
+}
 
 #[test]
 fn startup_cleanup_removes_only_generated_attachment_parts() {

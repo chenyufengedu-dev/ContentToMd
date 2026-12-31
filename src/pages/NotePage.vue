@@ -855,6 +855,10 @@ function onFocus() {
   void refreshFile()
 }
 
+function canReloadEditor() {
+  return !busy.value && !askDelete.value && !isDirty.value && !editorPage.value?.hasUnfinishedInput?.()
+}
+
 async function refreshFile(forceConflict = false) {
   if (
     refreshing.value ||
@@ -873,8 +877,7 @@ async function refreshFile(forceConflict = false) {
   const opened = edit.value
   const location = root.value
   const samePage = () => !loading.signal.aborted && edit.value === opened && root.value === location
-  const mayReload = () =>
-    samePage() && !busy.value && !askDelete.value && !isDirty.value && !editorPage.value?.hasUnfinishedInput?.()
+  const mayReload = () => samePage() && canReloadEditor()
   const scroll = editorPage.value?.scrollPosition?.() ?? 0
   try {
     const latest = await readNote(location, path.value)
@@ -1211,29 +1214,43 @@ async function checkAttachmentsHome(opened: EditInfo, location: string, file: Fi
     return
   try {
     const home = await locateAttachments(location)
-    if (edit.value === opened && home.kind !== 'ok') opened.attachmentsHome = home
+    if (edit.value === opened && (home.kind === 'missing' || home.kind === 'moved')) opened.attachmentsHome = home
   } catch {
     // 检查失败时照常显示“图片文件不存在”。
   }
 }
 
 async function moveAttachmentsBack(folder: string) {
+  const opened = edit.value
+  const home = opened?.attachmentsHome
+  if (home?.kind !== 'moved' || home.folder !== folder) return
+  const location = root.value
+  const samePage = () => !loading.signal.aborted && edit.value === opened && root.value === location
+  const mayReload = () => samePage() && canReloadEditor()
   try {
-    await restoreAttachments(root.value, folder)
+    await restoreAttachments(location, home)
   } catch (error) {
-    toast(`没能移回：${String(error)}`, { kind: 'error' })
+    if (samePage()) toast(`没能移回：${String(error)}`, { kind: 'error' })
     return
   }
-  if (isDirty.value) {
-    toast('附件文件夹已移回。保存后重新打开这篇笔记，图片就会显示。')
-    return
-  }
+  if (!samePage() || !opened) return
+  opened.attachmentsHome = undefined
   try {
-    await loadVersion(await readNote(root.value, path.value))
-    toast('附件文件夹已移回原处。')
+    // 等待磁盘、读取图片时仍能输入，替换编辑器前也要核对。
+    if (mayReload()) {
+      const latest = await readNote(location, path.value)
+      if (mayReload() && (await loadVersion(latest, mayReload))) {
+        toast('附件文件夹已移回原处。')
+        return
+      }
+    }
   } catch {
-    toast('附件文件夹已移回。重新打开这篇笔记，图片就会显示。')
+    if (mayReload()) {
+      toast('附件文件夹已移回。重新打开这篇笔记，图片就会显示。')
+      return
+    }
   }
+  if (samePage()) toast('附件文件夹已移回。保存后重新打开这篇笔记，图片就会显示。')
 }
 </script>
 

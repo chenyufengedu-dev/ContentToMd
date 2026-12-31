@@ -1,6 +1,7 @@
 use crate::collection_watch::inferred_wiki_cover;
 use crate::file_io::{
-    check_output_name, ensure_inside, io_msg, pending_file, publish_new_file, read_msg, text_digest,
+    check_output_name, ensure_inside, inside_root, io_msg, pending_file, publish_new_file,
+    read_msg, text_digest,
 };
 use crate::note_read::{parse_note_snapshot, split_frontmatter};
 use crate::note_save::{check_note_unchanged, replace_note_file};
@@ -14,52 +15,224 @@ pub(super) fn dir_exists(path: String) -> bool {
     PathBuf::from(path).is_dir()
 }
 
-/// 收藏库最外层的“附件”文件夹在不在；不在时看是不是被挪进了某个领域文件夹
-#[derive(serde::Serialize)]
-pub(super) struct AttachmentsHome {
-    /// ok：在原处；moved：在 folder 里找到；missing：找不到
-    pub(super) kind: &'static str,
-    pub(super) folder: Option<String>,
+/// 只有一个位置明确、能确认身份的附件目录才允许移回。
+#[derive(Debug, PartialEq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub(super) enum AttachmentsHome {
+    Ok,
+    Missing,
+    Uncertain,
+    Moved { folder: String, identity: String },
+}
+
+const ATTACHMENTS_CHANGED: &str = "附件文件夹已变化，请重新打开笔记后再试。";
+const ATTACHMENTS_EXIST: &str = "收藏库里已经有附件文件夹了。";
+
+fn plain_directory(meta: &fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
+            return false;
+        }
+    }
+    meta.is_dir()
+}
+
+// 不跟随最后一级链接。Windows 还要识别目录联接，移回期间固定上级目录。
+fn open_directory(path: &Path, _parent: bool) -> Option<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+            FILE_SHARE_WRITE,
+        };
+        options
+            .access_mode(0)
+            .custom_flags((FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).0);
+        if _parent {
+            options.share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE).0);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use rustix::fs::OFlags;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags((OFlags::NOFOLLOW | OFlags::DIRECTORY).bits() as i32);
+    }
+    let file = options.open(path).ok()?;
+    plain_directory(&file.metadata().ok()?).then_some(file)
+}
+
+fn attachment_identity(vault: &fs::File, parent: &fs::File, file: &fs::File) -> Option<String> {
+    use crate::note_read::note_file_id;
+    let root_id = note_file_id(vault)?;
+    let domain_id = note_file_id(parent)?;
+    let id = note_file_id(file)?;
+    // 同名文件夹被删除再建时，部分文件系统会复用编号。
+    let created = file
+        .metadata()
+        .ok()?
+        .created()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |t| t.as_nanos());
+    Some(format!("{root_id}/{domain_id}/{id}:{created}"))
+}
+
+#[cfg(target_os = "macos")]
+fn open_attachments_at(parent: &fs::File) -> std::io::Result<fs::File> {
+    use rustix::fs::{openat, Mode, OFlags};
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    Ok(openat(parent, "附件", flags, Mode::empty())?.into())
+}
+
+// 无法判断与明确缺失要分开。前者既不建议移动，也不建议清除笔记里的图片。
+fn find_attachments(root: &Path) -> Option<AttachmentsHome> {
+    match fs::symlink_metadata(root.join("附件")) {
+        Ok(meta) => return plain_directory(&meta).then_some(AttachmentsHome::Ok),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+    }
+    let mut found = None;
+    for entry in fs::read_dir(root).ok()? {
+        let entry = entry.ok()?;
+        let name = entry.file_name().into_string().ok()?;
+        if name.starts_with('.') || entry.file_type().ok()?.is_file() {
+            continue;
+        }
+        // 先检查领域本身，不能先沿着目录链接去库外查找“附件”。
+        let domain = entry.path();
+        if !plain_directory(&fs::symlink_metadata(&domain).ok()?) {
+            return None;
+        }
+        let source = domain.join("附件");
+        let meta = match fs::symlink_metadata(&source) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return None,
+        };
+        if found.is_some() || !plain_directory(&meta) {
+            return None;
+        }
+        // 只记录候选，不提前选中第一个。同级其余目录也要能确定。
+        found = Some(name);
+    }
+    let Some(folder) = found else {
+        return Some(AttachmentsHome::Missing);
+    };
+    let domain = inside_root(root, &folder).ok()?;
+    let source = domain.join("附件");
+    ensure_inside(root, &source).ok()?;
+    let vault = open_directory(root, true)?;
+    let parent = open_directory(&domain, true)?;
+    #[cfg(target_os = "macos")]
+    let file = open_attachments_at(&parent).ok()?;
+    #[cfg(not(target_os = "macos"))]
+    let file = open_directory(&source, false)?;
+    Some(AttachmentsHome::Moved {
+        folder,
+        identity: attachment_identity(&vault, &parent, &file)?,
+    })
 }
 
 #[tauri::command]
 pub(super) fn locate_attachments(root: String) -> AttachmentsHome {
-    let root = PathBuf::from(root);
-    if root.join("附件").is_dir() {
-        return AttachmentsHome {
-            kind: "ok",
-            folder: None,
-        };
-    }
-    let folder = fs::read_dir(&root).ok().and_then(|entries| {
-        entries.flatten().find_map(|e| {
-            let name = e.file_name().to_string_lossy().into_owned();
-            (!name.starts_with('.') && e.path().join("附件").is_dir()).then_some(name)
-        })
-    });
-    AttachmentsHome {
-        kind: if folder.is_some() { "moved" } else { "missing" },
-        folder,
-    }
+    fs::canonicalize(&root)
+        .ok()
+        .and_then(|root| find_attachments(&root))
+        .unwrap_or(AttachmentsHome::Uncertain)
 }
 
-/// 把挪进领域文件夹的“附件”移回收藏库最外层；原处已有同名文件夹时不动
+/// 只移动弹窗显示的那个目录。确认前可能已同步、改名或换了文件夹，不能沿用上次找到的路径。
 #[tauri::command]
-pub(super) fn restore_attachments(root: String, folder: String) -> Result<(), String> {
-    let root = PathBuf::from(root);
-    let mut parts = std::path::Path::new(&folder).components();
-    if !matches!(
-        (parts.next(), parts.next()),
-        (Some(std::path::Component::Normal(_)), None)
-    ) {
-        return Err("文件夹名称无效".into());
-    }
-    let from = root.join(&folder).join("附件");
+pub(super) fn restore_attachments(
+    root: String,
+    folder: String,
+    identity: String,
+) -> Result<(), String> {
+    let root = fs::canonicalize(&root).map_err(|_| ATTACHMENTS_CHANGED)?;
     let to = root.join("附件");
-    if to.exists() {
-        return Err("收藏库里已经有附件文件夹了。".into());
+    if fs::symlink_metadata(&to).is_ok() {
+        return Err(ATTACHMENTS_EXIST.into());
     }
-    fs::rename(&from, &to).map_err(|e| io_msg(&from, e))
+    let expected = AttachmentsHome::Moved {
+        folder: folder.clone(),
+        identity: identity.clone(),
+    };
+    if find_attachments(&root).as_ref() != Some(&expected) {
+        return Err(ATTACHMENTS_CHANGED.into());
+    }
+    let domain = inside_root(&root, &folder)?;
+    let from = domain.join("附件");
+    let vault = open_directory(&root, true).ok_or(ATTACHMENTS_CHANGED)?;
+    let parent = open_directory(&domain, true).ok_or(ATTACHMENTS_CHANGED)?;
+    ensure_inside(&root, &from)?;
+    #[cfg(target_os = "macos")]
+    let file = open_attachments_at(&parent).map_err(|_| ATTACHMENTS_CHANGED)?;
+    #[cfg(not(target_os = "macos"))]
+    let file = open_directory(&from, false).ok_or(ATTACHMENTS_CHANGED)?;
+    if attachment_identity(&vault, &parent, &file).as_ref() != Some(&identity) {
+        return Err(ATTACHMENTS_CHANGED.into());
+    }
+    #[cfg(target_os = "macos")]
+    let result = {
+        use rustix::fs::{renameat_with, RenameFlags};
+        // 相对于已打开的目录移动，避免改名时重新解析被替换的上级路径。
+        match renameat_with(&parent, "附件", &vault, "附件", RenameFlags::NOREPLACE) {
+            Err(e) if crate::file_io::lacks_rename_flags(e) => {
+                move_to_reserved_home(&vault, &parent, &identity)
+            }
+            result => result.map_err(Into::into),
+        }
+    };
+    #[cfg(not(target_os = "macos"))]
+    let result = publish_new_file(&from, &to);
+    result.map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => ATTACHMENTS_EXIST.into(),
+        std::io::ErrorKind::InvalidInput | std::io::ErrorKind::NotFound => {
+            ATTACHMENTS_CHANGED.into()
+        }
+        _ => io_msg(&from, e),
+    })
+}
+
+/// 部分外置盘不支持独占改名。先占住空目录，整个过程都在原先打开的目录内完成。
+#[cfg(target_os = "macos")]
+pub(super) fn move_to_reserved_home(
+    vault: &fs::File,
+    parent: &fs::File,
+    identity: &str,
+) -> std::io::Result<()> {
+    use crate::note_read::note_file_id;
+    use rustix::fs::{mkdirat, renameat, unlinkat, AtFlags, Mode};
+    mkdirat(vault, "附件", Mode::from_raw_mode(0o777))?;
+    let reservation = open_attachments_at(vault)?;
+    let reserved_id = note_file_id(&reservation).ok_or(std::io::ErrorKind::InvalidInput)?;
+    let still_reserved = || {
+        open_attachments_at(vault)
+            .ok()
+            .and_then(|dir| note_file_id(&dir))
+            .as_ref()
+            == Some(&reserved_id)
+    };
+    let result = (|| {
+        let source = open_attachments_at(parent)?;
+        if attachment_identity(vault, parent, &source).as_deref() != Some(identity)
+            || !still_reserved()
+        {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        renameat(parent, "附件", vault, "附件").map_err(Into::into)
+    })();
+    if result.is_err() && still_reserved() {
+        let _ = unlinkat(vault, "附件", AtFlags::REMOVEDIR);
+    }
+    result
 }
 
 #[derive(serde::Serialize)]

@@ -17,10 +17,31 @@ fn reveal_requires_an_existing_markdown_file_inside_the_collection() {
     assert!(markdown_to_reveal(vault.path(), "设计 UI/网页动效.png").is_err());
 }
 
+#[cfg(unix)]
+pub(super) fn directory_link(target: &Path, link: &Path) {
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+#[cfg(windows)]
+pub(super) fn directory_link(target: &Path, link: &Path) {
+    use std::os::windows::process::CommandExt;
+    let result = std::process::Command::new("cmd.exe")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(target)
+        .creation_flags(0x08000000)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn path_boundary_junction_cannot_escape_vault() {
-    use std::os::windows::process::CommandExt;
     let v = TempVault::new("path-boundary");
     let base = v.0.canonicalize().unwrap();
     let root = base.join("vault");
@@ -38,18 +59,7 @@ fn path_boundary_junction_cannot_escape_vault() {
     ] {
         let link = root.join(name);
         assert!(link.starts_with(&base) && target.starts_with(&base));
-        let result = std::process::Command::new("cmd.exe")
-            .args(["/C", "mklink", "/J"])
-            .arg(&link)
-            .arg(target)
-            .creation_flags(0x08000000)
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "{}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+        directory_link(target, &link);
     }
     assert!(inside_root(&root, "domain/a.md").is_err());
     assert!(inside_root(&root, "internal/new.md").is_ok());
