@@ -4380,24 +4380,29 @@ fn collection_watch_observes_new_nested_notes_and_batches_writes() {
 fn collection_watch_tracks_text_only_in_its_attachments() {
     let vault = tempfile::tempdir().unwrap();
     let root = vault.path();
-    fs::create_dir(root.join("附件")).unwrap();
-    let path = root.join("附件/原文.TXT");
-    fs::write(&path, "周五开会").unwrap();
     let (send, recv) = std::sync::mpsc::channel();
     let _watch = collection_watcher(root, move |change| {
         let _ = send.send(change);
     })
     .unwrap();
+    // macOS 可能迟报监听前的创建事件。逐项确认准备工作，再检查无关文件。
+    let timeout = std::time::Duration::from_secs(4);
+    fs::create_dir(root.join("附件")).unwrap();
+    assert_eq!(
+        recv.recv_timeout(timeout),
+        Ok(CollectionChange::Directories)
+    );
+    let path = root.join("附件/原文.TXT");
+    fs::write(&path, "周五开会").unwrap();
+    assert_eq!(recv.recv_timeout(timeout), Ok(CollectionChange::Originals));
+
     fs::write(root.join("无关.txt"), "无关文字").unwrap();
     assert_eq!(
         recv.recv_timeout(std::time::Duration::from_millis(650)),
         Err(std::sync::mpsc::RecvTimeoutError::Timeout)
     );
     fs::write(&path, "周六开会").unwrap();
-    assert_eq!(
-        recv.recv_timeout(std::time::Duration::from_secs(4)),
-        Ok(CollectionChange::Originals)
-    );
+    assert_eq!(recv.recv_timeout(timeout), Ok(CollectionChange::Originals));
 }
 
 #[test]
