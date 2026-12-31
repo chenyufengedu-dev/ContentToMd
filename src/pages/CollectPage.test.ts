@@ -1700,7 +1700,7 @@ function clickButton(root: HTMLElement, label: string) {
   if (!btn) throw Error('缺少按钮' + label)
   btn.click()
 }
-it('新增音频沿用所选文件回听，保存要点只附原文且不再调转写', async () => {
+it('新增音频沿用所选文件回听，未勾选保留录音时保存要点只附原文且不再调转写', async () => {
   const { root, config, pickFiles } = await mount()
   config.services.asr.apiKey = 'test'
   const file = new File(['x'], '课堂.mp3', { type: 'audio/mpeg' })
@@ -1735,6 +1735,13 @@ it('新增音频沿用所选文件回听，保存要点只附原文且不再调�
   root.querySelector<HTMLButtonElement>('.cue-time')!.click()
   expect(audio.currentTime).toBeCloseTo(0.94)
   root.querySelector<HTMLButtonElement>('.action-row .btn-primary')!.click()
+  await flush()
+  const dialog = root.querySelector<HTMLElement>('[role=alertdialog]')!
+  expect(dialog.textContent).toContain('保留原音频')
+  expect(dialog.querySelector<HTMLInputElement>('input[type=checkbox]')?.checked).toBe(false)
+  expect(writeNote).not.toHaveBeenCalled()
+  expect(writeAttachment).not.toHaveBeenCalled()
+  clickButton(dialog, '保存')
   await vi.waitFor(() => expect(writeNote).toHaveBeenCalledOnce())
   expect(writeAttachment).toHaveBeenCalledOnce()
   expect(vi.mocked(writeAttachment).mock.calls[0][2]).toMatch(/-原文\.txt$/)
