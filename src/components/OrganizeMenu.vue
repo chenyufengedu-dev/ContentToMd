@@ -33,8 +33,11 @@ const choices = computed(() => organizeModes(props.source))
 const selected = ref<Mode>(
   choices.value.find((m) => m === props.current) ?? (props.source.type === '图片' ? '视觉收藏' : '要点提炼'),
 )
-const includeExtra = ref(false)
-const plan = computed(() => organizePlan(props.source, selected.value, includeExtra.value))
+const includeFrames = ref(false)
+const includeText = ref(false)
+const plan = computed(() =>
+  organizePlan(props.source, selected.value, { frames: includeFrames.value, text: includeText.value }),
+)
 const missing = computed(() => plan.value.services.filter((k) => !isServiceConfigured(props.config.services[k])))
 const empty = computed(() => {
   const p = plan.value
@@ -44,11 +47,11 @@ const issue = computed(() => {
   if (empty.value) return '请先补充正文。'
   return missing.value.length ? '未配置' + missing.value.map((k) => SERVICE_LABELS[k]).join('、') : ''
 })
-// 图文素材变化后要重新选择，监听素材引用以免每次打字都读取补充文字。
+// 正文变化后要重新选择，监听素材引用以免每次打字都读取补充文字。
 watch(
   () => props.source,
-  (source) => {
-    if (source.type === '图片') includeExtra.value = false
+  () => {
+    includeText.value = false
   },
 )
 const trigger = ref<HTMLButtonElement>()
@@ -215,7 +218,9 @@ async function start() {
       onUsage: (record) => void appendUsage(record).catch(() => {}),
     })
     signal.throwIfAborted()
-    if (!job.draft || !job.draft.body.trim()) throw new AppError('no_text', '没有可用的整理结果，请换一种整理方式。')
+    // 新增页可在空画面时手动截图，编辑已有笔记时不能拿补充文字冒充整理结果。
+    const noFrames = p.type === '视频' && p.mode === '视觉收藏' && !job.frameTimes?.length
+    if (noFrames || !job.draft?.body.trim()) throw new AppError('no_text', '没有可用的整理结果，请换一种整理方式。')
     succeeded = true
     emit('result', job, p.type === '图片' ? '' : job.transcript || props.source.original)
   } catch (e) {
@@ -267,13 +272,19 @@ async function start() {
           </button>
         </div>
         <p role="status">{{ message || plan.help }}</p>
-        <div v-if="plan.offerFrames || plan.offerText" class="extra-source">
+        <div v-if="plan.offerFrames" class="extra-source">
           <label>
-            {{ plan.offerFrames ? '分析视频画面' : '结合补充文字' }}
-            <input v-model="includeExtra" type="checkbox" role="switch" @change="message = ''" />
+            分析视频画面
+            <input v-model="includeFrames" type="checkbox" role="switch" @change="message = ''" />
           </label>
-          <p v-if="plan.offerText" class="extra-text">{{ source.supplement }}</p>
-          <p v-else>{{ plan.frames ? '选取关键画面，和讲解内容一起整理。' : '只整理讲解内容，不发送视频画面。' }}</p>
+          <p>{{ plan.frames ? '选取关键画面，和讲解内容一起整理。' : '不发送视频画面。' }}</p>
+        </div>
+        <div v-if="plan.offerText" class="extra-source">
+          <label>
+            结合补充文字
+            <input v-model="includeText" type="checkbox" role="switch" @change="message = ''" />
+          </label>
+          <p class="extra-text">{{ source.supplement }}</p>
         </div>
         <footer>
           <p :class="{ issue: !!issue }" aria-live="polite">{{ issue || plan.hint }}</p>

@@ -48,15 +48,15 @@ export function organizeModes(s: OrganizeSource): Mode[] {
 }
 
 /** 界面的依据、所需服务和执行步骤从同一次选择派生，避免展示与实际外发不一致。 */
-export function organizePlan(s: OrganizeSource, mode: Mode, includeExtra = false) {
+export function organizePlan(s: OrganizeSource, mode: Mode, include: { frames?: boolean; text?: boolean } = {}) {
   const type = s.type
   const picture = type === '图片'
   const video = type === '视频'
   const spoken = video || type === '音频'
   const visual = video && mode === '视觉收藏'
   const offerFrames = video && mode === '要点提炼' && !!s.media
-  const offerText = picture && mode !== '提取内容' && !!s.supplement?.trim()
-  const frames = visual || (offerFrames && includeExtra)
+  const offerText = (picture || spoken) && mode !== '提取内容' && !!s.supplement?.trim()
+  const frames = visual || (offerFrames && !!include.frames)
   const speech = spoken && !visual
   const transcribe = speech && !s.original.trim()
   const media = frames || transcribe ? s.media : ''
@@ -65,7 +65,7 @@ export function organizePlan(s: OrganizeSource, mode: Mode, includeExtra = false
   if (transcribe) services.push('asr')
   if (picture || frames) services.push('vision')
   else if (mode !== '提取内容') services.push('text')
-  const supplement = offerText && includeExtra ? s.supplement : undefined
+  const supplement = offerText && include.text ? s.supplement : undefined
   const hint = picture
     ? supplement
       ? '仅发送原图和补充文字'
@@ -75,7 +75,9 @@ export function organizePlan(s: OrganizeSource, mode: Mode, includeExtra = false
     : !spoken
       ? '不含「收藏时的想法」'
       : visual
-        ? '只分析画面，不发送声音'
+        ? supplement
+          ? '结合画面和补充文字，不发送声音'
+          : '只分析画面，不发送声音'
         : transcribe
           ? frames
             ? '将转写语音并选取画面'
@@ -126,6 +128,7 @@ export function organizeJob(p: OrganizePlan): Job {
   }
   if (type === '文字' || type === '文档') return newTextJob('', original, mode, type)
   const job = mode === '视觉收藏' ? newFrameJob('', mode) : newJob('', type, mode)
+  if (p.supplement) job.supplement = p.supplement
   job.mediaRange = range
   if (!p.transcribe && mode !== '视觉收藏') {
     job.transcript = original

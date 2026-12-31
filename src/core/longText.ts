@@ -2,6 +2,7 @@
 // 要点提炼一次装整段，最多 10 万字；原文精修要把全文重写一遍，一次装太长会被 AI 悄悄改成摘要，
 // 所以分成每块约 3000 字、同时最多 3 块并行精修，最多 5 万字（更长的要等太久）
 import type { Mode } from './note'
+import { exampleBoundary } from './modelPrivacy'
 
 export const MAX_CHARS: Record<Mode, number> = {
   要点提炼: 100000,
@@ -55,8 +56,9 @@ function splitSentences(p: string, target: number): string[] {
     }
     cur += s
     while (cur.length > target) {
-      out.push(cur.slice(0, target))
-      cur = cur.slice(target)
+      const end = exampleBoundary(cur, target)
+      out.push(cur.slice(0, end))
+      cur = cur.slice(end)
     }
   }
   if (cur) out.push(cur)

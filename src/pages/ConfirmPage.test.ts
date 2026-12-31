@@ -157,7 +157,8 @@ async function mount(
       author: '',
       created: '2026-10-23',
       cover: pictures?.saved[0]?.path ?? '',
-      video: videoPath,
+      video: type === '视频' ? videoPath : undefined,
+      audio: type === '音频' ? videoPath : undefined,
     },
     images: pictures?.saved ?? [],
     missing: 0,
@@ -1959,6 +1960,124 @@ it('只输入来源链接还未点确定，也要保护去配置前的修改', a
   await nextTick()
   expect(view.dirty).toHaveBeenLastCalledWith(false)
 })
+it('重开本地音频能从附件打开，点击播放才加载录音，拖动进度不修改笔记', async () => {
+  editExtra = { mediaSize: 12 * 1024 ** 2, appNote: true }
+  const page = await mount(
+    '访谈提纲',
+    true,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '本地收藏',
+    '音频',
+    undefined,
+    undefined,
+    undefined,
+    '../附件/访谈.m4a',
+  ).finally(() => (editExtra = {}))
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+  expect(readVideoAttachment).not.toHaveBeenCalled()
+  const button = page.root.querySelector<HTMLButtonElement>('.note-attachments .attachment-open')
+  expect(button?.textContent?.trim()).toBe('访谈.m4a')
+  button!.click()
+  await page.flush()
+  expect(openNote).toHaveBeenCalledWith('', '附件/访谈.m4a', false)
+  vi.mocked(readVideoAttachment).mockResolvedValueOnce(new Blob(['audio']))
+  page.root.querySelector<HTMLButtonElement>('.media-summary [aria-label="播放"]')!.click()
+  await page.flush()
+  expect(play).toHaveBeenCalledOnce()
+  const audio = page.root.querySelector<HTMLAudioElement>('.media-summary audio')!
+  Object.defineProperty(audio, 'duration', { value: 60 })
+  audio.dispatchEvent(new Event('loadedmetadata'))
+  await nextTick()
+  const bar = page.root.querySelector<HTMLInputElement>('[aria-label="音频进度"]')!
+  bar.value = '23'
+  bar.dispatchEvent(new Event('input'))
+  expect(audio.currentTime).toBe(23)
+  Object.defineProperty(audio, 'paused', { value: false })
+  const pause = vi.spyOn(audio, 'pause').mockImplementation(() => {})
+  page.fileState.active = false
+  await page.flush()
+  expect(pause).toHaveBeenCalledOnce()
+  expect(page.dirty).not.toHaveBeenCalledWith(true)
+})
+it('原录音尚未读完就离开，再返回时不会自己播放', async () => {
+  const page = await mount(
+    '',
+    true,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '本地收藏',
+    '音频',
+    undefined,
+    undefined,
+    undefined,
+    '../附件/访谈.m4a',
+  )
+  const play = vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue()
+  let finish!: (b: Blob) => void
+  vi.mocked(readVideoAttachment).mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+  )
+  page.root.querySelector<HTMLButtonElement>('.media-summary [aria-label="播放"]')!.click()
+  page.fileState.active = false
+  await page.flush()
+  page.fileState.active = true
+  finish(new Blob(['audio']))
+  await page.flush()
+  expect(play).not.toHaveBeenCalled()
+})
+
+it('重开笔记粘贴分享文字后，链接、作者、平台只在保存时写入', async () => {
+  const page = await mount()
+  page.root.querySelector<HTMLButtonElement>('.link-text button')!.click()
+  await nextTick()
+  const input = page.root.querySelector<HTMLInputElement>('input[aria-label=来源链接]')!
+  const url = 'https://v.douyin.com/demo/'
+  const paste = new Event('paste', { cancelable: true })
+  Object.defineProperty(paste, 'clipboardData', {
+    value: { getData: () => '复制打开抖音，看看【山川的作品】路上\n' + url },
+  })
+  input.dispatchEvent(paste)
+  await nextTick()
+  expect(input.value).toBe(url)
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' }))
+  await nextTick()
+  expect(page.root.querySelector('[data-note-field="作者"]')?.textContent).toBe('山川')
+  expect(saveNote).not.toHaveBeenCalled()
+  vi.mocked(saveNote).mockResolvedValue('为人处世/旧标题.md')
+  page.save.click()
+  await page.flush()
+  const md = vi.mocked(saveNote).mock.calls[0][4]
+  expect(md).toContain('source: "' + url + '"')
+  expect(md).toContain('platform: "抖音"')
+  expect(md).toContain('author: "山川"')
+  expect(md).not.toContain('复制打开')
+})
+
+it('右键插入整段分享文字后直接保存，识别平台和作者', async () => {
+  const page = await mount()
+  page.root.querySelector<HTMLButtonElement>('.link-text button')!.click()
+  await nextTick()
+  const field = page.root.querySelector<HTMLInputElement>('input[aria-label=来源链接]')!
+  field.value = '【春天 - 松果 | 小红书】 https://xhslink.com/abc'
+  field.dispatchEvent(new Event('input'))
+  await nextTick()
+  vi.mocked(saveNote).mockResolvedValue('为人处世/旧标题.md')
+  page.save.click()
+  await page.flush()
+  const md = vi.mocked(saveNote).mock.calls[0][4]
+  expect(md).toContain('source: "https://xhslink.com/abc"')
+  expect(md).toContain('platform: "小红书"')
+  expect(md).toContain('author: "松果"')
+})
+
 it('已保存笔记的来源链接用完整地址打开', async () => {
   const url = 'https://example.com/source?chapter=12&view=full'
   const view = await mount(undefined, true, undefined, undefined, undefined, url)
@@ -3064,6 +3183,70 @@ it('视频去配置时收起浮窗，返回后保留选择和手改内容，等�
   expect(run.mock.calls[0][1].readVideoFrames).toBeTypeOf('function')
   expect(run.mock.calls[0][0].transcript).toBe('已存的讲解')
   expect(run.mock.calls[0][0].steps.filter((s) => s.status !== 'done').map((s) => s.id)).toEqual(['organize'])
+})
+
+it('精修已有转写可只选择唯一补充小节，保留后面的手稿且不重复追加', async () => {
+  const page = await mount(
+    '旧稿\n\n### 补充文字\n\n讲者叫林荫\n\n### 私人记录\n\n不发给服务',
+    true,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '原文精修',
+    '音频',
+    '音频原话',
+  )
+  page.config.services.text.apiKey = 'isolated-test'
+  const run = vi.spyOn(pipeline, 'runJob').mockImplementation(async (job) => {
+    job.draft = { ...page.job.draft!, body: '新稿\n\n### 补充文字\n\n' + job.supplement }
+  })
+  page.root.querySelector<HTMLButtonElement>('.organize')!.click()
+  await page.flush()
+  expect(document.querySelector('.extra-text')?.textContent).toBe('讲者叫林荫')
+  const toggle = document.querySelector<HTMLInputElement>('.organize-pop [role=switch]')!
+  expect(toggle.checked).toBe(false)
+  toggle.click()
+  await nextTick()
+  document.querySelector<HTMLButtonElement>('.organize-pop .primary')!.click()
+  await page.flush()
+  expect(run.mock.calls[0][0].supplement).toBe('讲者叫林荫')
+  expect(page.root.querySelector('.paper .body')?.textContent).toBe('新稿补充文字讲者叫林荫私人记录不发给服务')
+})
+
+it('视觉收藏没有画面时不能只用补充文字覆盖旧笔记', async () => {
+  const page = await mount(
+    '私人手稿',
+    true,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '本地收藏',
+    '视频',
+    undefined,
+    undefined,
+    undefined,
+    '../附件/留存.mp4',
+  )
+  page.config.services.vision.apiKey = 'isolated-test'
+  vi.mocked(readVideoAttachment).mockResolvedValueOnce(new Blob(['video']))
+  vi.spyOn(pipeline, 'runJob').mockImplementation(async (job) => {
+    job.frameTimes = []
+    job.draft = { ...page.job.draft!, body: '### 补充文字\n\n' + job.supplement }
+  })
+  page.root.querySelector<HTMLButtonElement>('.organize')!.click()
+  await page.flush()
+  Array.from(document.querySelectorAll<HTMLButtonElement>('.organize-pop .choices button'))
+    .find((b) => b.textContent?.trim() === '视觉收藏')!
+    .click()
+  await nextTick()
+  document.querySelector<HTMLInputElement>('.extra-source input')!.click()
+  await nextTick()
+  document.querySelector<HTMLButtonElement>('.organize-pop .primary')!.click()
+  await page.flush()
+  expect(page.root.querySelector('.paper .body')?.textContent).toBe('私人手稿')
+  expect(document.querySelector('.organize-pop [role=status]')?.textContent).toContain('没有可用的整理结果')
 })
 
 it('编辑图文时不反复解析补充章节，改写后需要重新选择', async () => {

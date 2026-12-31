@@ -23,18 +23,18 @@ it('要点提炼默认只用语音，主动选画面后复用转写，只读取�
   expect(spoken.frames).toBe(false)
   const video = { ...source, original: '已经转写的访谈' }
   expect(organizePlan(video, '要点提炼').media).toBe('')
-  const withFrames = organizePlan(video, '要点提炼', true)
+  const withFrames = organizePlan(video, '要点提炼', { frames: true })
   expect(withFrames.services).toEqual(['vision'])
   expect(withFrames.media).toBe(video.media)
   expect(organizeJob(withFrames)).toMatchObject({ transcript: video.original, mediaRange: source.range })
   for (const mode of ['原文精修', '提取内容'] as const) {
-    const p = organizePlan(video, mode, true)
+    const p = organizePlan(video, mode, { frames: true })
     expect(p.frames).toBe(false)
     expect(p.media).toBe('')
     expect(p.transcribe).toBe(false)
   }
   expect(organizePlan(video, '提取内容').services).toEqual([])
-  expect(organizePlan({ ...video, media: '' }, '要点提炼', true).frames).toBe(false)
+  expect(organizePlan({ ...video, media: '' }, '要点提炼', { frames: true }).frames).toBe(false)
 })
 
 it('图文只在主动选择后附上补充文字，提取内容始终只发原图', () => {
@@ -48,9 +48,21 @@ it('图文只在主动选择后附上补充文字，提取内容始终只发原�
   }
   for (const mode of ['要点提炼', '原文精修', '视觉收藏'] as const) {
     expect(organizeJob(organizePlan(picture, mode)).transcript).toBeUndefined()
-    expect(organizeJob(organizePlan(picture, mode, true)).transcript).toBe(picture.supplement)
+    expect(organizeJob(organizePlan(picture, mode, { text: true })).transcript).toBe(picture.supplement)
   }
-  expect(organizeJob(organizePlan(picture, '提取内容', true)).transcript).toBeUndefined()
+  expect(organizeJob(organizePlan(picture, '提取内容', { text: true })).transcript).toBeUndefined()
+})
+
+it('视频补充文字与画面分开授权，音频仅选文字，提取时始终不附加', () => {
+  const media = { ...source, original: '已存的转写', supplement: '讲师叫林荫' }
+  const text = organizePlan(media, '要点提炼', { text: true })
+  expect(organizeJob(text)).toMatchObject({ transcript: media.original, supplement: media.supplement })
+  expect(text.media).toBe('')
+  expect(organizeJob(organizePlan(media, '要点提炼', { frames: true })).supplement).toBeUndefined()
+  expect(organizeJob(organizePlan(media, '提取内容', { text: true })).supplement).toBeUndefined()
+  const audio = { ...media, type: '音频' as const }
+  expect(organizeJob(organizePlan(audio, '原文精修')).supplement).toBeUndefined()
+  expect(organizeJob(organizePlan(audio, '原文精修', { text: true })).supplement).toBe(media.supplement)
 })
 
 it('视频视觉收藏只取选段画面，无语音步骤和补充文字', () => {

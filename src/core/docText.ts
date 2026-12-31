@@ -24,13 +24,32 @@ export async function readPdf(buf: ArrayBuffer): Promise<DocText> {
   const doc = await task.promise
   try {
     const pages: string[] = []
+    const footers = new Set<number>()
     const emptyPages: number[] = []
     for (let i = 1; i <= doc.numPages; i++) {
       const page = await doc.getPage(i)
       const content = await page.getTextContent()
       const text = content.items.map((it) => ('str' in it ? it.str + (it.hasEOL ? '\n' : '') : '')).join('')
       if (!text.trim()) emptyPages.push(i)
+      // 单个数字也可能是正文。只认页面底部、与物理页码吻合且相邻页也存在的独立页脚。
+      if (/\S\s*\n[ \t]*\d+\s*$/.test(text)) {
+        for (let j = content.items.length - 1; j >= 0; j--) {
+          const item = content.items[j]
+          if (!('str' in item) || !item.str.trim()) continue
+          const view = page.getViewport({ scale: 1 })
+          const [, y] = view.convertToViewportPoint(item.transform[4], item.transform[5])
+          if (item.str.trim() === String(i) && y >= view.height * 0.9) footers.add(pages.length)
+          break
+        }
+      }
       pages.push(text)
+    }
+    for (const i of footers) {
+      if (footers.has(i - 1) || footers.has(i + 1))
+        pages[i] = pages[i]
+          .trimEnd()
+          .replace(/\n[ \t]*\d+$/, '')
+          .trimEnd()
     }
     return { text: mergeHardWraps(pages.join('\n')), pages: doc.numPages, emptyPages }
   } finally {
@@ -61,6 +80,8 @@ export function pageRanges(pages: number[]): string {
 }
 
 const SENTENCE_END = /[。！？”」…!?.:：;；)）"]$/
+const STANDALONE =
+  /^(?:[-–—]?\s*\d+\s*[-–—]?|第\s*\d+\s*页|(?:\d+\s*\/\s*\d+))$|^(?:第[一二三四五六七八九十百零〇\d]+[章节篇]|[一二三四五六七八九十百\d]+、)/
 /** 不是可打印的 ASCII 字符（中文、全角标点等） */
 const NON_ASCII = /[^ -~]/
 const joinLines = (a: string, b: string) => (NON_ASCII.test(a.slice(-1)) || NON_ASCII.test(b[0]) ? '' : ' ')
@@ -74,6 +95,12 @@ export function mergeHardWraps(text: string): string {
   let cur = ''
   for (const raw of text.split('\n')) {
     const line = raw.trim()
+    if (STANDALONE.test(line)) {
+      if (cur) paras.push(cur)
+      paras.push(line)
+      cur = ''
+      continue
+    }
     if (!line) {
       if (cur) paras.push(cur)
       cur = ''

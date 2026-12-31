@@ -304,6 +304,35 @@ describe('长文的整理', () => {
     expect(job.draft?.body).toContain('默认正文1')
   })
 
+  it('续做旧版隐藏了示例路径的草稿，不重发没有变化的第二段', async () => {
+    const { fetch, seen } = chunkFetch((n) => filler(n))
+    const context = ctx(fetch)
+    const text = ['甲'.repeat(2200) + ' 执行 ./run.sh', '乙'.repeat(2200), '丙'.repeat(2200)].join('\n')
+    const job = newTextJob('长文.txt', text, '原文精修')
+    job.organizePrompt = buildSystemPrompt(DEFAULT_PROMPTS, '原文精修', context.config.domains, [])
+    job.chunkPlan = { target: 3000, sizes: [2214, 2200, 2200] }
+    job.chunkResults = {
+      1: { draft: { ...AI_RESULT, domainId: 1, body: '保留中段', image_captions: [] }, domainFallback: false },
+    }
+    await runJob(job, context)
+    expect(seen.sort()).toEqual([1, 3])
+    expect(job.draft?.body).toContain('保留中段')
+  })
+
+  it('长句在示例路径中间切段，模型回显后仍能恢复命令', async () => {
+    const text = '甲'.repeat(2995) + ' ./run.sh ' + '乙'.repeat(1500)
+    const job = newTextJob('脚本教程.txt', text, '原文精修')
+    await runJob(
+      job,
+      ctx(async (_, init) => {
+        const msg = JSON.parse(String(init?.body)).messages[1].content
+        expect(msg).not.toContain('run.sh')
+        return reply({ ...AI_RESULT, body: msg.split('<<<材料开始>>>\n').at(-1).split('\n<<<材料结束>>>')[0] })
+      }),
+    )
+    expect(job.draft?.body).toContain('./run.sh')
+  })
+
   it('旧草稿末段带路径时不重发已完成的首段，分段变动时不沿用错位的结果', async () => {
     const { fetch, seen } = chunkFetch((n) => filler(n))
     const context = ctx(fetch)

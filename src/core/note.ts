@@ -424,6 +424,8 @@ export interface OriginalNoteFields {
   keywords: string[]
   collectionThought?: string
   source: string
+  platform?: string
+  author?: string
   cover: string
   mode?: NoteMode
   video: string
@@ -618,6 +620,10 @@ function patchFrontmatter(d: NoteDraft, m: NoteMeta): string | null {
   }
   if (m.source !== orig.source)
     updates.push({ key: 'source', line: `source: ${q(m.source)}`, addIfMissing: !!m.source })
+  for (const key of ['platform', 'author'] as const) {
+    if (orig[key] !== undefined && m[key] !== orig[key] && !(key === 'author' && hasAuthorList(m.extra)))
+      updates.push({ key, line: key + ': ' + q(m[key]), addIfMissing: !!m[key] })
+  }
   if (m.cover !== orig.cover) updates.push({ key: 'cover', line: `cover: ${q(m.cover)}`, addIfMissing: !!m.cover })
   if ((m.video ?? '') !== orig.video)
     updates.push({ key: 'video', line: `video: ${q(m.video ?? '')}`, addIfMissing: !!m.video })
@@ -752,6 +758,11 @@ const imageLine = (i: NoteImage) => {
   return `![${alt}](${/[\s()]/.test(i.path) ? `<${i.path}>` : i.path})`
 }
 
+/** 外部剪藏工具的作者列表属于原文件，不用分享文字推断的单个作者替换。 */
+export function hasAuthorList(extra?: string) {
+  return !!extra && /^["']?author["']?\s*:/m.test(extra)
+}
+
 /** 拼成笔记（方案第 10.3 节）。图片放在正文前面，第一张也是封面（由调用方填 meta.cover） */
 export function buildMarkdown(d: NoteDraft, m: NoteMeta, images: NoteImage[] = [], attachments: string[] = []): string {
   const patched = patchFrontmatter(d, m)
@@ -781,9 +792,9 @@ export function buildMarkdown(d: NoteDraft, m: NoteMeta, images: NoteImage[] = [
       ...(d.collectionThought?.trim() ? [`collection_thought: ${q(d.collectionThought)}`] : []),
       ...(had('source', !!m.source) ? [`source: ${q(m.source)}`] : []),
       ...(had('platform', !!m.platform) ? [`platform: ${q(m.platform)}`] : []),
-      ...(had('author', !!m.author) && !inExtra('author') ? [`author: ${q(m.author)}`] : []),
+      ...(had('author', !!m.author) && !hasAuthorList(extra) ? [`author: ${q(m.author)}`] : []),
       ...(m.created ? [`created: ${/^\d{4}-\d{2}-\d{2}$/.test(m.created) ? m.created : q(m.created)}`] : []),
-      ...(m.collectedAt ? [`collected_at: ${q(m.collectedAt)}`] : []),
+      ...(m.collectedAt && !inExtra('collected_at') ? [`collected_at: ${q(m.collectedAt)}`] : []),
       ...(had('cover', !!m.cover) ? [`cover: ${q(m.cover)}`] : []),
       ...(m.transcript ? [`transcript: ${q(m.transcript)}`] : []),
       ...(m.audio ? [`contenttomd_audio: ${q(m.audio)}`] : []),
@@ -844,6 +855,7 @@ const NoteFileSchema = z.object({
   platform: z.string().catch(''),
   author: z.string().catch(''),
   created: z.string().catch(''),
+  collectedAt: z.string().optional(),
   video: z.string().catch(''),
   audio: z.string().catch(''),
   mediaSize: z.number().nullish(),

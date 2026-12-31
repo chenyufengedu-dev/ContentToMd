@@ -57,8 +57,8 @@ import visualSpeech from '../prompts/_视频口播.md?raw'
 import { usesDefaultPrompt } from './defaultPrompts'
 import type { RecoveryMedia } from './noteRecovery'
 import { modelText, withoutLocalLinks, mergeLabels, type ImportedFacts } from './importNote'
-import { redactLocalPaths } from './modelPrivacy'
-import { importExcerpt, mergeEvidence } from './importExcerpt'
+import { protectExamples, redactLocalPaths } from './modelPrivacy'
+import { EXCERPT_LIMIT, importExcerpt, mergeEvidence } from './importExcerpt'
 import {
   buildImageExtractionBody,
   extractionResult,
@@ -652,6 +652,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
     )
       system = withScopedSummary(system)
     const reference = modelText(supplement)
+    const examples = byText ? protectExamples(withoutLocalLinks(job.transcript!)) : undefined
     const user = frames.length
       ? [
           { type: 'text', text: buildUserMessage('视频', withSupplement(videoSpeech(job), reference), extra) },
@@ -662,7 +663,11 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
         ]
       : images
         ? imageMessage(images, extra, post)
-        : buildUserMessage(sourceDesc(job), withSupplement(modelText(job.transcript!), reference), extra)
+        : buildUserMessage(
+            sourceDesc(job),
+            withSupplement(examples?.material ?? modelText(job.transcript!), reference),
+            extra,
+          )
     // 返回格式不对时自动重试 1 次（方案第 8 节）
     for (let attempt = 0; ; attempt++) {
       try {
@@ -693,6 +698,7 @@ const STEPS: Record<StepId, (job: Job, ctx: RunContext, step: StepState, system:
           const intro = supplement ? '以下文字根据视频里的说话内容和补充文字整理。' : VIDEO_SPEECH_INTRO
           parsed.draft.body = `> ${intro}\n\n${parsed.draft.body}`
         }
+        if (examples) parsed.draft.body = examples.restore(parsed.draft.body)
         if (mode === '原文精修' && supplement) parsed.draft.body += '\n\n' + supplementSection(supplement)
         job.draft = parsed.draft
         if (frames.length && job.frameTimes && parsed.frameLinks.length) {
@@ -803,7 +809,7 @@ function withSupplement(speech: string, supplement: string) {
   return supplement ? `语音转写：\n${speech}\n\n补充文字：\n${supplement}` : speech
 }
 
-function supplementSection(text: string) {
+export function supplementSection(text: string) {
   return `### 补充文字\n\n${text}`
 }
 
@@ -858,9 +864,16 @@ const sourceDesc = (job: Job) =>
 async function fillMeta(job: Job, ctx: RunContext, step: StepState, text: string) {
   const spoken = job.type === '视频' || job.type === '音频'
   const sentences = spoken ? splitSentences(text, 'transcript') : []
-  const system = buildMetaPrompt(ctx.prompts, ctx.config.domains, ctx.existingTags, spoken)
+  // 编号本身也占上下文。超长口播只补信息，正文沿用原句在本地分段，避免把摘录位置套在全文上。
+  const numbered =
+    spoken && text.length <= EXCERPT_LIMIT
+      ? modelText(sentences.map((s, i) => `[${i + 1}] ${s.trimEnd()}`).join('\n'))
+      : ''
+  const useNumbers = !!numbered && numbered.length <= EXCERPT_LIMIT
+  const system = buildMetaPrompt(ctx.prompts, ctx.config.domains, ctx.existingTags, useNumbers)
   let material: string
-  if (spoken) material = sentences.map((s, i) => `[${i + 1}] ${s.trimEnd()}`).join('\n')
+  if (useNumbers) material = numbered
+  else if (spoken) material = importExcerpt(modelText(sentences.map((s) => s.trimEnd()).join('\n')))
   else {
     const clean = modelText(text)
     material = job.mode === '导入笔记' ? importExcerpt(clean) : clean.slice(0, META_MAX_CHARS)
@@ -871,7 +884,7 @@ async function fillMeta(job: Job, ctx: RunContext, step: StepState, text: string
     if (parsed) {
       job.draft = {
         ...parsed.draft,
-        body: spoken ? joinParagraphs(sentences, parsed.paragraphs) : text,
+        body: spoken ? joinParagraphs(sentences, useNumbers ? parsed.paragraphs : []) : text,
       }
       job.domainFallback = parsed.domainFallback
       return
@@ -986,7 +999,8 @@ async function organizeInChunks(
 ) {
   const refining = job.mode === '原文精修'
   const linked = withoutLocalLinks(job.transcript!)
-  const source = redactLocalPaths(linked)
+  const examples = protectExamples(linked)
+  const source = examples.material
   const chunks = splitTextChunks(source, target)
   const supplement = mediaSupplement(job)
   // 分段精修只把简介开头作为校对依据，避免每段都发送长文。文末完整保留一次。
@@ -1000,7 +1014,9 @@ async function organizeInChunks(
   const results: Record<number, ChunkResult> = same ? saved : {}
   const halves = (same && plan?.halves) || {}
   if (!same && saved && plan && linked !== source) {
-    const old = splitTextChunks(linked, target)
+    // 更早的版本只替换附件链接，上一版也会把命令里的路径替换为 local-file。
+    let old = splitTextChunks(redactLocalPaths(linked), target)
+    if (old.map((s) => s.length).join() !== plan.sizes.join()) old = splitTextChunks(linked, target)
     if (old.map((s) => s.length).join() === plan.sizes.join()) {
       for (const [i, chunk] of chunks.entries()) {
         if (saved[i] && old[i] && redactLocalPaths(old[i]) === chunk) results[i] = saved[i]
@@ -1135,7 +1151,7 @@ async function organizeInChunks(
   job.draft = {
     ...head,
     // 精修的补充文字不进各段正文，在文末保留一次
-    body: supplement && refining ? body + '\n\n' + supplementSection(supplement) : body,
+    body: examples.restore(body) + (supplement && refining ? '\n\n' + supplementSection(supplement) : ''),
   }
   job.domainFallback = domainFallback
   job.chunkResults = undefined

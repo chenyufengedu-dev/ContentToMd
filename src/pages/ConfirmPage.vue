@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import OrganizeMenu from '../components/OrganizeMenu.vue'
 import MediaSummary from '../components/MediaSummary.vue'
+import { parseShareText, type ShareInfo } from '../core/shareText'
 import { mediaSize, savedSupplement, type OrganizeSource } from '../core/organize'
 import type { Organization } from '../core/noteRecovery'
 import { EditorState } from '@tiptap/pm/state'
@@ -38,6 +39,7 @@ import {
   ChevronLeft,
   ChevronRight,
   User,
+  LoaderCircle,
   AudioLines,
   ImageOff,
   ExternalLink,
@@ -55,7 +57,7 @@ import {
   storeLabel,
 } from '../core/config'
 import { writeImage as storeImage, writeImages } from '../shell/noteImages'
-import { mediaSource as jobMediaSource, type Job, type PartialNote } from '../core/pipeline'
+import { mediaSource as jobMediaSource, supplementSection, type Job, type PartialNote } from '../core/pipeline'
 import {
   attachmentPrefix,
   folderOf,
@@ -67,6 +69,7 @@ import {
 import { isLocalPath, keepBodyAttachments } from '../core/importNote'
 import {
   buildMarkdown,
+  hasAuthorList,
   INLINE_IMAGE_FILE_PREFIX,
   rebaseBodyAttachments,
   safeFileTitle,
@@ -276,11 +279,26 @@ async function revealMarkdown() {
 }
 
 const sourceLink = ref(props.edit?.meta.source ?? props.job.source ?? '')
+const originalCredit = { platform: props.edit?.meta.platform ?? '', author: props.edit?.meta.author ?? '' }
+const sourceCredit = ref(originalCredit)
+const pastedShare = ref<ShareInfo>()
 const sourceEdit = ref<string | null>(null)
-const sourceChanged = computed(() => sourceEdit.value !== null && sourceEdit.value.trim() !== sourceLink.value)
+const sourceChanged = computed(
+  () => sourceEdit.value !== null && (sourceEdit.value.trim() !== sourceLink.value || !!pastedShare.value),
+)
 const sourceInput = ref<HTMLInputElement>()
 
+function pasteSource(e: ClipboardEvent) {
+  if (!props.edit) return
+  const raw = e.clipboardData?.getData('text')?.trim()
+  const info = raw && parseShareText(raw)
+  if (!info || raw === info.url) return
+  e.preventDefault()
+  pastedShare.value = info
+  sourceEdit.value = info.url
+}
 async function editSourceLink() {
+  pastedShare.value = undefined
   sourceEdit.value = sourceLink.value
   await nextTick()
   sourceInput.value?.focus({ preventScroll: true })
@@ -291,10 +309,27 @@ async function editSourceLink() {
 function applySourceLink() {
   if (sourceEdit.value === null) return
   if (sourceChanged.value) {
-    sourceLink.value = sourceEdit.value.trim()
+    let url = sourceEdit.value.trim()
+    if (props.edit) {
+      // 系统菜单可能只触发 input，没有 paste 事件。
+      const parsed = parseShareText(url)
+      const share = pastedShare.value?.url === url ? pastedShare.value : parsed?.url !== url ? parsed : undefined
+      if (share) url = share.url
+      const prior = sourceCredit.value
+      const linked = !!prior.platform && parseShareText(sourceLink.value)?.platform === prior.platform
+      const changed = url !== sourceLink.value
+      sourceCredit.value = {
+        platform: share?.platform || (changed && linked ? '' : prior.platform),
+        author: hasAuthorList(props.edit.meta.extra)
+          ? prior.author
+          : share?.author || (changed && linked ? '' : prior.author),
+      }
+    }
+    sourceLink.value = url
     if (!props.edit) emit('sourceChanged', sourceLink.value)
   }
   sourceEdit.value = null
+  pastedShare.value = undefined
 }
 
 async function copySourceLink() {
@@ -548,7 +583,10 @@ function seekFromSlider(event: Event) {
 }
 function play(player: HTMLMediaElement) {
   void player.play().catch((error) => {
-    if (!disposed && error?.name !== 'AbortError') videoToast(`无法播放${props.job.type}。`, true)
+    if (!disposed && error?.name !== 'AbortError') {
+      if (savedAudio.value) playbackFailed.value = true
+      else videoToast(`无法播放${props.job.type}。`, true)
+    }
   })
 }
 function replay(time: number) {
@@ -708,6 +746,7 @@ onBeforeUnmount(() => {
   videoLoading.abort()
   releaseVideoPlayer()
   if (audioUrl) URL.revokeObjectURL(audioUrl)
+  if (recordingUrl) URL.revokeObjectURL(recordingUrl)
   if (videoUrl.value) URL.revokeObjectURL(videoUrl.value)
   savedFrameUrls.forEach((url) => URL.revokeObjectURL(url))
 })
@@ -719,6 +758,7 @@ let savedCover = props.edit?.meta.cover ?? ''
 let savedTranscript = props.edit?.meta.transcript
 const savedVideo = ref(props.edit?.meta.video)
 const savedAudio = ref(props.edit?.meta.audio)
+const savedMedia = computed(() => (props.job.type === '音频' ? savedAudio.value : savedVideo.value))
 let savedFileContent = props.edit?.originalText ?? ''
 let savedFrontmatterText = props.edit?.meta.originalText
 let savedFrontmatterDraft = props.edit?.meta.originalDraft
@@ -1246,6 +1286,7 @@ const snapshotFields = (includePendingFrames = true, attachments = savedAttachme
   form.collectionThought,
   form.summary,
   sourceLink.value,
+  sourceCredit.value,
   attachments,
   includePendingFrames ? pendingAttachments.value.map((file) => file.name) : [],
   pics.map((p) => [p.crop ?? null, p.width ?? null]),
@@ -1308,10 +1349,44 @@ const isMedia = computed(() => props.job.type === '视频' || props.job.type ===
 const retainedPath = computed(() => {
   const e = props.edit
   if (!e || !isMedia.value || e.mediaSize === null || e.mediaSize === 0) return ''
-  const rel = props.job.type === '视频' ? savedVideo.value : savedAudio.value
+  const rel = savedMedia.value
+  if (props.job.type === '音频' && !/\.(?:mp3|wav|m4a)$/i.test(rel ?? '')) return ''
   const path = rel ? resolveAttachment(e.path, rel) : ''
-  return path.startsWith('附件/') ? path : ''
+  return path.startsWith('附件/') && !path.split(/[\\/]/).includes('..') ? path : ''
 })
+let recordingUrl = ''
+let recordingRead: Promise<Blob> | undefined
+const loadingAudio = ref(false)
+let playbackRequest = 0
+function readRecording() {
+  return (recordingRead ??= readVideoAttachment(notesRoot(props.config), retainedPath.value, videoLoading.signal).catch(
+    (error) => {
+      recordingRead = undefined
+      throw error
+    },
+  ))
+}
+async function toggleRecording() {
+  const player = audioPlayer.value
+  if (!player || !retainedPath.value || loadingAudio.value || !props.active) return
+  if (!recordingUrl) {
+    const request = ++playbackRequest
+    loadingAudio.value = true
+    try {
+      const blob = await readRecording()
+      if (disposed || request !== playbackRequest || player !== audioPlayer.value || !props.active) return
+      recordingUrl = URL.createObjectURL(blob)
+      recordingRead = undefined
+      player.src = recordingUrl
+    } catch {
+      if (!disposed && request === playbackRequest) playbackFailed.value = true
+      return
+    } finally {
+      loadingAudio.value = false
+    }
+  }
+  togglePlayback()
+}
 const mediaName = computed(() => localFile.value?.name ?? retainedPath.value.split('/').at(-1))
 const preview = shallowRef<{ poster?: string; wave?: ReturnType<typeof waveformOutline>; seconds?: number }>({})
 const mediaInfo = computed(() => ({
@@ -1329,7 +1404,9 @@ onMounted(async () => {
   if (!video && (size > 10 * 1024 ** 2 || (props.job.duration ?? 0) > 600)) return
   const signal = videoLoading.signal
   try {
-    const blob = file ?? (await readVideoAttachment(notesRoot(props.config), retainedPath.value, signal))
+    const blob =
+      file ??
+      (await (video ? readVideoAttachment(notesRoot(props.config), retainedPath.value, signal) : readRecording()))
     signal.throwIfAborted()
     if (video) {
       const url = URL.createObjectURL(blob)
@@ -1350,7 +1427,6 @@ onMounted(async () => {
     // 解不开时保留文件名、大小和原文件，不阻止整理或保存。
   }
 })
-const SUPPLEMENT_SECTION = '\n\n### 补充文字\n\n'
 // 新增页已整理过的图文把原帖存成独立的原文附件。附件缺失时也不能用 AI 正文冒充原帖。
 const hasImagePost = computed(() => props.job.type === '图片' && !!(savedOriginal.value || props.edit?.meta.transcript))
 const noteSupplement = computed(() => {
@@ -1374,7 +1450,7 @@ const organizeSource = computed<OrganizeSource>(() => {
     body,
     // 普通打字时只更新素材状态，打开整理选项后才解析旧稿的补充章节。
     get supplement() {
-      if (type !== '图片' || !trusted) return undefined
+      if (!trusted) return undefined
       return hasImagePost.value ? savedOriginal.value : noteSupplement.value?.text
     },
     images: type === '图片' && trusted ? pics.filter((_, i) => pictureVisible(i)).map((p) => p.file) : [],
@@ -1472,6 +1548,13 @@ function previewOrganization(result: Job, original: string) {
   priorFiles = { attachments: [...pendingAttachments.value], frames: frameSnapshot() }
   const draft = result.draft
   const supplement = noteSupplement.value?.remainder ?? ''
+  // 精修已经在文末放了本次选中的文字。换回完整的小节，保留后面的私人手记。
+  const appended =
+    result.supplement?.trim() && result.mode === '原文精修' ? supplementSection(result.supplement.trim()) : ''
+  const body =
+    appended && supplement.trim() && draft.body.endsWith(appended)
+      ? draft.body.slice(0, -appended.length).trimEnd()
+      : draft.body
   organization.value = {
     mode: result.mode,
     original,
@@ -1479,6 +1562,7 @@ function previewOrganization(result: Job, original: string) {
     imageOnly: result.type === '图片' ? !result.transcript?.trim() : undefined,
     before,
     sourceLink: sourceLink.value,
+    sourceCredit: sourceCredit.value,
     applied: false,
     previous: {
       attachments: [...savedAttachments.value],
@@ -1501,7 +1585,7 @@ function previewOrganization(result: Job, original: string) {
     keywords: before.keywords.length ? before.keywords : draft.keywords,
     body: keepBodyAttachments(
       before.body,
-      supplement.trim() ? draft.body + SUPPLEMENT_SECTION + supplement : draft.body,
+      supplement.trim() ? [body, supplementSection(supplement)].filter(Boolean).join('\n\n') : body,
     ),
   })
   generatedSnapshot = snapshot()
@@ -1523,6 +1607,7 @@ function revertOrganization() {
   switchFromVideo(false)
   sourceEdit.value = null
   sourceLink.value = prior.sourceLink
+  sourceCredit.value = prior.sourceCredit ?? originalCredit
   organization.value = undefined
   setDraft(prior.before, priorState)
   const previous = prior.previous
@@ -1592,6 +1677,7 @@ watch(
       Object.assign(form, { title, domainId, tags: [...tags], keywords: [...keywords], summary })
       if (recovery.draft.collectionThought !== undefined) form.collectionThought = recovery.draft.collectionThought
       if (recovery.sourceLink !== undefined) sourceLink.value = recovery.sourceLink
+      if (recovery.sourceCredit) sourceCredit.value = recovery.sourceCredit
       if (recovery.savedAttachments) savedAttachments.value = [...recovery.savedAttachments]
       if (recovery.removedFrames) removedFrames.value = [...recovery.removedFrames]
       const attachments = [...(props.recoveryMedia?.attachments ?? [])]
@@ -1694,6 +1780,7 @@ function persistRecovery(): Promise<void> {
           organization: organization.value,
           domainName: domainName.value,
           sourceLink: sourceLink.value,
+          sourceCredit: sourceCredit.value,
           savedAttachments: [...savedAttachments.value],
           removedFrames: [...removedFrames.value],
           images: pics.flatMap((p, index) => {
@@ -1789,8 +1876,9 @@ const duration = computed(() => {
 const comparing = ref(mediaPreview)
 const showPlayer = computed(() => videoPanel.value || (mediaPreview && comparing.value))
 watch(
-  () => props.active && showPlayer.value,
+  () => props.active && (showPlayer.value || !!savedAudio.value),
   (visible) => {
+    if (!visible) playbackRequest++
     if (!visible && !playerEl.value?.paused) playerEl.value?.pause()
   },
 )
@@ -2252,6 +2340,7 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
     audio: savedAudio.value,
     transcript: savedTranscript,
     source: sourceLink.value,
+    ...sourceCredit.value,
     originalText: savedFrontmatterText,
     originalDraft: savedFrontmatterDraft,
   }
@@ -2390,6 +2479,8 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
       keywords: [...submitted.keywords],
       collectionThought: submitted.collectionThought,
       source: meta.source,
+      platform: meta.platform,
+      author: meta.author,
       cover: meta.cover,
       video: meta.video ?? '',
       mode: meta.mode,
@@ -2958,7 +3049,51 @@ onBeforeUnmount(() => {
 
         <p v-if="sourceMode" class="body-notice">正文含暂不支持的 HTML，可在下方编辑 Markdown 源码。</p>
         <div ref="bodyWrap" class="body-wrap" :inert="organizing" style="view-transition-name: note-body">
-          <MediaSummary v-if="mediaName && noteMode === '本地收藏'" v-bind="mediaInfo" />
+          <MediaSummary v-if="mediaName && (noteMode === '本地收藏' || savedAudio)" v-bind="mediaInfo">
+            <template v-if="savedAudio && retainedPath" #default>
+              <audio
+                ref="audioPlayer"
+                @loadedmetadata="loadMetadata"
+                @timeupdate="playTime = audioPlayer?.currentTime ?? 0"
+                @play="playing = true"
+                @pause="playing = false"
+                @ended="playing = false"
+                @error="playbackFailed = true"
+              />
+              <div class="video-controls recording-controls">
+                <button
+                  v-press="'icon'"
+                  type="button"
+                  class="video-icon"
+                  :aria-label="loadingAudio ? '读取声音…' : playing ? '暂停' : '播放'"
+                  :disabled="loadingAudio"
+                  @click="toggleRecording"
+                >
+                  <component
+                    :is="loadingAudio ? LoaderCircle : playing ? Pause : Play"
+                    :class="{ 'pause-icon': playing }"
+                    :size="16"
+                  />
+                </button>
+                <input
+                  class="video-progress"
+                  :style="{ '--played': playbackPercent }"
+                  aria-label="音频进度"
+                  type="range"
+                  min="0"
+                  :max="playDuration"
+                  :disabled="!playDuration"
+                  step="0.01"
+                  :value="playTime"
+                  @input="seekFromSlider"
+                />
+                <span class="video-clock"
+                  >{{ cueTime(playTime) }} / {{ cueTime(clockDuration || mediaInfo.seconds || 0) }}</span
+                >
+              </div>
+              <p v-if="playbackFailed" role="status" class="video-status">无法播放原文件，请在附件中打开原音频。</p>
+            </template>
+          </MediaSummary>
           <p v-if="showNoSpeech" class="body-notice body-notice-video">没识别到视频里的说话内容。</p>
           <textarea
             v-if="sourceMode"
@@ -2971,7 +3106,7 @@ onBeforeUnmount(() => {
             @input="onSourceInput"
           />
           <EditorContent v-else :editor="editor" class="body" @click="onBodyClick" />
-          <MediaSummary v-if="mediaName && noteMode !== '本地收藏'" v-bind="mediaInfo" />
+          <MediaSummary v-if="mediaName && noteMode !== '本地收藏' && !savedAudio" v-bind="mediaInfo" />
           <Transition name="paste-undo">
             <button
               v-if="pasteUndo"
@@ -3554,13 +3689,13 @@ onBeforeUnmount(() => {
                   <dt><component :is="sourceIcon" :size="16" />{{ job.type }}文件</dt>
                   <dd class="file">{{ job.fileName }}</dd>
                 </div>
-                <div v-if="edit && edit.meta.platform" class="fact">
+                <div v-if="edit && sourceCredit.platform" class="fact">
                   <dt><Globe :size="16" />平台</dt>
-                  <dd data-note-field="平台">{{ edit.meta.platform }}</dd>
+                  <dd data-note-field="平台">{{ sourceCredit.platform }}</dd>
                 </div>
-                <div v-if="edit && edit.meta.author" class="fact">
+                <div v-if="edit && sourceCredit.author" class="fact">
                   <dt><User :size="16" />作者</dt>
-                  <dd class="file" data-note-field="作者">{{ edit.meta.author }}</dd>
+                  <dd class="file" data-note-field="作者">{{ sourceCredit.author }}</dd>
                 </div>
                 <div v-if="edit && retainedPath" class="fact">
                   <dt><component :is="sourceIcon" :size="16" />{{ job.type }}文件</dt>
@@ -3590,6 +3725,8 @@ onBeforeUnmount(() => {
                         spellcheck="false"
                         autocorrect="off"
                         autocapitalize="off"
+                        @paste="pasteSource"
+                        @input="pastedShare = undefined"
                         @keydown.enter.stop.prevent="applySourceLink"
                         @keydown.esc.stop.prevent="sourceEdit = null"
                       />
@@ -3634,19 +3771,22 @@ onBeforeUnmount(() => {
                   <input ref="attachmentPicker" type="file" multiple hidden @change="pickAttachments" />
                 </div>
                 <ul
-                  v-if="savedVideo || savedAttachments.length || pendingAttachments.length"
+                  v-if="savedMedia || savedAttachments.length || pendingAttachments.length"
                   class="facts note-attachments"
                 >
-                  <li v-if="savedVideo">
-                    <Video :size="16" aria-hidden="true" />
+                  <li v-if="savedMedia">
+                    <component :is="job.type === '音频' ? Mic : Video" :size="16" aria-hidden="true" />
                     <button
                       class="attachment-name attachment-open"
-                      :title="savedVideo.split('/').pop()"
-                      @click="openNoteAttachment(savedVideo)"
+                      :title="savedMedia.split('/').pop()"
+                      :disabled="job.type === '音频' && !retainedPath"
+                      @click="openNoteAttachment(savedMedia)"
                     >
-                      {{ savedVideo.split('/').pop() }}
+                      {{ savedMedia.split('/').pop() }}
                     </button>
-                    <span class="attachment-status">原视频</span>
+                    <span class="attachment-status">{{
+                      job.type === '音频' ? (retainedPath ? '原音频' : '找不到原文件') : '原视频'
+                    }}</span>
                   </li>
                   <li v-for="(path, i) in savedAttachments" :key="path">
                     <FileText :size="16" aria-hidden="true" />
@@ -5270,11 +5410,17 @@ button.reference-add:hover:not(:disabled) {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
-.video-controls {
+.video-controls:not(.recording-controls) {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   row-gap: 0;
+}
+.recording-controls {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--sp-2);
 }
 .video-unit:not(.synced) .video-controls {
   column-gap: var(--sp-2);

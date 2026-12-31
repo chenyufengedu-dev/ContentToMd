@@ -2025,7 +2025,8 @@ struct NoteHead {
     transcript: String,
 }
 
-const KNOWN_KEYS: [&str; 18] = [
+const KNOWN_KEYS: [&str; 19] = [
+    "collected_at",
     "contenttomd_audio",
     "contenttomd_range",
     "collection_thought",
@@ -2162,7 +2163,7 @@ fn parse_note_snapshot(rel: &str, text: String) -> Result<NoteFile, String> {
         let mut properties = parsed.data.unwrap_or_default();
         let mut issues = Vec::new();
         let mut preserved = Map::new();
-        for key in KNOWN_KEYS.into_iter().chain(["collected_at"]) {
+        for key in KNOWN_KEYS {
             if matches!(key, "tags" | "keywords") {
                 if let Some(Value::String(labels)) = properties.get_mut(key) {
                     let labels = labels
@@ -2188,7 +2189,7 @@ fn parse_note_snapshot(rel: &str, text: String) -> Result<NoteFile, String> {
                 if !valid {
                     if !value.is_null() {
                         issues.push(key.to_string());
-                        if matches!(key, "tags" | "keywords") {
+                        if matches!(key, "tags" | "keywords" | "collected_at") {
                             preserved.insert(key.into(), value.clone());
                         }
                     }
@@ -5566,6 +5567,14 @@ aliases:
         .unwrap_err()
         .contains("已被其他程序修改"));
         assert_eq!(fs::read_to_string(file).unwrap(), "外部版本");
+    }
+
+    #[test]
+    fn collected_time_is_not_an_external_property() {
+        let md = "---\ncollected_at: \"2026-12-28T16:12:11.123Z\"\nowner: Sam\n---\n正文";
+        let note = parse_note_snapshot("设计/笔记.md", md.to_owned()).unwrap();
+        assert_eq!(note.collected_at, "2026-12-28T16:12:11.123Z");
+        assert_eq!(note.extra.trim(), "owner: Sam");
     }
 
     #[test]

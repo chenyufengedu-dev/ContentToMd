@@ -1006,6 +1006,28 @@ describe('外部笔记只加标签时，其余内容逐字保留', () => {
     expect(saved).toBe(original.replace('tags: ["clippings"]', 'tags: ["clippings", "新标签"]'))
   })
 
+  it('旧版附加属性也有收藏时间时，重建文件头只写一次并保留其他属性', () => {
+    const time = '2026-12-28T16:12:11.123Z'
+    const md = buildMarkdown(
+      { title: '记录', domainId: 1, tags: [], keywords: [], summary: '', body: '正文', image_captions: [] },
+      {
+        type: '文字',
+        mode: '本地收藏',
+        domain: '其他',
+        created: '',
+        source: '',
+        author: '',
+        platform: '',
+        cover: '',
+        collectedAt: time,
+        extra: 'collected_at: "' + time + '"\naliases: [计划]',
+      },
+    )
+    expect(md.match(/^collected_at:/gm)).toHaveLength(1)
+    expect(md).toContain(time)
+    expect(md).toContain('aliases: [计划]')
+  })
+
   it('不传原文直接生成时，不认识的 type/mode 与 extra 里的 author 列表也能正确写回不重复', () => {
     const md = buildMarkdown(
       { title: '外文', domainId: 1, tags: ['新标签'], keywords: [], summary: '', body: '正文', image_captions: [] },

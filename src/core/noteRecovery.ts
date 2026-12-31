@@ -16,10 +16,12 @@ const recoveryFrame = z.object({
   crop: rect.nullish(),
   displayWidth: z.number().positive().optional(),
 })
+const sourceCredit = z.object({ platform: z.string(), author: z.string() }).optional()
 const organizationSchema = z.object({
   mode: z.enum(MODES),
   before: NoteDraftSchema,
   sourceLink: z.string(),
+  sourceCredit,
   original: z.string(),
   mediaSource: z.enum(MEDIA_SOURCE).optional(),
   imageOnly: z.boolean().optional(),
@@ -54,6 +56,7 @@ export const NoteRecoverySchema = z.object({
   organization: organizationSchema.optional(),
   domainName: z.string().optional(),
   sourceLink: z.string().optional(),
+  sourceCredit,
   savedAttachments: z.array(z.string()).optional(),
   removedFrames: z.array(z.number().int().nonnegative()).optional(),
   pendingAttachments: z.array(recoveryAsset).optional(),

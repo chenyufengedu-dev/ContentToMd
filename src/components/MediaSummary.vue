@@ -19,10 +19,11 @@ defineProps<{
       <polygon :points="wave.peaks" opacity=".63" />
       <polygon :points="wave.energy" opacity=".95" />
     </svg>
+    <slot />
     <figcaption>
       <component :is="video ? Video : Mic" :size="16" />
       <span :title="name">{{ name }}</span>
-      <small v-if="seconds">{{ formatDuration(seconds) }}</small>
+      <small v-if="seconds && !$slots.default">{{ formatDuration(seconds) }}</small>
       <small v-if="size">{{ mediaSize(size) }}</small>
     </figcaption>
   </figure>

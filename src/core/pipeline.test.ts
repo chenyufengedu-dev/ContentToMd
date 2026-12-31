@@ -170,6 +170,37 @@ function ctx(fetch: Fetch): RunContext {
   }
 }
 
+it('技术教程的示例路径只在本地还原，实际目录不外发，原有 local-file 不变', async () => {
+  const source =
+    "执行 ./install.sh --port 8080\nimport x from './utils'\n编辑 ~/.zshrc 和 /etc/nginx/nginx.conf\nlocal-file"
+  const job = newTextJob('教程.txt', source + '\n私人资料 /Users/Alice/日记.md', '原文精修')
+  let sent = ''
+  await runJob(
+    job,
+    ctx(async (_, init) => {
+      sent = JSON.parse(String(init?.body)).messages.at(-1).content
+      return chatOk({ ...AI_RESULT, body: sent.slice(sent.indexOf('执行'), sent.indexOf('\n私人资料')) })()
+    }),
+  )
+  expect(sent).not.toMatch(/install\.sh|utils|zshrc|nginx|Alice|日记/)
+  expect(job.draft?.body).toBe(source)
+})
+
+it('超长转写只发一次有限的摘要材料，正文按本地规则分段，保留末句和全部原文', async () => {
+  const original = '今天是一场测试。'.repeat(10000) + '最后决定延期。'
+  const job = organizeJob(
+    organizePlan({ type: '视频', local: false, original, media: '', body: '', images: [] }, '提取内容'),
+  )
+  const { fetch, calls } = fakeServices([chatOk({ title: '演示', paragraphs: [1, 2] })])
+  await runJob(job, ctx(fetch))
+  expect([calls.chat, calls.asr]).toEqual([1, 0])
+  const sent = (calls.bodies[0] as { messages: { content: string }[] }).messages[1].content
+  expect(sent.length).toBeLessThan(12500)
+  expect(sent).toContain('最后决定延期。')
+  expect(job.draft?.body.startsWith('今天是一场测试。'.repeat(4) + '\n\n')).toBe(true)
+  expect(job.draft?.body.replaceAll('\n\n', '')).toBe(original)
+})
+
 describe('runJob', () => {
   it.each([true, false])('只发选段内的采样，转写时间回到原片（分块读取 %s）', async (blob) => {
     const job = newJob('会谈.wav', '音频', '提取内容')

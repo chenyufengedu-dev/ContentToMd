@@ -104,6 +104,16 @@ it('正文里的本机和共享盘路径只在模型副本中隐藏，保留相�
   )
 })
 
+it('引号包住整句话时保留决定，也不能泄露带空格的目录和文件名', () => {
+  expect(modelText('他说：“~/桌面/旧方案.pdf 已经作废，改用新方案，预算降到 50 万。”')).toBe(
+    '他说：“local-file 已经作废，改用新方案，预算降到 50 万。”',
+  )
+  expect(modelText('"C:\\My Notes\\v1.0\\Annual Report.pdf was approved."')).toBe('"local-file was approved."')
+  expect(modelText('“/Users/A B/个人 资料”与“~/工作/方案.pdf 备份版.docx”')).toBe('“local-file”与“local-file”')
+  expect(modelText('“/Users/A/合同.pdf 私密名单.docx 作废，另行安排。”')).toBe('“local-file 作废，另行安排。”')
+  expect(modelText('“/Users/A/测试.pdf，预算改至12/28执行。”')).toBe('“local-file，预算改至12/28执行。”')
+})
+
 it('正常网址、接口、日期、单位和普通斜杠不作本机路径处理', () => {
   const text = [
     '见 https://example.org/Users/test/file?a=/home/page 与 [链接](https://example.com/x/D:/data)',

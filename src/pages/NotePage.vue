@@ -154,6 +154,8 @@ function recoveryMatchesFile(record: NoteRecovery, file: FileVersion) {
     same(draft.keywords, file.keywords) &&
     draft.collectionThought === (file.collectionThought ?? '') &&
     (record.sourceLink === undefined || record.sourceLink === file.source) &&
+    (!record.sourceCredit ||
+      (record.sourceCredit.platform === file.platform && record.sourceCredit.author === file.author)) &&
     (record.savedAttachments === undefined || same(record.savedAttachments, disk.attachments)) &&
     !record.pendingAttachments?.length &&
     !record.frames?.length &&
@@ -805,6 +807,7 @@ async function loadVersion(f: FileVersion, accept = () => !loading.signal.aborte
       platform: f.platform,
       author: f.author,
       created: f.created,
+      collectedAt: f.collectedAt,
       cover: f.cover,
       video: f.video,
       audio: f.audio,
@@ -824,6 +827,8 @@ async function loadVersion(f: FileVersion, accept = () => !loading.signal.aborte
         keywords: [...f.keywords],
         collectionThought: f.collectionThought,
         source: f.source,
+        platform: f.platform,
+        author: f.author,
         cover: f.cover,
         video: f.video,
         audio: f.audio,

@@ -5,6 +5,14 @@ import { isScanned, LONG_TEXT_CHARS, mergeHardWraps, readDocx, readPdf } from '.
 const fixture = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)).buffer as ArrayBuffer
 
 describe('readPdf', () => {
+  it('连续页脚不打断跨页句子，正文位置的数字原样保留', async () => {
+    const pdf = atob(twoPagePdf).replace(/(First|Second) page line two/g, (line) =>
+      (line.startsWith('First') ? '1' : '2').padEnd(line.length),
+    )
+    const read = async (data: string) => (await readPdf(new TextEncoder().encode(data).buffer)).text
+    expect(await read(pdf)).toBe('First page line one\n1\nSecond page line one\n2')
+    expect(await read(pdf.replaceAll('0 -20 Td (', '0 -140 Td('))).toBe('First page line one Second page line one')
+  })
   it('取出文字，按页面宽度硬换行的句子合并成段', async () => {
     const r = await readPdf(fixture(twoPagePdf))
     expect(r.pages).toBe(2)
@@ -67,6 +75,13 @@ describe('LONG_TEXT_CHARS', () => {
 })
 
 describe('mergeHardWraps', () => {
+  it('独立页码和章节标题不接到上一行，保留数字正文和短句尾', () => {
+    const line = '一个好的界面应当让用户一眼看出'
+    for (const next of ['12', '第 12 页', '二、核心结论', '第三章 交互设计', '2026']) {
+      expect(mergeHardWraps(line + '\n' + next + '\n下一行。')).toBe(line + '\n' + next + '\n下一行。')
+    }
+    expect(mergeHardWraps(line + '\n下一步。')).toBe(line + '下一步。')
+  })
   it('中文：没写完的行接到下一行，句子结尾换段', () => {
     const t =
       '我的杨总啊，这责你负得了吗？你一头钻在技术里，‘红岸’可\n是与其他国防重点项目不同，它的复杂，是复杂在技术之外的。\n“你这倒是实话。”\n※※※\n降落时已是傍晚，叶文洁谢绝了搀扶，自己艰难\n地走下飞机。'

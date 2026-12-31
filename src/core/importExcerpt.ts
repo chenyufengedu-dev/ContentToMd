@@ -1,5 +1,5 @@
 // 只从已经脱敏的副本中取材，不改写笔记正文。
-const LIMIT = 12000
+export const EXCERPT_LIMIT = 12000
 const GAP = '\n\n［中间有省略］\n\n'
 const heading = /^(?: {0,3}#{1,6}[ \t]+|第[一二三四五六七八九十百千\d]+[章节篇]|[一二三四五六七八九十]+、)/m
 const decision =
@@ -59,10 +59,10 @@ function passages(text: string) {
 }
 
 export function importExcerpt(text: string): string {
-  if (text.length <= LIMIT) return text
+  if (text.length <= EXCERPT_LIMIT) return text
   const parts = passages(text)
   const selected = new Set<number>()
-  let remaining = LIMIT
+  let remaining = EXCERPT_LIMIT
 
   // 同类候选太多时均匀选取，避免前几章耗完整篇预算。为每处跳读预留省略标记。
   function pick(indices: number[], budget: number) {
@@ -87,7 +87,7 @@ export function importExcerpt(text: string): string {
     offset += parts[i].length
     return start < 1200 || offset > text.length - 1600
   })
-  pick([0, parts.length - 1], LIMIT)
+  pick([0, parts.length - 1], EXCERPT_LIMIT)
   pick(edges, 4800)
   pick(
     all.filter((i) => decision.test(parts[i])),

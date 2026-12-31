@@ -9,7 +9,20 @@ function pathEnd(text: string, index: number, start: number) {
   const close = QUOTES[text[index - 1]]
   if (close) {
     const end = text.indexOf(close, start)
-    if (end >= 0 && !/[\r\n]/.test(text.slice(start, end))) return end
+    if (end >= 0 && !/[\r\n]/.test(text.slice(start, end))) {
+      // 引号也可能包住整句。只在文件扩展名能确定边界时提前停止，带空格的文件名仍整体隐藏。
+      const quoted = text.slice(start, end)
+      const firstClause = quoted.split(/[，。；！？、]/, 1)[0]
+      const extensions = firstClause.matchAll(/\.[a-z][a-z0-9]{0,9}(?=\s|$)/gi)
+      let offset = 0
+      for (const match of extensions) offset = match.index + match[0].length
+      if (offset) {
+        const rest = quoted.slice(offset)
+        if (!/[\\/]/.test(firstClause.slice(offset)) && /[，。；！？、.!?]|^\s+[a-z]+\s+\S+/i.test(rest))
+          return start + offset
+      }
+      return end
+    }
   }
   // 无引号时允许目录和文件名含空格。后续词遇到斜杠或扩展名才算路径的一部分。
   let end = start
@@ -29,7 +42,7 @@ function pathEnd(text: string, index: number, start: number) {
 }
 
 /** 只用于交给模型的文字。长文要在切分前处理，避免目录和文件名分在两次请求中。 */
-export function redactLocalPaths(text: string): string {
+export function redactLocalPaths(text: string, replace?: (path: string) => string): string {
   if (!/[\\/]/.test(text)) return text
   let output = ''
   let from = 0
@@ -40,8 +53,33 @@ export function redactLocalPaths(text: string): string {
       /\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) $/.test(text.slice(Math.max(0, match.index - 8), match.index))
     )
       continue
-    output += text.slice(from, match.index) + 'local-file'
-    from = pathEnd(text, match.index, match.index + match[0].length)
+    const end = pathEnd(text, match.index, match.index + match[0].length)
+    output += text.slice(from, match.index) + (replace?.(text.slice(match.index, end)) ?? 'local-file')
+    from = end
   }
   return from ? output + text.slice(from) : text
+}
+
+const EXAMPLE = /⟦path(\d+)⟧/g
+/** 分段和截断重试都不能从编号中间切开。 */
+export function exampleBoundary(text: string, target: number) {
+  const start = text.lastIndexOf('⟦', target - 1)
+  if (start < 0 || start < target - 16) return target
+  const token = text.slice(start, start + 16).match(EXAMPLE)?.[0]
+  return token && start + token.length > target ? start || token.length : target
+}
+
+/** 命令和导入语句的路径用编号传递。只在本地恢复原文中出现过的示例，不把映射发给模型。 */
+export function protectExamples(text: string) {
+  const paths: string[] = []
+  const reserved = text.includes('⟦path')
+  const material = redactLocalPaths(text, (path) => {
+    if (reserved || !/^(?:\.\.?\/|~\/\.|\/(?:etc|usr|var|tmp|opt)\/)[\w./+-]+$/.test(path)) return 'local-file'
+    return '⟦path' + paths.push(path) + '⟧'
+  })
+  return {
+    material,
+    restore: (body: string) =>
+      paths.length ? body.replace(EXAMPLE, (token, n) => paths[Number(n) - 1] ?? token) : body,
+  }
 }
