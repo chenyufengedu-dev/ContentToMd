@@ -72,20 +72,13 @@
 }
 .waveform {
   position: relative;
-  display: flex;
-  align-items: center;
   height: calc(2 * var(--sp-6));
-  gap: calc(var(--sp-1) / 2);
   margin-top: var(--sp-2);
 }
-.waveform span {
-  flex: 1;
-  min-height: var(--sp-1);
-  background: color-mix(in srgb, var(--muted) 45%, var(--line));
-  border-radius: var(--radius-pill);
-}
-.waveform .played {
-  background: var(--accent);
+.waveform > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
 }
 .waveform input,
 .playback-rate select {

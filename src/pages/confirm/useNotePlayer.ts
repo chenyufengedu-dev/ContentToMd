@@ -125,6 +125,11 @@ export function useNotePlayer(
   const REPLAY_LEAD = 0.06
   const current = computed(() => timed.value[currentRow(timed.value, playTime.value + REPLAY_LEAD)]?.index)
   const playbackPercent = computed(() => (playDuration.value ? (100 * playTime.value) / playDuration.value : 0) + '%')
+  const playerWave = computed(() => {
+    const wave = props.job.waveform
+    // 旧稿沿用原有高度，按中线对称绘制，不重新读取录音。
+    return waveformOutline(Array.isArray(wave) ? wave.flatMap((peak) => [peak, peak, peak]) : wave?.envelope)
+  })
   const marks = computed(() =>
     (frameTimes.value ?? []).filter((t) => Number.isFinite(t) && t >= 0 && t <= playDuration.value),
   )
@@ -452,6 +457,7 @@ export function useNotePlayer(
     clockDuration,
     playing,
     playbackPercent,
+    playerWave,
     rows,
     timed,
     current,

@@ -2,6 +2,7 @@
 import { formatDuration, type waveformOutline } from '../core/audio'
 import { mediaSize } from '../core/organize'
 import { Video, Mic } from './icons'
+import AudioWaveform from './AudioWaveform.vue'
 defineProps<{
   name?: string
   size?: number | null
@@ -14,11 +15,7 @@ defineProps<{
 <template>
   <figure class="media-summary">
     <img v-if="poster" :src="poster" alt="视频预览" />
-    <svg v-else-if="wave" aria-hidden="true" :viewBox="wave.box" preserveAspectRatio="none">
-      <rect y="-18" height="36" width="100%" opacity=".43" />
-      <polygon :points="wave.peaks" opacity=".63" />
-      <polygon :points="wave.energy" opacity=".95" />
-    </svg>
+    <AudioWaveform v-else-if="wave" :wave="wave" />
     <slot />
     <figcaption>
       <component :is="video ? Video : Mic" :size="16" />
@@ -48,7 +45,6 @@ defineProps<{
   width: 100%;
   aspect-ratio: 6;
   max-height: calc(2.5 * var(--h-dialog));
-  fill: var(--accent);
 }
 figcaption {
   display: flex;

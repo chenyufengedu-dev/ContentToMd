@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import OrganizeMenu from '../components/OrganizeMenu.vue'
 import MediaSummary from '../components/MediaSummary.vue'
+import AudioWaveform from '../components/AudioWaveform.vue'
 import { mediaSize, savedSupplement, type OrganizeSource, type Speech } from '../core/organize'
 import type { Organization } from '../core/noteRecovery'
 import { EditorState } from '@tiptap/pm/state'
@@ -227,6 +228,7 @@ const {
   clockDuration,
   playing,
   playbackPercent,
+  playerWave,
   rows,
   timed,
   current,
@@ -2685,13 +2687,8 @@ onBeforeUnmount(() => {
                   <span class="audio-title"
                     ><AudioLines :size="16" /><span>{{ mediaName || job.fileName }}</span></span
                   >
-                  <div v-if="job.waveform?.length" class="waveform">
-                    <span
-                      v-for="(peak, i) in job.waveform"
-                      :key="i"
-                      :class="{ played: i * playDuration < playTime * job.waveform.length }"
-                      :style="{ height: peak * 100 + '%' }"
-                    ></span>
+                  <div v-if="playerWave" class="waveform">
+                    <AudioWaveform :wave="playerWave" :played="playbackPercent" />
                     <input
                       type="range"
                       aria-label="音频进度"
@@ -2732,7 +2729,7 @@ onBeforeUnmount(() => {
                   >
                     <component :is="playing ? Pause : Play" :class="{ 'pause-icon': playing }" :size="16" />
                   </button>
-                  <div v-if="!audioUrl || !job.waveform?.length" class="video-track">
+                  <div v-if="!audioUrl || !playerWave" class="video-track">
                     <input
                       class="video-progress"
                       :style="{ '--played': playbackPercent }"

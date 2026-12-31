@@ -26,6 +26,7 @@ import {
   hasSound,
   wavSeconds,
   audioWaveform,
+  type PlayerWaveform,
   selectedAudio,
   validRange,
   type MediaRange,
@@ -152,7 +153,7 @@ export interface Job {
   /** 各音频段在完整转写中的起始位置，不重复保存原文。 */
   transcriptOffsets?: number[]
   timing?: Cue[]
-  waveform?: number[]
+  waveform?: PlayerWaveform
   transcribedChunks?: string[]
   /** 录音每段从第几个采样开始。接着转写时要按原来的切点切，不然会漏字或重复 */
   chunkStarts?: number[]

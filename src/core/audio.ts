@@ -284,8 +284,8 @@ export async function waveformEnvelope(samples: Samples | Blob, signal: AbortSig
 }
 
 // 合并同一像素覆盖的采样，外层保留瞬时峰值，内层表现声音强弱。拖动只改变渐变边界。
-export function waveformOutline(data: Float32Array | undefined, width: number) {
-  if (!data) return
+export function waveformOutline(data: Float32Array | number[] | undefined, width = Infinity) {
+  if (!data || data.length % 3 !== 0) return
   const bins = data.length / 3
   const n = Math.min(bins, Math.round(width * 2))
   if (n < 2) return
@@ -318,30 +318,47 @@ export function waveformOutline(data: Float32Array | undefined, width: number) {
   }
 }
 
-/** 复用转写前的单声道，每格只取一小段。系统转换的长录音也不整份读回内存。 */
-export async function audioWaveform(samples: Samples | Blob, cancel: AbortSignal) {
+/** 旧草稿只存一组对称的峰值。新草稿保留正负峰值和能量，不保存采样或 SVG。 */
+export type PlayerWaveform = number[] | { envelope: number[] }
+
+// 右栏约 240 像素宽，每像素保留两组采样。
+const PLAYER_BINS = 512
+
+/** 只给播放器抽样。长录音每格均匀取四小段，包含首尾，最多读取 2 MiB 的 16 位声音。 */
+function playerSamples(samples: Samples | Blob) {
   const count = sampleCount(samples)
-  const bars = Math.min(count, 64)
-  const peaks: number[] = []
-  for (let i = 0; i < bars; i++) {
-    if (cancel.aborted) throw new AppError('cancelled', '已取消')
-    const start = Math.floor((i * count) / bars)
-    const end = Math.min(start + 1024, Math.floor(((i + 1) * count) / bars))
-    let slice: Samples
-    if (samples instanceof Blob) {
-      try {
-        slice = new Int16Array(await samples.slice(start * 2, end * 2).arrayBuffer())
-      } catch {
-        // 波形读取失败时仍可用普通进度条。
-        return undefined
-      }
-    } else slice = samples.subarray(start, end)
-    let peak = 0
-    for (const sample of slice) peak = Math.max(peak, Math.abs(sample))
-    peaks.push(peak)
+  const windows = PLAYER_BINS * 4
+  const size = 512
+  if (count <= windows * size) return samples
+  const start = (i: number) => Math.round((i * (count - size)) / (windows - 1))
+  if (samples instanceof Blob) {
+    return new Blob(
+      Array.from({ length: windows }, (_, i) => {
+        const from = start(i)
+        return samples.slice(from * 2, (from + size) * 2)
+      }),
+    )
   }
-  const max = Math.max(0, ...peaks)
-  return max ? peaks.map((peak) => Math.round(100 * Math.sqrt(peak / max)) / 100) : undefined
+  const compact = new Float32Array(windows * size)
+  for (let i = 0; i < windows; i++) {
+    const from = start(i)
+    compact.set(samples.subarray(from, from + size), i * size)
+  }
+  return compact
+}
+
+/** 复用转写前的单声道，和选段共用同一种轮廓。 */
+export async function audioWaveform(samples: Samples | Blob, cancel: AbortSignal) {
+  try {
+    cancel.throwIfAborted()
+    const data = await waveformEnvelope(playerSamples(samples), cancel, PLAYER_BINS)
+    if (!data.some((value) => value > 0)) return
+    return { envelope: Array.from(data, (value) => Math.round(value * 1000) / 1000) }
+  } catch {
+    if (cancel.aborted) throw new AppError('cancelled', '已取消')
+    // 波形不可用时仍可用普通进度条，不影响已准备好的转写。
+    return undefined
+  }
 }
 
 /** 一小段里最安静处的中点；一样安静时取靠后的 */

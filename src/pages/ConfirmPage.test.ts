@@ -1099,6 +1099,7 @@ it.each(['视频', '音频'] as const)('%s确认页按句跟随，点击词回�
   await view.flush()
   expect(root.textContent).toContain('回到当前句')
   if (type === '视频') {
+    expect(root.querySelector('.waveform')).toBeNull()
     tab('视频画面').click()
     await view.flush()
     expect(root.querySelector('video')).toBe(player)
@@ -1107,7 +1108,9 @@ it.each(['视频', '音频'] as const)('%s确认页按句跟随，点击词回�
     expect(root.querySelector('video')).toBe(player)
   } else {
     expect(tab('视频画面')).toBeUndefined()
-    expect(root.querySelector('[aria-label="音频进度"]')).not.toBeNull()
+    expect(root.querySelectorAll('[aria-label="音频进度"]')).toHaveLength(1)
+    expect(root.querySelector('.waveform svg polygon')).not.toBeNull()
+    expect(root.querySelector('.waveform span')).toBeNull()
   }
   expect(pause).not.toHaveBeenCalled()
   root.querySelector<HTMLButtonElement>('.cue-time')!.click()
@@ -1119,6 +1122,52 @@ it.each(['视频', '音频'] as const)('%s确认页按句跟随，点击词回�
   await view.flush()
   expect(player.currentTime).toBeCloseTo(0.94)
   expect(play).toHaveBeenCalledTimes(2)
+})
+
+it('转写稿的连续波形能拖动回听，播放只更新进度颜色，草稿恢复后保留轮廓', async () => {
+  const file = new File(['x'], '声音.wav', { type: 'audio/wav' })
+  const waveform = { envelope: [0.5, 1, 0.25, 0, 0, 0, 1, 0.25, 0.2] }
+  const job = { ...pipeline.newJob(file.name, '音频', '要点提炼'), waveform }
+  const restored = fromDraft(JSON.parse(JSON.stringify(toDraft(job).data)), {}).job
+  const page = await mount(
+    '内容',
+    false,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '要点提炼',
+    '音频',
+    '原话',
+    undefined,
+    file,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { waveform: restored.waveform },
+  )
+  const player = page.root.querySelector<HTMLAudioElement>('audio')!
+  Object.defineProperty(player, 'duration', { value: 12 })
+  player.dispatchEvent(new Event('loadedmetadata'))
+  await page.flush()
+  const wave = page.root.querySelector('.waveform')!
+  const peaks = wave.querySelector('polygon')
+  expect(peaks?.getAttribute('points')).toBe('0,-500 1,0 2,-1000 2,250 1,0 0,1000')
+  expect(wave.querySelectorAll('polygon')).toHaveLength(2)
+  expect(page.root.querySelectorAll('[aria-label="音频进度"]')).toHaveLength(1)
+  const slider = wave.querySelector('input')!
+  slider.value = '3'
+  slider.dispatchEvent(new Event('input'))
+  await nextTick()
+  expect(player.currentTime).toBe(3)
+  expect(wave.querySelector('stop')?.getAttribute('offset')).toBe('25%')
+  player.currentTime = 9
+  player.dispatchEvent(new Event('timeupdate'))
+  await nextTick()
+  expect(slider.value).toBe('9')
+  expect(wave.querySelector('stop')?.getAttribute('offset')).toBe('75%')
+  expect(wave.querySelector('polygon')).toBe(peaks)
 })
 
 it('只为匹配到原稿的正文小节显示回听入口，时间码不写进笔记', async () => {

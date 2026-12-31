@@ -29,14 +29,42 @@ it('选段波形保留正负峰值和能量，长录音分块读取也一致', a
   await expect(waveformEnvelope(raw, controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
 })
 
-it('波形兼容系统和网页解码，复用采样并响应取消', async () => {
+it('播放器波形和选段波形保留相同的正负峰值及强弱，兼容系统和网页解码并响应取消', async () => {
   const ctrl = new AbortController()
-  const a = new Int16Array([0, 1, -4])
-  for (const samples of [a, new Blob([a]), new Float32Array([0, 0.25, -1])]) {
-    expect(await audioWaveform(samples, ctrl.signal)).toEqual([0, 0.5, 1])
+  const a = new Int16Array(4096)
+  a.set([8, -4, 0, 0, 8, -4, 0, 0])
+  a.set([-2, 2, -2, 2, -2, 2, -2, 2], a.length - 8)
+  const reference = await waveformEnvelope(a, ctrl.signal, 512)
+  for (const samples of [a, new Blob([a]), Float32Array.from(a, (v) => v / 8)]) {
+    const wave = await audioWaveform(samples, ctrl.signal)
+    expect(wave?.envelope).toEqual(Array.from(reference, (v) => Math.round(v * 1000) / 1000))
   }
+  expect(await audioWaveform(new Int16Array(300), ctrl.signal)).toBeUndefined()
   ctrl.abort()
   await expect(audioWaveform(a, ctrl.signal)).rejects.toMatchObject({ code: 'cancelled' })
+})
+
+it('读取波形失败时仍能用普通进度条', async () => {
+  const samples = new Blob([new Int16Array(1000)])
+  vi.spyOn(samples, 'slice').mockImplementation(() => {
+    throw new Error('模拟读取失败')
+  })
+  expect(await audioWaveform(samples, new AbortController().signal)).toBeUndefined()
+})
+
+it('长录音的播放器预览限制读取量，首尾和中间的停顿仍在对应位置', async () => {
+  const samples = new Int16Array(SAMPLE_RATE * 240)
+  samples.fill(8, 0, SAMPLE_RATE * 3)
+  samples.fill(-4, samples.length - SAMPLE_RATE * 3)
+  const file = new Blob([samples])
+  const slices = vi.spyOn(file, 'slice')
+  const wave = await audioWaveform(file, new AbortController().signal)
+  const bytes = slices.mock.results.reduce((total, part) => total + part.value.size, 0)
+  expect(bytes).toBeLessThanOrEqual(2 * 1024 ** 2)
+  expect(wave?.envelope.slice(0, 3)).toEqual([1, 0, 1])
+  expect(wave?.envelope.slice(768, 771)).toEqual([0, 0, 0])
+  expect(wave?.envelope.slice(-3)).toEqual([0, 0.5, 0.5])
+  expect(await audioWaveform(samples, new AbortController().signal)).toEqual(wave)
 })
 
 describe('toWav', () => {
