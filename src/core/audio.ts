@@ -324,13 +324,14 @@ export type PlayerWaveform = number[] | { envelope: number[] }
 // 右栏约 240 像素宽，每像素保留两组采样。
 const PLAYER_BINS = 512
 
-/** 只给播放器抽样。长录音每格均匀取四小段，包含首尾，最多读取 2 MiB 的 16 位声音。 */
+/** 只给播放器抽样。长录音每格取两小段，最多读取 2 MiB 的 16 位声音。 */
 function playerSamples(samples: Samples | Blob) {
   const count = sampleCount(samples)
-  const windows = PLAYER_BINS * 4
-  const size = 512
+  const windows = PLAYER_BINS * 2
+  const size = 1024
   if (count <= windows * size) return samples
-  const start = (i: number) => Math.round((i * (count - size)) / (windows - 1))
+  // 从每段起点取样，覆盖旧版的 64 处取样位置。最后一段贴住末尾。
+  const start = (i: number) => (i === windows - 1 ? count - size : Math.floor((i * count) / windows))
   if (samples instanceof Blob) {
     return new Blob(
       Array.from({ length: windows }, (_, i) => {

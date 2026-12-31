@@ -67,6 +67,14 @@ it('长录音的播放器预览限制读取量，首尾和中间的停顿仍在�
   expect(await audioWaveform(samples, new AbortController().signal)).toEqual(wave)
 })
 
+it('长录音只有原先采样点上的短声时，仍能画出对应位置的波峰', async () => {
+  const samples = new Int16Array(SAMPLE_RATE * 240)
+  const middle = samples.length / 2
+  samples.fill(5, middle, middle + SAMPLE_RATE * 0.03)
+  const wave = await audioWaveform(samples, new AbortController().signal)
+  expect(wave?.envelope[256 * 3]).toBe(1)
+})
+
 describe('toWav', () => {
   it('生成 16kHz 单声道 16 位的 WAV 文件头和数据', async () => {
     const wav = toWav(new Float32Array([0, 1, -1, 2]))
