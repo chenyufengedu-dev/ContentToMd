@@ -119,7 +119,8 @@ fn attachment_restore_rejects_a_link_in_place_of_the_folder() {
     let vault = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     let root = vault.path().to_string_lossy().into_owned();
-    let from = vault.path().join("工作/附件");
+    // Windows 的 mklink 将斜杠开头的路径段当作命令选项。
+    let from = vault.path().join("工作").join("附件");
     fs::create_dir_all(&from).unwrap();
     let (folder, identity) = moved(&root);
     fs::remove_dir(&from).unwrap();
