@@ -5035,7 +5035,7 @@ fn main() {
             media::finish_movie_audio,
             #[cfg(any(windows, target_os = "macos"))]
             media::discard_movie_audio,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             media::read_movie_audio,
             destroy_window,
             #[cfg(target_os = "macos")]
@@ -5099,8 +5099,10 @@ fn main() {
         ])
         .build(context)
         .expect("启动失败")
-        .run(|_, event| {
+        .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                #[cfg(any(windows, target_os = "macos"))]
+                app.state::<media::MediaImports>().shutdown();
                 clean_replaced_attachments();
             }
         });

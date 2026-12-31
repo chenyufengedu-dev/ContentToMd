@@ -8,7 +8,11 @@ use std::{
     sync::Mutex,
 };
 
-static CONFIG_LOCK: Mutex<()> = Mutex::new(());
+#[path = "prompt_store.rs"]
+mod prompt_store;
+
+// 同一进程只有一个设置目录。锁内只记上次成功加载或保存的指令索引摘要。
+static CONFIG_LOCK: Mutex<Option<String>> = Mutex::new(None);
 #[cfg(target_os = "macos")]
 const CREDENTIAL_STORE: &str = "钥匙串";
 #[cfg(not(target_os = "macos"))]
@@ -128,17 +132,17 @@ pub const FILE: &str = "config.json";
 pub const BACKUP: &str = "config.backup.json";
 
 pub fn load(dir: &Path) -> Result<Loaded, String> {
-    let _guard = CONFIG_LOCK
+    let mut stamp = CONFIG_LOCK
         .lock()
         .map_err(|_| "配置正忙，请重启软件后重试。")?;
-    load_at(dir, &stored_secrets(dir)?)
+    load_tracked(dir, &stored_secrets(dir)?, &mut stamp)
 }
 
 pub fn save(dir: &Path, json: &str) -> Result<(), String> {
-    let _guard = CONFIG_LOCK
+    let mut stamp = CONFIG_LOCK
         .lock()
         .map_err(|_| "配置正忙，请重启软件后重试。")?;
-    save_at(dir, json, &stored_secrets(dir)?)
+    save_tracked(dir, json, &stored_secrets(dir)?, &mut stamp)
 }
 
 #[cfg(any(windows, test))]
@@ -147,10 +151,12 @@ pub fn clear_secrets(dir: &Path) -> Result<(), String> {
 }
 
 pub fn set_aside(dir: &Path) -> Result<(), String> {
-    let _guard = CONFIG_LOCK
+    let mut stamp = CONFIG_LOCK
         .lock()
         .map_err(|_| "配置正忙，请重启软件后重试。")?;
-    set_aside_at(dir)
+    set_aside_at(dir)?;
+    *stamp = None;
+    Ok(())
 }
 
 /// 损坏的设置改名留在原处，方便找回里面的内容。
@@ -328,7 +334,11 @@ fn font_ids(config: &Value) -> BTreeSet<&str> {
         .collect()
 }
 
-fn load_at(dir: &Path, secrets: &impl Secrets) -> Result<Loaded, String> {
+fn load_tracked(
+    dir: &Path,
+    secrets: &impl Secrets,
+    stamp: &mut Option<String>,
+) -> Result<Loaded, String> {
     let mut status = Status::Ok;
     let mut config = match read_valid(&dir.join(FILE)) {
         Ok(Some(config)) => config,
@@ -384,6 +394,9 @@ fn load_at(dir: &Path, secrets: &impl Secrets) -> Result<Loaded, String> {
         }
         Ok(())
     })?;
+    let index = prompt_store::index(&config);
+    prompt_store::load(dir, &mut config)?;
+    *stamp = Some(index);
     Ok(Loaded {
         json: Some(config.to_string()),
         status,
@@ -394,7 +407,12 @@ fn pretty(config: &Value) -> Result<String, String> {
     serde_json::to_string_pretty(config).map_err(|_| "无法保存配置。".into())
 }
 
-fn save_at(dir: &Path, json: &str, secrets: &impl Secrets) -> Result<(), String> {
+fn save_tracked(
+    dir: &Path,
+    json: &str,
+    secrets: &impl Secrets,
+    stamp: &mut Option<String>,
+) -> Result<(), String> {
     let mut config = parse(json)?;
     let keys = take_keys(&mut config)?;
     migrate_fonts(dir, &mut config)?;
@@ -402,8 +420,17 @@ fn save_at(dir: &Path, json: &str, secrets: &impl Secrets) -> Result<(), String>
         .ok()
         .and_then(|json| parse(&json).ok())
         .unwrap_or_default();
+    if stamp
+        .as_ref()
+        .is_some_and(|old| *old != prompt_store::index(&current))
+    {
+        return Err(prompt_store::CONFLICT.into());
+    }
     let previous = secrets.read()?;
+    let pending = prompt_store::prepare(dir, &current, &mut config)?;
     persist(dir, &config, &keys, previous.as_deref(), secrets)?;
+    prompt_store::finish(dir, &current, &config, pending);
+    *stamp = Some(prompt_store::index(&config));
     for id in font_ids(&current).difference(&font_ids(&config)) {
         if let Ok(path) = font_path(dir, id) {
             let _ = fs::remove_file(path);
@@ -465,6 +492,36 @@ mod tests {
         sync::atomic::{AtomicUsize, Ordering},
     };
 
+    fn load_at(dir: &Path, secrets: &impl Secrets) -> Result<Loaded, String> {
+        load_tracked(dir, secrets, &mut None)
+    }
+    fn save_at(dir: &Path, json: &str, secrets: &impl Secrets) -> Result<(), String> {
+        save_tracked(dir, json, secrets, &mut None)
+    }
+
+    #[test]
+    fn external_config_replacement_protects_the_restored_prompt() {
+        let dir = TempConfig::new();
+        let secrets = FakeSecrets::default();
+        let mut stamp = None;
+        let first=serde_json::json!({"promptFiles":[{"id":"one","mode":"原文精修","name":"一","text":"旧窗口"}]}).to_string();
+        save_tracked(&dir.0, &first, &secrets, &mut stamp).unwrap();
+        let stale = load_tracked(&dir.0, &secrets, &mut stamp)
+            .unwrap()
+            .json
+            .unwrap();
+        save_at(&dir.0, &first.replace("旧窗口", "恢复的指令"), &secrets).unwrap();
+        assert_eq!(
+            save_tracked(&dir.0, &stale, &secrets, &mut stamp).unwrap_err(),
+            prompt_store::CONFLICT
+        );
+        assert!(load_at(&dir.0, &secrets)
+            .unwrap()
+            .json
+            .unwrap()
+            .contains("恢复的指令"));
+    }
+
     #[derive(Default)]
     struct FakeSecrets {
         value: RefCell<Option<String>>,
@@ -519,6 +576,147 @@ mod tests {
             let reason = error.lines().nth(1).unwrap();
             assert!(reason.contains(BACKUP), "{error}");
         }
+    }
+
+    #[test]
+    fn saved_prompt_has_one_editable_body_and_detects_external_edits() {
+        let dir = TempConfig::new();
+        let secrets = FakeSecrets::default();
+        let mut config: Value = serde_json::from_str(LEGACY).unwrap();
+        config["promptFileSelections"] = serde_json::json!({"要点提炼":"one"});
+        config["promptFiles"] = serde_json::json!([
+            {"id":"one","mode":"要点提炼","name":"../a.md","text":"先给结论"}
+        ]);
+        save_at(&dir.0, &config.to_string(), &secrets).unwrap();
+        let disk = fs::read_to_string(dir.0.join(FILE)).unwrap();
+        assert!(!disk.contains("先给结论"));
+        let body = fs::read_dir(dir.0.join("prompts").join("自定义"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(fs::read_to_string(&body).unwrap(), "先给结论");
+        let first = load_at(&dir.0, &secrets).unwrap().json.unwrap();
+        fs::write(&body, "换一个角度").unwrap();
+        assert!(
+            save_at(&dir.0, &first.replace("先给结论", "过期草稿"), &secrets)
+                .unwrap_err()
+                .contains("外部修改")
+        );
+        assert_eq!(fs::read_to_string(&body).unwrap(), "换一个角度");
+        assert_eq!(fs::read_to_string(dir.0.join(FILE)).unwrap(), disk);
+        let current = load_at(&dir.0, &secrets).unwrap().json.unwrap();
+        assert!(current.contains("换一个角度"));
+        save_at(
+            &dir.0,
+            &current.replace("换一个角度", "最后的指令"),
+            &secrets,
+        )
+        .unwrap();
+        assert!(load_at(&dir.0, &secrets)
+            .unwrap()
+            .json
+            .unwrap()
+            .contains("最后的指令"));
+    }
+
+    #[test]
+    fn prompt_failure_rollback_backup_and_temporarily_missing_body() {
+        let dir = TempConfig::new();
+        let secrets = FakeSecrets::default();
+        let mut config: Value = serde_json::from_str(LEGACY).unwrap();
+        config["promptFiles"] =
+            serde_json::json!([{"id":"one","mode":"要点提炼","name":"示例","text":"保留步骤"}]);
+        let save = |value: &Value| save_at(&dir.0, &value.to_string(), &secrets);
+        let load = || {
+            serde_json::from_str::<Value>(&load_at(&dir.0, &secrets).unwrap().json.unwrap())
+                .unwrap()
+        };
+        save(&config).unwrap();
+        let folder = dir.0.join("prompts/自定义");
+        let body = fs::read_dir(&folder)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        config["promptFiles"][0]["text"] = "修改后".into();
+        let blocker = dir.0.join("config.json.tmp");
+        fs::create_dir(&blocker).unwrap();
+        assert!(save(&config).is_err());
+        fs::remove_dir(blocker).unwrap();
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        fs::remove_file(dir.0.join(FILE)).unwrap();
+        assert_eq!(load()["promptFiles"][0]["text"], "保留步骤");
+        let moved = dir.0.join("暂存.md");
+        fs::rename(&body, &moved).unwrap();
+        let missing = load();
+        assert_eq!(missing["promptFiles"][0]["missing"], true);
+        save(&missing).unwrap();
+        assert!(!body.exists());
+        fs::rename(moved, &body).unwrap();
+        assert_eq!(load()["promptFiles"][0]["text"], "保留步骤");
+        save(&config).unwrap();
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        assert_eq!(load()["promptFiles"][0]["text"], "修改后");
+        config["promptFiles"] = serde_json::json!([]);
+        save(&config).unwrap();
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 0);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn custom_prompt_folder_does_not_follow_links() {
+        let dir = TempConfig::new();
+        let other = TempConfig::new();
+        fs::create_dir(dir.0.join("prompts")).unwrap();
+        std::os::unix::fs::symlink(&other.0, dir.0.join("prompts/自定义")).unwrap();
+        let json = serde_json::json!({"promptFiles":[{"id":"one","mode":"提取内容","name":"../a.md","text":"提取原文"}]});
+        assert!(save_at(&dir.0, &json.to_string(), &FakeSecrets::default()).is_err());
+        assert_eq!(fs::read_dir(&other.0).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn broken_prompt_index_or_body_never_erases_a_sibling() {
+        let dir = TempConfig::new();
+        let secrets = FakeSecrets::default();
+        let save = |v: &Value| save_at(&dir.0, &v.to_string(), &secrets).unwrap();
+        let load = || {
+            serde_json::from_str::<Value>(&load_at(&dir.0, &secrets).unwrap().json.unwrap())
+                .unwrap()
+        };
+        let mut v: Value = serde_json::from_str(LEGACY).unwrap();
+        v["promptFiles"] = serde_json::json!([
+          {"mode":"要点提炼","id":"a","name":"一","text":"正文甲"},
+          {"mode":"原文精修","id":"b","name":"二","text":"正文乙"}
+        ]);
+        save(&v);
+        let path = dir.0.join(FILE);
+        let disk = || serde_json::from_slice::<Value>(&fs::read(&path).unwrap()).unwrap();
+        let mut damaged = disk();
+        let folder = dir.0.join("prompts/自定义");
+        let first = folder.join(damaged["promptFiles"][0]["bodyFile"].as_str().unwrap());
+        for invalid in [b"   ".as_slice(), b"a\0b", b"\xff"] {
+            fs::write(&first, invalid).unwrap();
+            let c = load();
+            assert_eq!(c["promptFiles"][0]["missing"], true);
+            save(&c);
+            assert_eq!(fs::read(&first).unwrap(), invalid);
+        }
+        fs::write(&first, "正文甲").unwrap();
+        damaged["promptFiles"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("name");
+        fs::write(&path, damaged.to_string()).unwrap();
+        let mut ui = load();
+        assert_eq!(ui["promptFiles"].as_array().unwrap().len(), 1);
+        assert_eq!(ui["promptFiles"][0]["text"], "正文乙");
+        ui["readingSize"] = 17.into();
+        save(&ui);
+        assert_eq!(disk()["promptFiles"].as_array().unwrap().len(), 2);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
     }
 
     #[test]

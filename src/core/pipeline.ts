@@ -11,10 +11,11 @@ import {
 } from './config'
 import {
   CHUNK_SECONDS,
+  SAFE_DECODE_BYTES,
   checkComplete,
   DECODE_FAILED,
   decodeTo16kMono,
-  windowsPcm,
+  convertedPcm,
   splitChunks,
   findChunkStarts,
   fixedChunkStarts,
@@ -390,9 +391,6 @@ export async function runJob(job: Job, ctx: RunContext): Promise<void> {
   }
 }
 
-/** Mac 的网页内核读声音数据超过约 32 MB 的 m4a 会提前结束，留一点余量 */
-const SAFE_DECODE_BYTES = 30 * 1024 ** 2
-
 export async function decodeAudio(ctx: Pick<RunContext, 'readFile' | 'systemAudio' | 'audioSeconds' | 'cancel'>) {
   const whole = async <T extends { duration: number }>(audio: T) => {
     checkComplete(audio.duration, await ctx.audioSeconds)
@@ -403,7 +401,7 @@ export async function decodeAudio(ctx: Pick<RunContext, 'readFile' | 'systemAudi
   if (!system) return decodeFile()
   const decodeSystem = async () => {
     const data = await system.read()
-    return whole(await (data instanceof Blob ? windowsPcm(data) : decodeTo16kMono(data, ctx.cancel)))
+    return whole(await (data instanceof Blob ? convertedPcm(data) : decodeTo16kMono(data, ctx.cancel)))
   }
   if (system.preferred) {
     try {

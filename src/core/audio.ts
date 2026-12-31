@@ -1,6 +1,8 @@
 // 从音视频里取出声音：用 WebView2 自带的解码器，转成 16kHz 单声道（方案第 12.2 节，S0 已验证）
 
 export const SAMPLE_RATE = 16000
+/** Mac 的网页内核读声音数据超过约 32 MB 的 m4a 会提前结束，留一点余量 */
+export const SAFE_DECODE_BYTES = 30 * 1024 ** 2
 
 /** 设置页转写测试专用。用共振峰合成短促的「你好」，不打包录音，也不访问麦克风或用户文件。 */
 export function testAudio() {
@@ -129,7 +131,7 @@ function pcmLayout(data: ArrayBuffer, length: number) {
   return { start: offset + 8, width }
 }
 
-export async function windowsPcm(wav: Blob) {
+export async function convertedPcm(wav: Blob) {
   const layout = pcmLayout(await wav.slice(0, 82).arrayBuffer(), wav.size)
   if (layout?.width !== 2) throw new AppError('decode', '无法读取转换后的声音。')
   const samples = wav.slice(layout.start)

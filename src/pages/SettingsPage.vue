@@ -62,7 +62,7 @@ import {
   destroyWindow,
 } from '../shell/tauri'
 import { formatYuan, keyId, summarize, type Price, type UsageRecord } from '../core/cost'
-import { DEFAULT_PROMPTS, editablePromptText, promptOverride, requiredPromptText } from '../core/defaultPrompts'
+import { DEFAULT_PROMPTS, editablePromptText, selectedPrompt, requiredPromptText } from '../core/defaultPrompts'
 import { fontFileId, loadImportedFont } from '../core/importedFont'
 import { MODES, type Mode, type Prompts } from '../core/note'
 import InfoTip from '../components/InfoTip.vue'
@@ -197,7 +197,7 @@ function invalidatePromptUndo() {
   promptUndoToast = undefined
 }
 
-let promptSnapshot: Pick<Config, 'promptOverrides' | 'promptFiles' | 'promptFileSelections'>
+let promptSnapshot: Pick<Config, 'promptFiles' | 'promptFileSelections'>
 let fontSnapshot: Pick<Config, 'interfaceFont' | 'importedFonts'>
 let fontSession = 0
 function openFontEditor() {
@@ -232,9 +232,8 @@ const fontUpload = ref<HTMLInputElement>()
 const fontResults = ref<HTMLElement>()
 const promptOptions = computed(() => [
   { label: '系统默认', value: '' },
-  ...(promptSource(promptKey.value) === 'custom' ? [{ label: '自定义指令', value: 'custom' }] : []),
   ...(draft.promptFiles ?? [])
-    .filter((file) => file.mode === promptKey.value)
+    .filter((file) => !file.missing && file.mode === promptKey.value)
     .map((file) => ({ label: file.name, value: file.id })),
 ])
 const displayedFont = computed(
@@ -246,34 +245,29 @@ const displayedFont = computed(
 function openPromptEditor(mode: Mode) {
   invalidatePromptUndo()
   promptSnapshot = {
-    promptOverrides: draft.promptOverrides,
     promptFiles: draft.promptFiles,
     promptFileSelections: draft.promptFileSelections,
   }
   importError.value = ''
   promptKey.value = mode
   const defaultText = editablePromptText(mode, (props.prompts ?? DEFAULT_PROMPTS)[mode])
-  promptText.value = promptSource(mode) ? (draft.promptOverrides?.[mode] ?? defaultText) : defaultText
+  promptText.value = selectedPrompt(draft, mode)?.text ?? defaultText
   editingPrompts.value = true
 }
 function selectPrompt(mode: Mode, id: string) {
-  if (id === 'custom') return
+  if (!keepPromptEdits()) return
+  activatePrompt(mode, id)
+}
+function activatePrompt(mode: Mode, id: string) {
+  importError.value = ''
   const file = draft.promptFiles?.find((entry) => entry.id === id && entry.mode === mode)
   if (file || draft.promptFileSelections?.[mode]) {
     draft.promptFileSelections = { ...draft.promptFileSelections, [mode]: file?.id }
   }
   promptText.value = file?.text ?? editablePromptText(mode, (props.prompts ?? DEFAULT_PROMPTS)[mode])
-  const overrides = { ...draft.promptOverrides }
-  if (file) overrides[mode] = file.text
-  else delete overrides[mode]
-  draft.promptOverrides = Object.keys(overrides).length ? overrides : undefined
 }
 function promptSource(mode: Mode) {
-  const selected = draft.promptFileSelections?.[mode]
-  if (selected && draft.promptFiles?.some((file) => file.mode === mode && file.id === selected)) return selected
-  const text = promptOverride(props.prompts ?? DEFAULT_PROMPTS, draft, mode)
-  if (text === undefined) return ''
-  return draft.promptFiles?.find((entry) => entry.mode === mode && entry.text === text)?.id ?? 'custom'
+  return selectedPrompt(draft, mode)?.id ?? ''
 }
 async function importPrompt(mode: Mode, event: Event) {
   const input = event.target as HTMLInputElement
@@ -308,14 +302,9 @@ function confirmPromptImport() {
   pendingImport.value = undefined
 }
 function addPrompt(file: PromptFile) {
-  const editedLegacy = promptSource(file.mode) === 'custom' && promptText.value !== draft.promptOverrides?.[file.mode]
   if (!keepPromptEdits()) return false
-  const files = [...(draft.promptFiles ?? [])]
-  if (editedLegacy) {
-    files.push({ id: crypto.randomUUID(), mode: file.mode, name: '自定义指令', text: promptText.value })
-  }
-  draft.promptFiles = [...files, file]
-  selectPrompt(file.mode, file.id)
+  draft.promptFiles = [...(draft.promptFiles ?? []), file]
+  activatePrompt(file.mode, file.id)
   return true
 }
 function createPrompt() {
@@ -344,7 +333,7 @@ function confirmPromptDelete() {
   const wasSelected = promptSource(file.mode) === file.id
   const session = promptSession
   draft.promptFiles = draft.promptFiles?.filter((entry) => entry.id !== file.id)
-  if (wasSelected) selectPrompt(file.mode, '')
+  if (wasSelected) activatePrompt(file.mode, '')
   promptUndoToast = toast('已删除指令「' + file.name + '」。', {
     action: {
       label: '撤销',
@@ -353,7 +342,7 @@ function confirmPromptDelete() {
           return
         draft.promptFiles = [...(draft.promptFiles ?? []), file]
         if (wasSelected && !promptSource(file.mode)) {
-          selectPrompt(file.mode, file.id)
+          activatePrompt(file.mode, file.id)
         }
       },
     },
@@ -367,11 +356,9 @@ function keepPromptEdits() {
       return false
     }
     const id = promptSource(mode)
-    if (id && id !== 'custom')
-      draft.promptFiles = draft.promptFiles?.map((file) =>
-        file.id === id ? { ...file, text: promptText.value } : file,
-      )
-    draft.promptOverrides = { ...draft.promptOverrides, [mode]: promptText.value }
+    draft.promptFiles = draft.promptFiles?.map((file) =>
+      file.mode === mode && file.id === id ? { ...file, text: promptText.value } : file,
+    )
   }
   return true
 }
@@ -1708,7 +1695,7 @@ onMounted(() => {
           >
             <template #option-action="{ value, close }">
               <button
-                v-if="value && value !== 'custom'"
+                v-if="value"
                 type="button"
                 class="prompt-remove"
                 aria-label="删除指令"
@@ -2785,6 +2772,9 @@ h3 {
 }
 .bar-text {
   color: var(--fg);
+}
+.save-bar button {
+  white-space: nowrap;
 }
 .save-bar .primary {
   min-width: 88px;

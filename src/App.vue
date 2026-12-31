@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { vPress } from './components/pressFeedback'
-import type { Mode } from './core/note'
+import { MODES, type Mode, type Prompts } from './core/note'
 import { UNSAVED_CHANGES, DISCARD_WARNING } from './core/editMessages'
 import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, shallowRef, watch } from 'vue'
 import { vPageFade } from './components/pageFade'
@@ -26,9 +26,8 @@ import {
   watchCollection,
   restartAfterUpdate,
 } from './shell/tauri'
-import type { Prompts } from './core/note'
 import { loadImportedFont } from './core/importedFont'
-import { DEFAULT_PROMPTS } from './core/defaultPrompts'
+import { DEFAULT_PROMPTS, selectedPrompt } from './core/defaultPrompts'
 import { describeError, sentence } from './core/errors'
 import { RECOVERY_CLEAR_ERROR } from './core/noteRecovery'
 import OnboardingPage from './pages/OnboardingPage.vue'
@@ -596,10 +595,13 @@ async function start() {
     }
     if (status === 'recovered') startNotices.push(['设置文件已损坏，已恢复上次可用的设置。'])
     if (status === 'restored') startNotices.push(['找不到设置文件，已恢复上次可用的设置。'])
-    let loadedConfig = parseConfig(json)
     onboardingState.value = await loadOnboarding()
     showOnboarding.value = json === null && !onboardingState.value.finished
     prompts.value = (await ensurePrompts(DEFAULT_PROMPTS)) as Prompts
+    let loadedConfig = parseConfig(json, prompts.value)
+    if (MODES.some((mode) => loadedConfig.promptFileSelections?.[mode] && !selectedPrompt(loadedConfig, mode))) {
+      startNotices.push(['部分自定义指令文件缺失或无效，受影响的整理方式已使用系统默认指令。'])
+    }
     if (!showOnboarding.value && loadedConfig.vaultPath) {
       vaultMissing.value = !(await dirExists(notesRoot(loadedConfig)))
       if (!vaultMissing.value) {

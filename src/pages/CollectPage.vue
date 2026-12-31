@@ -82,7 +82,7 @@ import {
   type readMovieAudio,
   saveDraft,
 } from '../shell/tauri'
-import { collectShortcut, hasPrimaryModifier, isWindows, shortcutLabel } from '../shell/platform'
+import { collectShortcut, hasPrimaryModifier, shortcutLabel } from '../shell/platform'
 import { fromDraft, toDraft, type DraftData } from '../core/draft'
 import { estimateTextCost, formatYuan } from '../core/cost'
 import NoticeDialog from '../components/NoticeDialog.vue'
@@ -830,7 +830,7 @@ async function prepareClose() {
       }
     }
     // 窗口提前销毁会使系统转码来不及释放临时文件。
-    if (isWindows && movieRead) {
+    if (movieRead) {
       cancel()
       await movieRead.catch(() => {})
     }

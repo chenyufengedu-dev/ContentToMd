@@ -1,6 +1,8 @@
 // 配置的结构、默认值和检查。纯 TypeScript，不依赖外壳（方案第 11 节“可维护性”）
 
 import { z } from 'zod'
+import { migratePromptChoices } from './defaultPrompts'
+import type { Prompts } from './note'
 
 export const SERVICE_KINDS = ['text', 'vision', 'asr'] as const
 export type ServiceKind = (typeof SERVICE_KINDS)[number]
@@ -132,13 +134,19 @@ const ConfigSchema = z.object({
   interfaceFont: z.string().trim().max(128).optional().catch(undefined),
   promptFiles: z
     .array(
-      z.object({
-        id: z.string(),
-        mode: z.enum(['要点提炼', '原文精修', '视觉收藏', '提取内容']),
-        name: z.string(),
-        text: z.string(),
-      }),
+      z
+        .object({
+          id: z.string(),
+          mode: z.enum(['要点提炼', '原文精修', '视觉收藏', '提取内容']),
+          name: z.string(),
+          text: z.string(),
+          revision: z.string().optional(),
+          missing: z.boolean().optional(),
+        })
+        .nullable()
+        .catch(null),
     )
+    .transform((files) => files.filter((file) => file !== null))
     .optional()
     .catch(undefined),
   importedFonts: z
@@ -218,8 +226,10 @@ export function defaultConfig(): Config {
 }
 
 /** 读取已保存的配置；json 为 null 表示还没有配置过 */
-export function parseConfig(json: string | null): Config {
-  return ConfigSchema.parse(json ? JSON.parse(json) : {})
+export function parseConfig(json: string | null, base?: Prompts): Config {
+  const config = ConfigSchema.parse(json ? JSON.parse(json) : {})
+  migratePromptChoices(config, base)
+  return config
 }
 
 export const FOLDER_NOT_WRITABLE = '此位置无法保存笔记，请选择其他文件夹。'

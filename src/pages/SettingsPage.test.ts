@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 import { createApp, nextTick, reactive, type App } from 'vue'
 import SettingsPage from './SettingsPage.vue'
 import { annotationBaseColor, defaultConfig, type Config } from '../core/config'
-import { DEFAULT_PROMPTS, editablePromptText } from '../core/defaultPrompts'
+import { DEFAULT_PROMPTS, editablePromptText, migratePromptChoices, resolvePrompts } from '../core/defaultPrompts'
 import { keyId, type UsageRecord } from '../core/cost'
 import type * as Tauri from '../shell/tauri'
 import {
@@ -75,6 +75,7 @@ async function mount(
   const config = reactive(defaultConfig())
   config.domains.unshift({ id: 1, name: '为人处世' })
   setup?.(config)
+  migratePromptChoices(config)
   config.services.text.price = price === undefined ? undefined : { input: price }
   const pending = vi.fn()
   const saved = vi.fn()
@@ -768,7 +769,7 @@ it('保存自定义指令和字体，并可将单项指令恢复到软件默认�
   expect(await vm.save()).toBe(true)
   expect(saved.mock.lastCall?.[0]).toMatchObject({
     interfaceFont: 'PingFang SC',
-    promptOverrides: { 要点提炼: '保留定义和使用步骤。' },
+    promptFiles: [{ name: '自定义指令', mode: '要点提炼', text: '保留定义和使用步骤。' }],
   })
   root.querySelector<HTMLElement>('[data-card=prompts]')!.click()
   await nextTick()
@@ -790,7 +791,10 @@ it('保存自定义指令和字体，并可将单项指令恢复到软件默认�
   expect(restored.value).not.toContain('只返回一个 JSON 对象')
   await click(root.querySelector('.prompt-editor')!, '完成')
   expect(await vm.save()).toBe(true)
-  expect(saved.mock.lastCall?.[0].promptOverrides?.要点提炼).toBeUndefined()
+  const stored = saved.mock.lastCall?.[0]
+  expect(stored.promptOverrides).toBeUndefined()
+  expect(stored.promptFiles[0].text).toBe('保留定义和使用步骤。')
+  expect(resolvePrompts(DEFAULT_PROMPTS, stored).要点提炼).toBe(DEFAULT_PROMPTS.要点提炼)
 })
 
 it('直接新建指令后可以撤销，再新建并保存为当前模式的指令', async () => {
@@ -834,7 +838,8 @@ it('直接新建指令后可以撤销，再新建并保存为当前模式的指�
     { name: '我的指令', mode: '要点提炼', text: '## 先列出步骤' },
   ])
   expect(config.promptFileSelections?.要点提炼).toBe(config.promptFiles?.[1].id)
-  expect(config.promptOverrides?.要点提炼).toBe('## 先列出步骤')
+  expect(config.promptOverrides).toBeUndefined()
+  expect(resolvePrompts(DEFAULT_PROMPTS, config).要点提炼).toBe('## 先列出步骤')
 })
 
 it('撤销整批设置后，旧的删除撤销不能重新加入指令', async () => {

@@ -250,3 +250,37 @@ it('恢复已插入正文的画面时仍能定位到原画面编号', async () =
     vi.resetModules()
   }
 })
+
+it.each([false, true])('Mac 分块读取系统 WAV，完成或取消都释放临时文件（取消 %s）', async (cancel) => {
+  vi.resetModules()
+  vi.doMock('./platform', () => ({ isMac: true }))
+  const controller = new AbortController()
+  let n = 0
+  const invoke = vi.fn(async (command: string) => {
+    if (command === 'finish_movie_audio') return new ArrayBuffer(0)
+    if (command === 'read_movie_audio') {
+      if (cancel) controller.abort()
+      return n++ === 0 ? new ArrayBuffer(4 * 1024 ** 2) : new Uint8Array([11, 22]).buffer
+    }
+  })
+  vi.doMock('@tauri-apps/api/core', () => ({ invoke, isTauri: () => true }))
+  try {
+    const { readMovieAudio } = await import('./tauri')
+    const result = readMovieAudio(new File(['sample'], 'sample.m4a'), controller.signal)
+    if (cancel) await expect(result).rejects.toMatchObject({ name: 'AbortError' })
+    else {
+      const audio = await result
+      expect(audio).toBeInstanceOf(Blob)
+      if (audio instanceof Blob) {
+        expect(audio.size).toBe(4 * 1024 ** 2 + 2)
+        expect([...new Uint8Array(await audio.slice(-2).arrayBuffer())]).toEqual([11, 22])
+      }
+    }
+    expect(n).toBe(cancel ? 1 : 2)
+    expect(invoke.mock.lastCall?.[0]).toBe('discard_movie_audio')
+  } finally {
+    vi.doUnmock('./platform')
+    vi.doUnmock('@tauri-apps/api/core')
+    vi.resetModules()
+  }
+})

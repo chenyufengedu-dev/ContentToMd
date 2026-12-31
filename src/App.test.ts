@@ -709,3 +709,15 @@ it('设置损坏又没有备份时，可以打开文件夹或重新设置，标�
   expect(saveOnboarding).toHaveBeenCalledWith({ finished: false, celebrated: true })
   expect(document.body.textContent).toContain('跳过引导测试')
 })
+
+it('启动时选中的自定义指令缺失，仍能进入首页并提示使用默认指令', async () => {
+  const config = {
+    ...defaultConfig(),
+    promptFiles: [{ mode: '原文精修', id: 'missing', name: '手记', text: '', missing: true }],
+    promptFileSelections: { 原文精修: 'missing' },
+  }
+  vi.mocked(loadConfigJson).mockResolvedValueOnce(loaded(JSON.stringify(config)))
+  await mount()
+  expect(document.querySelector('[data-test="home"]')).not.toBeNull()
+  expect(current.value?.text).toContain('已使用系统默认指令')
+})

@@ -49,22 +49,41 @@ export function editablePromptText(key: keyof Prompts, text: string): string {
     .trim()
 }
 
-export function promptOverride(base: Prompts, config: Config, mode: Mode): string | undefined {
-  const text = config.promptOverrides?.[mode]
-  if (text === undefined) return
-  if (config.promptFiles?.some((file) => file.mode === mode && file.text === text)) return text
-  // 旧版本切回默认时曾把默认正文写成覆盖项。
-  if (text === editablePromptText(mode, base[mode]) || text === editablePromptText(mode, DEFAULT_PROMPTS[mode])) return
-  return text
+export function selectedPrompt(config: Config, mode: Mode) {
+  const id = config.promptFileSelections?.[mode]
+  const file = config.promptFiles?.find((entry) => !entry.missing && entry.mode === mode && entry.id === id)
+  if (file?.text.trim() && !file.text.includes('\0')) return file
+}
+
+// 旧版同时保存了选项和正文。以选项为准，不一致的手写正文保留为可切回的独立指令。
+export function migratePromptChoices(config: Config, base: Prompts = DEFAULT_PROMPTS) {
+  const previous = config.promptOverrides
+  if (!previous) return
+  for (const mode of Object.keys(previous) as (keyof Prompts)[]) {
+    if (mode === '_通用') continue
+    const text = previous[mode]
+    if (text === undefined) continue
+    let file = config.promptFiles?.find((entry) => entry.mode === mode && entry.text === text)
+    if (!file) {
+      // 旧版本切回默认时曾把默认正文写成覆盖项。
+      if (text === editablePromptText(mode, base[mode]) || text === editablePromptText(mode, DEFAULT_PROMPTS[mode]))
+        continue
+      file = { id: crypto.randomUUID(), mode, name: '自定义指令', text }
+      config.promptFiles = [...(config.promptFiles ?? []), file]
+    }
+    if (!selectedPrompt(config, mode)) config.promptFileSelections = { ...config.promptFileSelections, [mode]: file.id }
+  }
+  if (previous._通用 !== undefined) config.promptOverrides = { _通用: previous._通用 }
+  else delete config.promptOverrides
 }
 
 export function resolvePrompts(base: Prompts, config: Config): Prompts {
   const result = { ...base }
   for (const key of Object.keys(base) as (keyof Prompts)[]) {
     if (key === '_通用') continue
-    const text = promptOverride(base, config, key)
+    const text = selectedPrompt(config, key)?.text
     if (text === undefined) continue
-    result[key] = [text, requiredPromptText(key)].filter(Boolean).join('\n\n')
+    result[key] = [editablePromptText(key, text), requiredPromptText(key)].filter(Boolean).join('\n\n')
   }
   return result
 }

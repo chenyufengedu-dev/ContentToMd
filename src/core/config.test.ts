@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { DEFAULT_PROMPTS, resolvePrompts } from './defaultPrompts'
 import {
   addDomain,
   checkBaseUrl,
@@ -219,4 +220,37 @@ it('领域避开隐藏目录、附件和 Windows 保留名', () => {
   expect(checkNewFolderName('NUL.md', [])).not.toBeNull()
   expect(checkSubfolder('设计/com1/项目')).not.toBeNull()
   expect(checkDomainName('COM10', [])).toBeNull()
+})
+
+it('旧版指令正文与选中项不一致时选中项生效，旧文可找回，切换后不再复制正文', () => {
+  const previous = {
+    ...defaultConfig(),
+    promptFiles: [{ mode: '要点提炼', id: 'one', name: '教程', text: '所选指令正文' }],
+    promptFileSelections: { 要点提炼: 'one' },
+    promptOverrides: { 要点提炼: '另一份旧正文', 原文精修: '保留我的语气' },
+  }
+  const config = parseConfig(JSON.stringify(previous))
+  expect(resolvePrompts(DEFAULT_PROMPTS, config).要点提炼).toBe('所选指令正文')
+  expect(config.promptFiles?.map((f) => f.text)).toContain('另一份旧正文')
+  expect(resolvePrompts(DEFAULT_PROMPTS, config).原文精修).toBe('保留我的语气')
+  expect(config.promptOverrides).toBeUndefined()
+  expect(parseConfig(JSON.stringify(config))).toEqual(config)
+})
+
+it('旧设置逐条读取，坏的条目与空指令不能让其他模式失效', () => {
+  const config = parseConfig(
+    JSON.stringify({
+      promptFiles: [
+        { id: 'broken', mode: '提取内容', text: '缺名称' },
+        { id: 'a', mode: '原文精修', name: '有效', text: '保留疑问。' },
+        { id: 'b', mode: '要点提炼', name: '错误', text: '坏\0内容' },
+      ],
+      promptFileSelections: { 原文精修: 'a', 要点提炼: 'b' },
+      promptOverrides: { 视觉收藏: '  ' },
+    }),
+  )
+  const prompts = resolvePrompts(DEFAULT_PROMPTS, config)
+  expect(prompts.原文精修).toBe('保留疑问。')
+  expect(prompts.要点提炼).toBe(DEFAULT_PROMPTS.要点提炼)
+  expect(prompts.视觉收藏).toBe(DEFAULT_PROMPTS.视觉收藏)
 })

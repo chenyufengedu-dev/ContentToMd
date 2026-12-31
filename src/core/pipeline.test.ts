@@ -310,7 +310,7 @@ describe('runJob', () => {
         importedFonts: [font],
         promptFiles: [{ id: 'second', mode: '要点提炼', name: 'example.md', text: instruction }],
         promptFileSelections: { 要点提炼: 'second' },
-        promptOverrides: { 要点提炼: instruction },
+        promptOverrides: { 要点提炼: '过期的另一份指令' },
       }),
     )
     expect(context.config.interfaceFont).toBe(font.family)

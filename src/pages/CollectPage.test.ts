@@ -2232,10 +2232,11 @@ it.each([
 it.each([
   [true, '讲座.m4a', true, 3625],
   [true, '讲座.M4A', true, 3625],
-  [true, '播客.mp3', undefined, undefined],
+  [true, '播客.mp3', true, undefined],
+  [true, '长录音.WAV', true, undefined],
   [false, '讲座.m4a', undefined, 3625],
 ] as const)(
-  '选好录音后显示时长；只有 Mac 的 m4a 走系统转换（Mac %s，%s）',
+  '选好录音后显示时长；Mac 的长录音优先走系统转换（Mac %s，%s）',
   async (isMac, name, preferred, expected) => {
     const platform = await import('../shell/platform')
     const mac = vi.spyOn(platform, 'isMac', 'get').mockReturnValue(isMac)

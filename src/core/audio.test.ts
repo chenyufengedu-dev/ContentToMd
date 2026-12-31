@@ -4,7 +4,7 @@ import {
   waveformEnvelope,
   checkComplete,
   formatDuration,
-  windowsPcm,
+  convertedPcm,
   cleanTranscript,
   hasSpeech,
   SAMPLE_RATE,
@@ -185,8 +185,8 @@ it('Windows 转码的 JUNK 和扩展格式头不进入转写，末段原样保�
   view.setUint32(16, 28, true)
   view.setUint32(52, 18, true)
   const file = new Blob([header, samples])
-  const decoded = await windowsPcm(file)
+  const decoded = await convertedPcm(file)
   expect(decoded.duration).toBe(3 / SAMPLE_RATE)
   expect(new Uint8Array(await toWav(decoded.samples).arrayBuffer())).toEqual(new Uint8Array(wav))
-  await expect(windowsPcm(file.slice(0, -2))).rejects.toMatchObject({ code: 'decode' })
+  await expect(convertedPcm(file.slice(0, -2))).rejects.toMatchObject({ code: 'decode' })
 })
