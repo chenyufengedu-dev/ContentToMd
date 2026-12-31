@@ -1,25 +1,12 @@
 <script setup lang="ts">
 import OrganizeMenu from '../components/OrganizeMenu.vue'
 import MediaSummary from '../components/MediaSummary.vue'
-import { parseShareText, type ShareInfo } from '../core/shareText'
 import { mediaSize, savedSupplement, type OrganizeSource, type Speech } from '../core/organize'
 import type { Organization } from '../core/noteRecovery'
 import { EditorState } from '@tiptap/pm/state'
 import { Editor } from '@tiptap/vue-3'
-import { vPress } from '../components/pressFeedback'
-import {
-  waveformEnvelope,
-  waveformOutline,
-  decodeTo16kMono,
-  formatDuration,
-  playbackTime,
-  cueTime,
-  rangeLabel,
-  sameRange,
-} from '../core/audio'
-import { currentRow, transcriptRows } from '../core/transcript'
-import { captureReference, frameSeconds, previewVideoFrames } from '../core/videoFrames'
-import { FRAME_LINKS, verifiedFrameLinks } from '../core/frameLinks'
+import { playbackTime, cueTime, sameRange } from '../core/audio'
+import { captureReference, frameSeconds } from '../core/videoFrames'
 import { compatibleTime, groupFrames, locateFrames, type LocatedFrame } from '../editor/frameLinks'
 import { closeHistory } from '@tiptap/pm/history'
 import { computed, nextTick, onBeforeUnmount, onMounted, reactive, ref, shallowRef, watch } from 'vue'
@@ -29,49 +16,25 @@ import {
   Pencil,
   Folder,
   Video,
-  Globe,
-  Clock,
   FileText,
-  Mic,
-  CalendarDays,
   Image as ImageIcon,
-  Link2,
   Trash2,
   ChevronLeft,
   ChevronRight,
-  User,
   LoaderCircle,
   AudioLines,
   ImageOff,
   ExternalLink,
   Undo2,
 } from '../components/icons'
-import {
-  type Config,
-  type ServiceKind,
-  addDomain,
-  collectionSnapshot,
-  annotationCss,
-  checkDomainName,
-  OTHER_DOMAIN_ID,
-  notesRoot,
-  storeLabel,
-} from '../core/config'
+import { type Config, type ServiceKind, annotationCss, notesRoot, storeLabel } from '../core/config'
 import { writeImage as storeImage, writeImages } from '../shell/noteImages'
-import { mediaSource as jobMediaSource, supplementSection, type Job, type PartialNote } from '../core/pipeline'
-import {
-  attachmentPrefix,
-  folderOf,
-  resolveAttachment,
-  topFolder,
-  originalArea,
-  type SearchTarget,
-} from '../core/library'
+import { mediaSource as jobMediaSource, supplementSection, type Job } from '../core/pipeline'
+import { attachmentPrefix, folderOf, resolveAttachment, originalArea } from '../core/library'
 import { isLocalPath, keepBodyAttachments } from '../core/importNote'
 import {
   buildMarkdown,
   MEDIA_SOURCE,
-  hasAuthorList,
   INLINE_IMAGE_FILE_PREFIX,
   rebaseBodyAttachments,
   safeFileTitle,
@@ -79,7 +42,6 @@ import {
   numberedNote,
   today,
   type NoteDraft,
-  type Prompts,
   type NoteImage,
   type NoteMeta,
 } from '../core/note'
@@ -90,31 +52,24 @@ import { createSourceMatcher, matchToSource } from '../core/sourceMatch'
 import { HeadingReplay, showHeadingTimes } from '../editor/headingReplay'
 import {
   clearEditRecovery,
-  ensureSubfolder,
   noteDestination,
   readCover,
   readNotePicture,
-  readVideoAttachment,
-  openLink,
-  openNote,
   revealNoteFile,
   saveEditRecovery,
   removeAttachment,
-  saveConfig,
   saveNote,
   cleanReplacedAttachments,
   writeAttachment,
-  writeClipboard,
   writeNote,
-  type AttachmentsHome,
 } from '../shell/tauri'
 import { hasPrimaryModifier, isWindows, saveShortcut, systemFileManagerName, trashName } from '../shell/platform'
-import type { NoteRecovery, RecoveryMedia } from '../core/noteRecovery'
+import type { RecoveryMedia } from '../core/noteRecovery'
 import FileHandler from '@tiptap/extension-file-handler'
 import { editorExtensions } from '../editor/extensions'
 import { buildBlockBaseline, serializePreservingBlocks, type BlockBaseline } from '../editor/preserveMarkdown'
 import { linkedBlockKey } from '../editor/linkedBlock'
-import InfoTip from '../components/InfoTip.vue'
+import { vPress } from '../components/pressFeedback'
 import NoteFind from '../components/NoteFind.vue'
 import type { NoteMatch } from '../components/noteMatches'
 import NoteProps from '../components/NoteProps.vue'
@@ -125,70 +80,28 @@ import EditorToolbar from '../components/EditorToolbar.vue'
 import { Camera, Check, Expand, Pause, Play, Plus, Volume, VolumeMute, X } from '../components/icons'
 import CropDialog from '../components/CropDialog.vue'
 import BodyImageView from '../editor/BodyImageView.vue'
-import { useVideoLayout } from '../components/videoLayout'
 import ImagePreviewDialog from '../components/ImagePreviewDialog.vue'
 import NoticeDialog from '../components/NoticeDialog.vue'
 import { dismiss, toast } from '../components/useToast'
+import type { ConfirmProps, EditInfo, SavedNote } from './confirm/types'
+export type { EditInfo, SavedNote } from './confirm/types'
+import NoteDetails from './confirm/NoteDetails.vue'
+import { useNoteSource } from './confirm/useNoteSource'
+import { usePictureLayout, defaultPicWidth } from './confirm/usePictureLayout'
+import { usePasteUndo } from './confirm/usePasteUndo'
+import { useNoteDomain, domainOf } from './confirm/useNoteDomain'
+import { useNotePlayer, videoToast } from './confirm/useNotePlayer'
 
-/** 打开已有笔记修改（F22）：和确认页是同一个界面，保存时改原来的文件，不是新建 */
-export interface EditInfo {
-  mediaSize?: number | null
-  appNote?: boolean
-  attachments?: string[]
-  /** 打开时的完整文件，保存前用于检查外部修改 */
-  originalText: string
-  fileId?: string | null
-  assetsRevision?: string | null
-  /** 笔记相对存放文件夹的路径 */
-  path: string
-  /** 文件名（不含 .md） */
-  stem: string
-  /** 原来的属性：类型、整理方式、来源、收藏日期这些界面上不改的，保存时原样写回 */
-  meta: NoteMeta
-  /** 正文前面的图片，保存时原样写回 */
-  images: NoteImage[]
-  /** 读不到的图片数，在图片的位置提示“图片文件不存在” */
-  missing: number
-  /** 笔记引用了附件，但收藏库最外层的附件文件夹不在 */
-  attachmentsHome?: AttachmentsHome
-}
-
-const props = withDefaults(
-  defineProps<{
-    config: Config
-    prompts?: Prompts
-    job: Job
-    videoFile?: File
-    audioFile?: File
-    existingTags: string[]
-    edit?: EditInfo
-    searchTarget?: SearchTarget
-    active?: boolean
-    recovery?: NoteRecovery
-    recoveryMedia?: RecoveryMedia
-    fileBlocked?: boolean
-    recoveryPaused?: boolean
-  }>(),
-  {
-    prompts: undefined,
-    active: true,
-    edit: undefined,
-    searchTarget: undefined,
-    recovery: undefined,
-    recoveryMedia: undefined,
-    videoFile: undefined,
-    audioFile: undefined,
-  },
-)
-/** 保存成功页要用的：笔记相对收藏库的路径、没写进去的图片（比如“第 2 张”），以及左边预览框的文字 */
-export interface SavedNote {
-  path: string
-  failedImages: string[]
-  partial?: PartialNote
-  title: string
-  summary: string
-  text: string
-}
+const props = withDefaults(defineProps<ConfirmProps>(), {
+  prompts: undefined,
+  active: true,
+  edit: undefined,
+  searchTarget: undefined,
+  recovery: undefined,
+  recoveryMedia: undefined,
+  videoFile: undefined,
+  audioFile: undefined,
+})
 /** edited：确认页改到一半的内容，由投放页存进草稿 */
 const emit = defineEmits<{
   saved: [SavedNote]
@@ -237,39 +150,24 @@ const mediaSource = computed(() =>
       ? props.edit.meta.mediaSource
       : jobMediaSource(props.job),
 )
-const attachmentPicker = ref<HTMLInputElement>()
 const inlineImagePicker = ref<HTMLInputElement>()
 const inlineImages = new Map<string, { file: File; stored?: string; frame?: number }>(
   (props.recoveryMedia ?? props.job.draftMedia)?.inlineImages?.map(({ src, file, frame }) => [src, { file, frame }]),
 )
-const savedAttachments = ref([...(props.edit?.attachments ?? [])])
-const pendingAttachments = ref<File[]>([])
-const attachmentToRemove = ref<{ index: number; pending: boolean } | null>(null)
-
-function pickAttachments(event: Event) {
-  const input = event.currentTarget as HTMLInputElement
-  pendingAttachments.value.push(...Array.from(input.files ?? []))
-  input.value = ''
-}
-
-function removeNoteAttachment() {
-  const target = attachmentToRemove.value
-  if (!target || saving.value) return
-  const list = target.pending ? pendingAttachments.value : savedAttachments.value
-  list.splice(target.index, 1)
-  attachmentToRemove.value = null
-}
-
-async function openNoteAttachment(path: string) {
-  if (!props.edit) return
-  try {
-    const rel = resolveAttachment(props.edit.path, path)
-    if (!rel.startsWith('附件/')) throw new Error('附件路径不合法')
-    await openNote(notesRoot(props.config), rel, false)
-  } catch {
-    toast('无法打开附件。', { kind: 'error' })
-  }
-}
+const saving = ref(false)
+const source = useNoteSource(props, saving, (url) => emit('sourceChanged', url))
+const {
+  savedAttachments,
+  pendingAttachments,
+  attachmentToRemove,
+  removeNoteAttachment,
+  sourceLink,
+  originalCredit,
+  sourceCredit,
+  sourceEdit,
+  sourceChanged,
+  applySourceLink,
+} = source
 
 async function revealMarkdown() {
   if (!props.edit) return
@@ -277,76 +175,6 @@ async function revealMarkdown() {
     await revealNoteFile(notesRoot(props.config), props.edit.path)
   } catch {
     toast(`无法在${systemFileManagerName}中显示这篇笔记。`, { kind: 'error' })
-  }
-}
-
-const sourceLink = ref(props.edit?.meta.source ?? props.job.source ?? '')
-const originalCredit = { platform: props.edit?.meta.platform ?? '', author: props.edit?.meta.author ?? '' }
-const sourceCredit = ref(originalCredit)
-const pastedShare = ref<ShareInfo>()
-const sourceEdit = ref<string | null>(null)
-const sourceChanged = computed(
-  () => sourceEdit.value !== null && (sourceEdit.value.trim() !== sourceLink.value || !!pastedShare.value),
-)
-const sourceInput = ref<HTMLInputElement>()
-
-function pasteSource(e: ClipboardEvent) {
-  if (!props.edit) return
-  const raw = e.clipboardData?.getData('text')?.trim()
-  const info = raw && parseShareText(raw)
-  if (!info || raw === info.url) return
-  e.preventDefault()
-  pastedShare.value = info
-  sourceEdit.value = info.url
-}
-async function editSourceLink() {
-  pastedShare.value = undefined
-  sourceEdit.value = sourceLink.value
-  await nextTick()
-  sourceInput.value?.focus({ preventScroll: true })
-  sourceInput.value?.setSelectionRange(0, 0)
-  if (sourceInput.value) sourceInput.value.scrollLeft = 0
-}
-
-function applySourceLink() {
-  if (sourceEdit.value === null) return
-  if (sourceChanged.value) {
-    let url = sourceEdit.value.trim()
-    if (props.edit) {
-      // 系统菜单可能只触发 input，没有 paste 事件。
-      const parsed = parseShareText(url)
-      const share = pastedShare.value?.url === url ? pastedShare.value : parsed?.url !== url ? parsed : undefined
-      if (share) url = share.url
-      const prior = sourceCredit.value
-      const linked = !!prior.platform && parseShareText(sourceLink.value)?.platform === prior.platform
-      const changed = url !== sourceLink.value
-      sourceCredit.value = {
-        platform: share?.platform || (changed && linked ? '' : prior.platform),
-        author: hasAuthorList(props.edit.meta.extra)
-          ? prior.author
-          : share?.author || (changed && linked ? '' : prior.author),
-      }
-    }
-    sourceLink.value = url
-    if (!props.edit) emit('sourceChanged', sourceLink.value)
-  }
-  sourceEdit.value = null
-  pastedShare.value = undefined
-}
-
-async function copySourceLink() {
-  try {
-    await writeClipboard(sourceLink.value)
-    toast('来源链接已复制。')
-  } catch {
-    toast('未能复制来源链接。')
-  }
-}
-async function openSourceLink() {
-  try {
-    await openLink(sourceLink.value)
-  } catch {
-    toast('无法打开来源链接。')
   }
 }
 
@@ -360,21 +188,81 @@ const savedRange = computed(() =>
 const mediaRange = computed(() =>
   organization.value?.mediaRange === undefined ? savedRange.value : (organization.value.mediaRange ?? undefined),
 )
-const mediaResult = computed(() => (props.edit ? organization.value : props.job))
-const mediaPreview = computed(
-  () =>
-    !!contrastText.value &&
-    (props.edit ? !!organization.value && !!retainedPath.value : !!(props.videoFile || props.audioFile)),
-)
-const frameTimes = computed(() => mediaResult.value?.frameTimes)
-const frameLinks = computed(() =>
-  props.job.type === '视频' && (props.videoFile || (organization.value && retainedPath.value))
-    ? verifiedFrameLinks(FRAME_LINKS.parse(mediaResult.value?.frameLinks), frameTimes.value ?? [])
-    : [],
-)
-const hasAssociations = computed(() => frameLinks.value.length > 0)
+const {
+  savedVideo,
+  savedAudio,
+  savedMedia,
+  isMedia,
+  retainedPath,
+  localFile,
+  mediaName,
+  mediaInfo,
+  mediaPreview,
+  duration,
+  frameTimes,
+  frameLinks,
+  hasAssociations,
+  keepPlayer,
+  videoWithoutText,
+  videoPanel,
+  comparing,
+  showPlayer,
+  videoPlayer,
+  audioPlayer,
+  playerEl,
+  audioUrl,
+  recordingUrl,
+  videoUrl,
+  videoLoadError,
+  playbackFailed,
+  loadingAudio,
+  speed,
+  RATES,
+  muted,
+  volume,
+  changeVolume,
+  playTime,
+  playDuration,
+  clockDuration,
+  playing,
+  playbackPercent,
+  rows,
+  timed,
+  current,
+  replay,
+  togglePlayback,
+  toggleRecording,
+  loadMetadata,
+  seekFromSlider,
+  expandedVideo,
+  videoExpanded,
+  closeExpandedVideo,
+  dismissVideo,
+  expandVideo,
+  videoAspect,
+  referencesOpen,
+  leaving,
+  toggleReferences,
+  showFrames,
+  selectedFrame,
+  previews,
+  marks,
+  previousMark,
+  nextMark,
+  jumpToMark,
+  frameLabel,
+  seekFrame,
+  releaseVideoPlayer,
+  loadSavedVideo,
+  readFrame,
+  preparePlayback,
+  mediaSignal,
+} = useNotePlayer(props, organization, contrastText, mediaRange, clearLink)
+const transcription = ref<InstanceType<typeof TranscriptPanel>>()
+const frameDetails = ref<HTMLElement>()
+const seeAllFrames = ref(false)
+
 const originalFrames = shallowRef<LocatedFrame[]>([])
-const keepPlayer = computed(() => mediaPreview.value || hasAssociations.value)
 const extracting = computed(() => noteMode.value === '提取内容')
 // 第一次整理时「原笔记」已包含当前正文或原图，不重复显示相同的对照。
 const firstReview = computed(() => !!organization.value && !savedOrganization.value && props.job.mode === '本地收藏')
@@ -418,21 +306,6 @@ const missingImagesText = computed(() => {
 
 // ---------------- 图片（F29）----------------
 // 图片放在正文前面，按裁剪框显示；悬停时可以调整裁剪或恢复原图
-const videoWithoutText = props.job.type === '视频' && props.job.mode === '视觉收藏' && props.job.transcript === ''
-const videoPanel = ref(
-  !mediaPreview.value && (videoWithoutText || props.job.frameTimes !== undefined) && !!props.videoFile && !props.edit,
-)
-const videoPlayer = ref<HTMLVideoElement>()
-const audioPlayer = ref<HTMLAudioElement>()
-const playerEl = computed(() => audioPlayer.value ?? videoPlayer.value)
-const initialAudioUrl = mediaPreview.value && props.audioFile ? URL.createObjectURL(props.audioFile) : ''
-const recordingUrl = ref('')
-const audioUrl = computed(() => initialAudioUrl || (mediaPreview.value ? recordingUrl.value : ''))
-const speed = ref(1)
-const RATES = [0.75, 1, 1.25, 1.5, 2]
-const playbackFailed = ref(false)
-const videoUrl = ref(props.videoFile ? URL.createObjectURL(props.videoFile) : '')
-const videoLoadError = ref(false)
 const videoFrames = ref<RecoveryMedia['frames']>([])
 const addedTimes = computed(() => new Set(videoFrames.value.map((frame) => frame.sourceTime)))
 const removedFrames = ref<number[]>([])
@@ -484,165 +357,6 @@ function confirmFrameDelete() {
   }
   frameToDelete.value = null
 }
-const expandedVideo = ref<HTMLDialogElement>()
-const videoExpanded = ref(false)
-function closeExpandedVideo() {
-  if (expandedVideo.value?.open) return
-  stopVideoMotion()
-  videoExpanded.value = false
-}
-async function dismissVideo(event: Event) {
-  if (isWindows) {
-    event.preventDefault()
-    // WebView2 的 close 事件晚于弹窗隐藏，先把播放器移回侧栏，避免中间尺寸为零。
-    stopVideoMotion()
-    videoExpanded.value = false
-    await nextTick()
-  }
-  expandedVideo.value?.close()
-}
-function videoToast(text: string, error = false) {
-  toast(text, { kind: error ? 'error' : 'ok' })
-}
-const muted = ref(false)
-const volume = ref(1)
-async function expandVideo() {
-  if (isWindows) {
-    videoExpanded.value = true
-    await nextTick()
-  }
-  expandedVideo.value?.showModal()
-  if (!isWindows) videoExpanded.value = true
-}
-function changeVolume(event: Event) {
-  if (!(event.target instanceof HTMLInputElement)) return
-  volume.value = event.target.valueAsNumber
-  if (playerEl.value) playerEl.value.volume = volume.value
-  if (volume.value > 0) muted.value = false
-}
-const playTime = ref(0)
-const playDuration = ref(0)
-// 选段时末尾不足一秒也能选中。总时长沿用新增页的刻度，跳转仍按原始秒数。
-const clockDuration = computed(() => (mediaRange.value ? Math.ceil(playDuration.value) : playDuration.value))
-const rows = computed(() =>
-  mediaPreview.value
-    ? transcriptRows(contrastText.value, mediaResult.value?.timing, playbackFailed.value ? 0 : playDuration.value)
-    : [],
-)
-const timed = computed(() => rows.value.flatMap((r, index) => (r.cue ? [{ ...r, index }] : [])))
-// 起声前留一点余量，点句首后立即标出目标句。
-const REPLAY_LEAD = 0.06
-const current = computed(() => timed.value[currentRow(timed.value, playTime.value + REPLAY_LEAD)]?.index)
-const playbackPercent = computed(() => (playDuration.value ? (100 * playTime.value) / playDuration.value : 0) + '%')
-const transcription = ref<InstanceType<typeof TranscriptPanel>>()
-const marks = computed(() =>
-  (frameTimes.value ?? []).filter((t) => Number.isFinite(t) && t >= 0 && t <= playDuration.value),
-)
-const videoAspect = ref(16 / 9)
-const { referencesOpen, leaving, toggleReferences, stop: stopVideoMotion } = useVideoLayout(videoPlayer, videoAspect)
-if (mediaPreview.value && frameTimes.value?.length) referencesOpen.value = true
-const showFrames = computed(() => videoPanel.value || videoExpanded.value)
-const selectedFrame = ref<number>()
-const seeAllFrames = ref(false)
-const frameDetails = ref<HTMLElement>()
-const previews = ref<Record<number, string>>({})
-const showPreviews = computed(() => referencesOpen.value || selectedFrame.value !== undefined)
-watch([showPreviews, showFrames, videoUrl, marks], async ([open, panel, url, times], previous, onCleanup) => {
-  if (url !== previous[2]) previews.value = {}
-
-  if (!open || !panel || !url || !times.length || typeof OffscreenCanvas === 'undefined') return
-  const controller = new AbortController()
-  onCleanup(() => controller.abort())
-  try {
-    const missing = times.filter((time) => !previews.value[time])
-    if (!missing.length) return
-    await previewVideoFrames(url, missing, controller.signal, (time, data) => {
-      previews.value[time] = data
-    })
-  } catch {
-    // 缩略图不可用时仍可按时间定位原视频。
-  }
-})
-const previousMark = computed(() => marks.value.filter((t) => t < playTime.value - 0.05).at(-1))
-const nextMark = computed(() => marks.value.find((t) => t > playTime.value + 0.05))
-function jumpToMark(time?: number) {
-  const player = videoPlayer.value
-  if (!player || time === undefined) return
-  player.pause()
-  player.currentTime = time
-  playTime.value = time
-  if (videoExpanded.value && referencesOpen.value) {
-    nextTick(() =>
-      expandedVideo.value
-        ?.querySelector('.reference-frame[aria-current=true]')
-        ?.scrollIntoView({ block: 'nearest', inline: 'nearest' }),
-    )
-  }
-}
-
-function loadMetadata() {
-  const player = playerEl.value
-  if (!player) return
-  playDuration.value = Number.isFinite(player.duration) ? player.duration : 0
-  const start = mediaRange.value?.start ?? 0
-  if ((start || organization.value) && start < playDuration.value) player.currentTime = start
-  playTime.value = player.currentTime
-  playbackFailed.value = false
-  if (player instanceof HTMLVideoElement && player.videoHeight > 0)
-    videoAspect.value = player.videoWidth / player.videoHeight
-}
-const playing = ref(false)
-function frameLabel(caption: string) {
-  return caption.replace(/^0(?=\d:\d{2}$)/, '')
-}
-function seekFrame(caption: string) {
-  const parts = caption.match(/^(\d+):(\d{2})$/)
-  if (parts && videoPlayer.value) {
-    videoPlayer.value.currentTime = Number(parts[1]) * 60 + Number(parts[2])
-    playTime.value = videoPlayer.value.currentTime
-  }
-}
-function seekFromSlider(event: Event) {
-  if (event.target instanceof HTMLInputElement && playerEl.value) {
-    playerEl.value.currentTime = event.target.valueAsNumber
-    playTime.value = playerEl.value.currentTime
-    clearLink()
-  }
-}
-function play(player: HTMLMediaElement) {
-  void player.play().catch((error) => {
-    if (!disposed && error?.name !== 'AbortError') {
-      if (savedAudio.value) playbackFailed.value = true
-      else videoToast(`无法播放${props.job.type}。`, true)
-    }
-  })
-}
-function replay(time: number) {
-  const player = playerEl.value
-  if (!player || time >= playDuration.value || playbackFailed.value) return
-  clearLink()
-  player.currentTime = Math.max(0, time - REPLAY_LEAD)
-  playTime.value = player.currentTime
-  play(player)
-}
-function togglePlayback() {
-  const player = playerEl.value
-  if (!player) return
-  if (player.paused) play(player)
-  else player.pause()
-}
-let disposed = false
-const videoLoading = new AbortController()
-let videoRead: Promise<Blob> | undefined
-
-function releaseVideoPlayer() {
-  const player = videoPlayer.value
-  if (!isWindows || !player) return
-  player.removeAttribute('src')
-  player.load()
-  playing.value = false
-}
-
 function switchFromVideo(compare: boolean) {
   oldTab.value = false
   if (!keepPlayer.value) releaseVideoPlayer()
@@ -666,22 +380,6 @@ function showVideo() {
   videoPanel.value = true
   return loadSavedVideo()
 }
-async function loadSavedVideo() {
-  const edit = props.edit
-  if (edit && savedVideo.value && !videoUrl.value && !videoLoadError.value) {
-    try {
-      const path = resolveAttachment(edit.path, savedVideo.value)
-      videoRead ??= readVideoAttachment(notesRoot(props.config), path, videoLoading.signal)
-      const blob = await videoRead
-      if (!disposed && !videoUrl.value) videoUrl.value = URL.createObjectURL(blob)
-    } catch {
-      if (!disposed) videoLoadError.value = true
-    } finally {
-      videoRead = undefined
-    }
-  }
-}
-
 async function captureVideoFrame(referenceTime?: number, related?: LocatedFrame) {
   const video = videoPlayer.value
   if (
@@ -695,7 +393,7 @@ async function captureVideoFrame(referenceTime?: number, related?: LocatedFrame)
   capturing.value = true
   try {
     if (referenceTime !== undefined) {
-      await captureReference(videoUrl.value, referenceTime, videoLoading.signal, async (frame) => {
+      await captureReference(videoUrl.value, referenceTime, mediaSignal, async (frame) => {
         const result = await readFrame(frame, video, referenceTime)
         if (!result) return
         if (!related) return addCapturedFrame(result)
@@ -723,62 +421,14 @@ function addCapturedFrame(frame: RecoveryMedia['frames'][number]) {
   videoToast('截取成功。')
 }
 
-async function readFrame(video: HTMLVideoElement, player: HTMLVideoElement, referenceTime?: number) {
-  const canvas = document.createElement('canvas')
-  const context = canvas.getContext('2d')
-  if (!context) throw new Error('未找到画布')
-  const sourceTime = video.currentTime
-  const deadline = Date.now() + 3000
-  while (true) {
-    if (disposed || videoPlayer.value !== player) return
-    if (Math.abs(video.currentTime - (referenceTime ?? sourceTime)) > 0.05) {
-      videoToast('视频位置已改变，请重新添加。', true)
-      return
-    }
-    if (!video.seeking && video.readyState >= 2 && video.videoWidth && video.videoHeight) {
-      canvas.width = video.videoWidth
-      canvas.height = video.videoHeight
-      context.drawImage(video, 0, 0)
-      // WebKit 可能在 seeked 之后才交出解码画面。只看透明度，黑场也是有效画面。
-      if (
-        [0.5, 0.25, 0.75].some(
-          (p) => context.getImageData(Math.floor(canvas.width * p), Math.floor(canvas.height * p), 1, 1).data[3],
-        )
-      )
-        break
-    }
-    if (Date.now() >= deadline) {
-      videoToast('视频还没定位完成，请重试。', true)
-      return
-    }
-    await new Promise((resolve) => setTimeout(resolve, 40))
-  }
-  const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'))
-  if (!blob) throw new Error('未生成画面')
-  if (!disposed && videoPlayer.value === player) {
-    const file = new File([blob], '画面.png', { type: 'image/png' })
-    return {
-      file,
-      caption: cueTime(sourceTime),
-      sourceTime: referenceTime ?? marks.value.find((time) => Math.abs(time - sourceTime) < 0.01) ?? sourceTime,
-      width: canvas.width,
-      height: canvas.height,
-    }
-  }
-}
-
 // 正文与侧栏复用同一张图片，添加时保留已有缩略图的节点和焦点。
 const frameUrls = computed(() => {
   const byFile = new Map(pics.map((p, i) => [p.file, picUrls[i]]))
   return videoFrames.value.map((frame) => byFile.get(frame.file))
 })
+let disposed = false
 onBeforeUnmount(() => {
   disposed = true
-  videoLoading.abort()
-  releaseVideoPlayer()
-  if (initialAudioUrl) URL.revokeObjectURL(initialAudioUrl)
-  if (recordingUrl.value) URL.revokeObjectURL(recordingUrl.value)
-  if (videoUrl.value) URL.revokeObjectURL(videoUrl.value)
   savedFrameUrls.forEach((url) => URL.revokeObjectURL(url))
 })
 
@@ -787,9 +437,6 @@ let savedImages = props.edit?.images.map((img) => ({ ...img })) ?? []
 let savedCrops = pics.map((p) => (p.crop ? { ...p.crop } : null))
 let savedCover = props.edit?.meta.cover ?? ''
 let savedTranscript = props.edit?.meta.transcript
-const savedVideo = ref(props.edit?.meta.video)
-const savedAudio = ref(props.edit?.meta.audio)
-const savedMedia = computed(() => (props.job.type === '音频' ? savedAudio.value : savedVideo.value))
 let savedFileContent = props.edit?.originalText ?? ''
 let savedFrontmatterText = props.edit?.meta.originalText
 let savedFrontmatterDraft = props.edit?.meta.originalDraft
@@ -864,148 +511,24 @@ function removeMissingFrames() {
   attachDialogClosed.value = true
 }
 const frameCount = computed(() => savedFrames.value.length - removedFrames.value.length + videoFrames.value.length)
-const naturals = ref(pics.map(() => ({ w: 0, h: 0 })))
-function onPicLoad(i: number, e: Event) {
-  const el = e.target as HTMLImageElement
-  naturals.value[i] = { w: el.naturalWidth, h: el.naturalHeight }
-}
-const DEFAULT_PIC_WIDTH = 280
-const DEFAULT_PIC_HEIGHT = 180
-function defaultPicWidth({ w, h }: { w: number; h: number }): number | undefined {
-  return w > 0 && h > 0 ? Math.max(1, Math.round(Math.min(DEFAULT_PIC_WIDTH, (DEFAULT_PIC_HEIGHT * w) / h))) : undefined
-}
-/** 用定位把图片裁成框里的那一块：容器按框的比例，图片按“整张 / 框”放大并移位 */
-function cropView(i: number) {
-  const n = naturals.value[i]
-  const c: Rect = pics[i].crop ?? { x: 0, y: 0, w: n.w, h: n.h }
-  if (!n.w || !c.w || !c.h) return { box: {}, fig: {}, img: { position: 'static' as const, width: '100%' } }
-  return {
-    box: { aspectRatio: `${c.w} / ${c.h}` },
-    fig: {
-      width:
-        'min(100%, ' +
-        (pics[i].zoom ? ((pics[i].width ?? c.w) * pics[i].zoom) / 100 : (pics[i].width ?? defaultPicWidth(c))) +
-        'px)',
-    },
-    img: {
-      width: `${(n.w / c.w) * 100}%`,
-      height: `${(n.h / c.h) * 100}%`,
-      left: `${(-c.x / c.w) * 100}%`,
-      top: `${(-c.y / c.h) * 100}%`,
-    },
-  }
-}
-// 拖动只改变排版宽度；pointer capture 保证移出图片后仍可结束，不注册全局监听。
-const MIN_PIC_WIDTH = 96
-let resize:
-  | {
-      index: number
-      pointerId: number
-      x: number
-      y: number
-      ratio: number
-      width: number
-      original?: number
-      zoom?: number
-    }
-  | undefined
-function setPicWidth(i: number, element: HTMLElement, width: number) {
-  const max = element.parentElement?.clientWidth ?? 0
-  if (!max) return
-  pics[i].width = Math.round(Math.min(max, Math.max(Math.min(MIN_PIC_WIDTH, max), width)))
-  pics[i].zoom = undefined
-  rememberEdits()
-  void nextTick(updateLink)
-}
-function startResize(i: number, event: PointerEvent) {
-  if (event.button !== 0 || !(event.currentTarget instanceof HTMLButtonElement)) return
-  const button = event.currentTarget
-  const figure = button.closest<HTMLElement>('.pic')
-  if (!figure) return
-  button.focus({ preventScroll: true })
-  resize = {
-    index: i,
-    pointerId: event.pointerId,
-    x: event.clientX,
-    y: event.clientY,
-    ratio: (pics[i].crop?.w ?? naturals.value[i].w) / (pics[i].crop?.h ?? naturals.value[i].h) || 1,
-    width: figure.getBoundingClientRect().width,
-    original: pics[i].width,
-    zoom: pics[i].zoom,
-  }
-  button.setPointerCapture(event.pointerId)
-}
-function moveResize(event: PointerEvent) {
-  if (!resize || resize.pointerId !== event.pointerId || !(event.currentTarget instanceof HTMLElement)) return
-  const figure = event.currentTarget.closest<HTMLElement>('.pic')
-  const dx = event.clientX - resize.x
-  const dy = (event.clientY - resize.y) * resize.ratio
-  if (figure) setPicWidth(resize.index, figure, resize.width + (Math.abs(dx) >= Math.abs(dy) ? dx : dy))
-}
-function endResize(event: PointerEvent) {
-  if (!resize || resize.pointerId !== event.pointerId) return
-  if (event.type === 'pointercancel') resetPicWidth(resize.index, resize.original, resize.zoom)
-  resize = undefined
-}
-function resetPicWidth(i: number, width?: number, zoom?: number) {
-  pics[i].width = width
-  pics[i].zoom = zoom
-  rememberEdits()
-  void nextTick(updateLink)
-}
-function resetPicture(i: number) {
-  pics[i].crop = null
-  resetPicWidth(i)
-}
-function resizeKey(i: number, event: KeyboardEvent) {
-  if (event.isComposing || !(event.currentTarget instanceof HTMLElement)) return
-  const figure = event.currentTarget.closest<HTMLElement>('.pic')
-  if (!figure) return
-  if (event.key === 'Escape' && resize) {
-    event.preventDefault()
-    event.stopPropagation()
-    resetPicWidth(resize.index, resize.original, resize.zoom)
-    resize = undefined
-    return
-  }
-  const direction = { ArrowLeft: -1, ArrowDown: -1, ArrowRight: 1, ArrowUp: 1 }[event.key]
-  if (!direction) return
-  event.preventDefault()
-  setPicWidth(i, figure, (pics[i].width ?? figure.getBoundingClientRect().width) + direction * 10)
-}
-const sameRect = (a?: Rect | null, b?: Rect | null) =>
-  !!a && !!b && a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h
-const cropNote = computed(() => {
-  const p = pics[0]
-  if (!p?.autoCrop) return ''
-  if (sameRect(p.crop, p.autoCrop)) return '已自动裁去截图状态栏和空白边缘'
-  return p.crop ? '已应用手动裁剪' : '已恢复原图'
-})
-const cropping = ref<number | null>(null)
-const pictureMenu = ref<number | null>(null)
-const copyingPicture = ref(false)
-function openPictureMenu(index: number, event: MouseEvent) {
-  if (!(event.currentTarget instanceof HTMLElement)) return
-  const figure = event.currentTarget
-  const trigger = figure.querySelector<HTMLButtonElement>('.pic-menu')
-  if (trigger && getComputedStyle(trigger).display !== 'none') trigger.focus({ preventScroll: true })
-  else figure.querySelector<HTMLButtonElement>('.pic-tools button')?.focus({ preventScroll: true })
-  pictureMenu.value = index
-}
-
-function leavePictureMenu(event: FocusEvent) {
-  if (!(event.currentTarget instanceof HTMLElement)) return
-  if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) {
-    pictureMenu.value = null
-  }
-}
-
-function closePictureMenu(event: Event) {
-  if (event.currentTarget instanceof HTMLElement) {
-    event.currentTarget.closest('.pic')?.querySelector<HTMLButtonElement>('.pic-menu')?.focus({ preventScroll: true })
-  }
-  pictureMenu.value = null
-}
+const {
+  naturals,
+  onPicLoad,
+  cropView,
+  startResize,
+  moveResize,
+  endResize,
+  resizeKey,
+  resetPicture,
+  cropNote,
+  cropping,
+  pictureMenu,
+  copyingPicture,
+  openPictureMenu,
+  leavePictureMenu,
+  closePictureMenu,
+  onCropDone,
+} = usePictureLayout(pics, rememberEdits, updateLink)
 
 async function copyPicture(index: number) {
   const { file, crop } = pics[index]
@@ -1051,12 +574,6 @@ async function finishBodyCrop(rect: Rect | null) {
   }
 }
 
-function onCropDone(crops: (Rect | null)[]) {
-  crops.forEach((c, i) => (pics[i].crop = c))
-  cropping.value = null
-  rememberEdits()
-}
-
 async function loadInlineImage(src: string, wiki = false) {
   const local = !wiki && inlineImages.get(src)
   if (local) return local.file
@@ -1081,94 +598,16 @@ async function loadInlineImage(src: string, wiki = false) {
   }
 }
 
-// ---- 粘贴排版后的「仅粘贴文本，不排版 Markdown」：放在正文容器里贴着刚贴进来那段的末尾；
-// 随着正文一起滚动、不会盖住顶部标题栏，靠右时自动折到下方右对齐，继续打字、点别处或 12 秒后消失 ----
-const bodyWrap = ref<HTMLElement>()
-const pasteUndoEl = ref<HTMLButtonElement>()
-const pasteUndo = ref<{ x: number; y: number; atBlock: boolean; revert: () => boolean } | null>(null)
-let pasteUndoTimer: number | undefined
-let pasteUndoListenTimer: number | undefined
-/** 按钮停留多久；鼠标放在上面时不计时，移开后重新计时 */
-const PASTE_UNDO_MS = 12000
-function holdPasteUndo() {
-  window.clearTimeout(pasteUndoTimer)
-}
-function releasePasteUndo() {
-  window.clearTimeout(pasteUndoTimer)
-  if (pasteUndo.value) pasteUndoTimer = window.setTimeout(hidePasteUndo, PASTE_UNDO_MS)
-}
-/** 按当前位置重新摆按钮（窗口变窄重排、流程图画完块变高时调用） */
-let placePasteUndo: (() => void) | undefined
-let pasteUndoResize: ResizeObserver | undefined
-function hidePasteUndo() {
-  window.clearTimeout(pasteUndoTimer)
-  window.clearTimeout(pasteUndoListenTimer)
-  pasteUndoResize?.disconnect()
-  pasteUndoResize = undefined
-  editor.value?.off('update', hidePasteUndo)
-  editor.value?.off('selectionUpdate', hidePasteUndo)
-  placePasteUndo = undefined
-  if (pasteUndo.value) pasteUndo.value = null
-}
-function showPasteUndo(revert: () => boolean, at: number, block: boolean) {
-  const e = editor.value
-  if (!e) return
-  hidePasteUndo()
-  // 坐标相对 .body-wrap 计算（按钮用 position: absolute 放进正文流里，滚出可视区时自然被纸面裁掉，不盖顶栏）。
-  // 每次都按位置重新找那一块：流程图贴完会重建一次，旧的元素已经不在页面上
-  placePasteUndo = () => {
-    const wrap = bodyWrap.value?.getBoundingClientRect()
-    if (!wrap) return
-    const dom = block ? (e.view.nodeDOM(at) as HTMLElement | null) : null
-    if (dom) {
-      const r = dom.getBoundingClientRect()
-      const x = Math.min(wrap.width, Math.max(0, r.right - wrap.left))
-      pasteUndo.value = { x, y: r.bottom - wrap.top + 4, atBlock: true, revert }
-    } else {
-      const c = e.view.coordsAtPos(at)
-      const width = pasteUndoEl.value?.offsetWidth || 236
-      const rightX = c.right - wrap.left + 8
-      if (rightX + width <= wrap.width) {
-        pasteUndo.value = { x: Math.max(0, rightX), y: c.top - wrap.top - 2, atBlock: false, revert }
-      } else {
-        // 靠右放不下时落到当前行下方并右对齐正文容器，避免伸出右侧栏或窗口外
-        pasteUndo.value = { x: wrap.width, y: c.bottom - wrap.top + 4, atBlock: true, revert }
-      }
-    }
-  }
-  // 贴得多时把贴进来的最后一块滚进视野，并给下面的按钮留出位置；
-  // 流程图贴完才画出来、块会变高，所以刚贴完的一小会儿里块变大就再滚一次
-  const revealUntil = Date.now() + 1500
-  const reveal = () => {
-    const last = block ? (e.view.nodeDOM(at) as HTMLElement | null) : null
-    if (!last || Date.now() > revealUntil) return
-    last.style.scrollMarginBottom = '48px'
-    last.scrollIntoView({ block: 'nearest' })
-    last.style.scrollMarginBottom = ''
-  }
-  placePasteUndo()
-  reveal()
-  if (typeof ResizeObserver !== 'undefined') {
-    pasteUndoResize = new ResizeObserver(() => {
-      reveal()
-      placePasteUndo?.()
-    })
-    pasteUndoResize.observe(e.view.dom)
-  }
-  // 粘贴后编辑器还会自己补一两步整理，等它们过去再开始听「继续打字、点别处」
-  pasteUndoListenTimer = window.setTimeout(() => {
-    if (!pasteUndo.value || editor.value !== e) return
-    e.on('update', hidePasteUndo)
-    e.on('selectionUpdate', hidePasteUndo)
-  })
-  pasteUndoTimer = window.setTimeout(hidePasteUndo, PASTE_UNDO_MS)
-}
-function undoPasteFormat() {
-  const current = pasteUndo.value
-  hidePasteUndo()
-  if (current && !current.revert()) toast('粘贴后正文又改过，没法改为原文。', { kind: 'error' })
-}
-onBeforeUnmount(hidePasteUndo)
+const {
+  bodyWrap,
+  pasteUndo,
+  pasteUndoEl,
+  holdPasteUndo,
+  releasePasteUndo,
+  undoPasteFormat,
+  hidePasteUndo,
+  showPasteUndo,
+} = usePasteUndo((): Editor | undefined => editor.value)
 
 let frameUndo: number | undefined
 function hideFrameUndo() {
@@ -1377,93 +816,7 @@ function needsSource(body: string) {
   return source
 }
 // 整理始终使用独立任务。原文、附件和属性不从模型生成的正文反推。
-const localFile = computed(() =>
-  !props.edit && props.job.mode === '本地收藏' ? (props.audioFile ?? props.videoFile) : undefined,
-)
 const cachedSpeech = shallowRef<Speech>()
-const isMedia = computed(() => props.job.type === '视频' || props.job.type === '音频')
-const retainedPath = computed(() => {
-  const e = props.edit
-  if (!e || !isMedia.value || e.mediaSize === null || e.mediaSize === 0) return ''
-  const rel = savedMedia.value
-  if (props.job.type === '音频' && !/\.(?:mp3|wav|m4a)$/i.test(rel ?? '')) return ''
-  const path = rel ? resolveAttachment(e.path, rel) : ''
-  return path.startsWith('附件/') && !path.split(/[\\/]/).includes('..') ? path : ''
-})
-let recordingRead: Promise<Blob> | undefined
-const loadingAudio = ref(false)
-let playbackRequest = 0
-function readRecording() {
-  return (recordingRead ??= readVideoAttachment(notesRoot(props.config), retainedPath.value, videoLoading.signal).catch(
-    (error) => {
-      recordingRead = undefined
-      throw error
-    },
-  ))
-}
-async function toggleRecording() {
-  const player = audioPlayer.value
-  if (!player || !retainedPath.value || loadingAudio.value || !props.active) return
-  if (!recordingUrl.value) {
-    const request = ++playbackRequest
-    loadingAudio.value = true
-    try {
-      const blob = await readRecording()
-      if (disposed || request !== playbackRequest || player !== audioPlayer.value || !props.active) return
-      recordingUrl.value = URL.createObjectURL(blob)
-      recordingRead = undefined
-      // 仅让模板设置一次地址。重复写 src 会打断刚开始的播放。
-      await nextTick()
-      if (disposed || request !== playbackRequest || player !== audioPlayer.value || !props.active) return
-    } catch {
-      if (!disposed && request === playbackRequest) playbackFailed.value = true
-      return
-    } finally {
-      loadingAudio.value = false
-    }
-  }
-  togglePlayback()
-}
-const mediaName = computed(() => localFile.value?.name ?? retainedPath.value.split('/').at(-1))
-const preview = shallowRef<{ poster?: string; wave?: ReturnType<typeof waveformOutline>; seconds?: number }>({})
-const mediaInfo = computed(() => ({
-  name: mediaName.value,
-  size: localFile.value?.size ?? props.edit?.mediaSize,
-  video: props.job.type === '视频',
-  seconds: props.job.duration ?? preview.value.seconds,
-  ...preview.value,
-}))
-// 预览只在本地生成。打开笔记时不为缩略图整段载入大附件，也不重新转写。
-onMounted(async () => {
-  const file = localFile.value
-  const { size, video } = mediaInfo.value
-  if (!size || !mediaName.value || (!file && (!props.edit?.appNote || size > 30 * 1024 ** 2))) return
-  if (!video && (size > 10 * 1024 ** 2 || (props.job.duration ?? 0) > 600)) return
-  const signal = videoLoading.signal
-  try {
-    const blob =
-      file ??
-      (await (video ? readVideoAttachment(notesRoot(props.config), retainedPath.value, signal) : readRecording()))
-    signal.throwIfAborted()
-    if (video) {
-      const url = URL.createObjectURL(blob)
-      try {
-        const time = props.job.mediaRange?.start ?? 0.1
-        await previewVideoFrames(url, [time], signal, (_, poster) => {
-          preview.value = { poster }
-        })
-      } finally {
-        URL.revokeObjectURL(url)
-      }
-    } else {
-      const { samples, duration } = await decodeTo16kMono(await blob.arrayBuffer(), signal)
-      const wave = waveformOutline(await waveformEnvelope(samples, signal, 1200), 600)
-      if (!signal.aborted) preview.value = { wave, seconds: duration }
-    }
-  } catch {
-    // 解不开时保留文件名、大小和原文件，不阻止整理或保存。
-  }
-})
 // 新增页已整理过的图文把原帖存成独立的原文附件。附件缺失时也不能用 AI 正文冒充原帖。
 const hasImagePost = computed(() => props.job.type === '图片' && !!(savedOriginal.value || props.edit?.meta.transcript))
 const noteSupplement = computed(() => {
@@ -1628,28 +981,7 @@ function prepareMediaReview(file?: File, restored = false) {
       result.frameParagraphs = matches.map(({ frame, text }) => ({ frame, text }))
     }
   }
-  if (!keepPlayer.value) return
-  playbackRequest++
-  playbackFailed.value = false
-  playDuration.value = playTime.value = 0
-  if (props.job.type === '视频') {
-    if (file && !videoUrl.value) videoUrl.value = URL.createObjectURL(file)
-    if (!videoUrl.value) void loadSavedVideo()
-    // 同一视频已经加载完成时，切换对照不会再次触发 loadedmetadata。
-    else if (videoPlayer.value?.duration) loadMetadata()
-  } else if (!recordingUrl.value) {
-    if (file) recordingUrl.value = URL.createObjectURL(file)
-    else
-      void readRecording()
-        .then((blob) => {
-          recordingRead = undefined
-          if (!disposed && organization.value === result && !recordingUrl.value)
-            recordingUrl.value = URL.createObjectURL(blob)
-        })
-        .catch(() => {
-          if (!disposed && organization.value === result) playbackFailed.value = true
-        })
-  }
+  preparePlayback(result, file)
 }
 function previewOrganization(result: Job, original: string, file?: File) {
   if (!props.edit || !result.draft || props.fileBlocked || result.mode === '导入笔记' || result.mode === '本地收藏')
@@ -1987,24 +1319,9 @@ function flushDraft() {
 }
 watch([form, videoFrames, removedDraftPictures], rememberEdits, { deep: true })
 
-const duration = computed(() => {
-  if (mediaRange.value) return rangeLabel(mediaRange.value)
-  const seconds = props.job.duration ?? 0
-  return seconds >= 0.5 ? formatDuration(seconds) : ''
-})
-
 // ---------------- 对照原文 ----------------
 // 右栏两个标签页：「属性信息」（默认，所有修改在这里做）和「原文对照」。
 // 对照原文时，标题下多出一行属性（只看不改），点它回到属性信息。
-const comparing = ref(mediaPreview.value)
-const showPlayer = computed(() => videoPanel.value || (mediaPreview.value && comparing.value))
-watch(
-  () => props.active && (showPlayer.value || (!!savedAudio.value && !mediaPreview.value)),
-  (visible) => {
-    if (!visible) playbackRequest++
-    if (!visible && !playerEl.value?.paused) playerEl.value?.pause()
-  },
-)
 watch(rows, () => {
   matchedTick = -1
   if (activeMatch.value) clearLink()
@@ -2316,7 +1633,6 @@ function updateLink() {
 }
 
 // ---------------- 保存 ----------------
-const saving = ref(false)
 defineExpose({
   selectedCollection: () => collection.value,
   draftMedia,
@@ -2351,70 +1667,20 @@ defineExpose({
 const saveError = ref<SaveFailure | null>(null)
 const failDialog = ref(false)
 const titleMissing = computed(() => !form.title.trim())
-// ---- 新增领域（US4）：存进设置，再选上它 ----
-const newDomain = reactive({ open: false, name: '', error: '' })
-const newDomainInput = ref<HTMLInputElement>()
-const suggestedDomain = computed(() => {
-  const name = d.suggestedDomain
-  return !props.edit &&
-    form.domainId === OTHER_DOMAIN_ID &&
-    name &&
-    name.length >= 2 &&
-    name.length <= 6 &&
-    !checkDomainName(name, props.config.domains)
-    ? name
-    : undefined
-})
-async function startNewDomain(name = '') {
-  Object.assign(newDomain, { open: true, name, error: '' })
-  await nextTick()
-  newDomainInput.value?.focus()
-}
-async function confirmNewDomain() {
-  const r = addDomain(props.config, newDomain.name)
-  if (typeof r === 'string') return (newDomain.error = r)
-  try {
-    await ensureSubfolder(notesRoot(props.config), r.domain.name)
-    await saveConfig(r.config)
-  } catch (e) {
-    return (newDomain.error = `领域保存失败：${String(e)}`)
-  }
-  emit('configChanged', r.config)
-  chooseDomain(r.domain.id, r.config)
-  newDomain.open = false
-  toast(`已新增领域「${r.domain.name}」。`)
-}
-
-const collection = ref(props.job.collection ?? collectionSnapshot(props.config))
-const availableDomains = computed(() =>
-  props.edit
-    ? props.config.domains
-    : props.config.domains.filter((d) => !d.folderIssue && !d.missing && !checkDomainName(d.name, [])),
-)
-const selectedDomain = computed(() => availableDomains.value.find((x) => x.id === form.domainId))
-const needsDomain = computed(() => {
-  if (props.edit) return false
-  const domain = selectedDomain.value
-  return (
-    !domain ||
-    collection.value.root !== notesRoot(props.config) ||
-    !collection.value.domains.some((d) => d.id === domain.id && d.name === domain.name)
-  )
-})
-function chooseDomain(id: number, config = props.config) {
-  form.domainId = id
-  collection.value = collectionSnapshot(config)
-  rememberEdits()
-}
-const domainName = computed(() => (needsDomain.value ? '请重新选择领域' : (selectedDomain.value?.name ?? '其他')))
-// 改领域后、保存前，定位的仍是磁盘上的原文件。
-const currentFolder = computed(() => props.edit?.path.split('/').slice(0, -1).join(' / ') ?? '')
-/** 笔记现在算哪个领域：看最外层文件夹，直接放在收藏库最外层的算“其他” */
-const domainOf = (path: string) => topFolder(path) || '其他'
-// 没换领域就留在原处，包括领域里的子文件夹。
-const saveFolder = computed(() =>
-  props.edit && domainName.value === domainOf(props.edit.path) ? currentFolder.value : domainName.value,
-)
+const {
+  collection,
+  availableDomains,
+  needsDomain,
+  newDomain,
+  newDomainInput,
+  confirmNewDomain,
+  startNewDomain,
+  suggestedDomain,
+  chooseDomain,
+  domainName,
+  saveFolder,
+  currentFolder,
+} = useNoteDomain(props, form, d, rememberEdits, (config) => emit('configChanged', config))
 
 function writeImage(title: string, root: string, picture: { file: File; crop: Rect | null }, index: number) {
   return storeImage(created, title, root, picture, index)
@@ -3798,181 +3064,39 @@ onBeforeUnmount(() => {
             :inert="oldTab || videoPanel || comparing"
             class="side-main props-area"
           >
-            <!-- 文件名就是标题：两边改的是同一个东西（文件名里不允许的字符保存时换成“-”） -->
-            <label class="file-field">
-              <h3>文件名</h3>
-              <span class="name-input">
-                <input
-                  :value="fileName"
-                  spellcheck="false"
-                  aria-label="文件名"
-                  @input="typeFileName"
-                  @blur="nameInput = null"
-                />
-                <span class="ext">.md</span>
-              </span>
-            </label>
-
-            <p v-if="needsDomain" class="field-error">保存位置已变更，请重新选择领域。</p>
-            <NoteProps
-              v-model:tags="form.tags"
-              v-model:keywords="form.keywords"
-              v-model:collection-thought="form.collectionThought"
-              :domain-id="needsDomain ? -2 : form.domainId"
-              :domains="availableDomains"
-              :existing-tags="existingTags"
-              :domain-fallback="job.domainFallback"
-              :preserved-labels="edit?.meta.preservedLabels"
-              :suggested-domain="suggestedDomain"
-              @update:domain-id="chooseDomain($event)"
-              @new-domain="startNewDomain"
-            />
-
-            <div class="source">
-              <h3>来源信息</h3>
-              <dl class="facts">
-                <div v-if="pics.length" class="fact">
-                  <dt><ImageIcon :size="16" />图片</dt>
-                  <dd>{{ pics.length }} 张</dd>
-                </div>
-                <div v-else-if="!edit" class="fact">
-                  <dt><component :is="sourceIcon" :size="16" />{{ job.type }}文件</dt>
-                  <dd class="file">{{ job.fileName }}</dd>
-                </div>
-                <div v-if="edit && sourceCredit.platform" class="fact">
-                  <dt><Globe :size="16" />平台</dt>
-                  <dd data-note-field="平台">{{ sourceCredit.platform }}</dd>
-                </div>
-                <div v-if="edit && sourceCredit.author" class="fact">
-                  <dt><User :size="16" />作者</dt>
-                  <dd class="file" data-note-field="作者">{{ sourceCredit.author }}</dd>
-                </div>
-                <div v-if="edit && retainedPath" class="fact">
-                  <dt><component :is="sourceIcon" :size="16" />{{ job.type }}文件</dt>
-                  <dd class="file" :title="retainedPath.split('/').at(-1)">{{ retainedPath.split('/').at(-1) }}</dd>
-                </div>
-                <div v-if="duration" class="fact">
-                  <dt><Clock :size="16" />{{ mediaRange ? '所选片段' : '时长' }}</dt>
-                  <dd>{{ duration }}</dd>
-                </div>
-                <div v-if="!edit?.meta.presentKeys || edit.meta.presentKeys.includes('mode')" class="fact">
-                  <dt><FileText :size="16" />整理方式</dt>
-                  <dd>{{ noteMode }}</dd>
-                </div>
-                <div v-if="mediaSource" class="fact">
-                  <dt><Mic :size="16" />分析依据</dt>
-                  <dd>{{ mediaSource }}</dd>
-                </div>
-                <div class="fact" :class="{ 'editing-source': sourceEdit !== null }">
-                  <dt><Link2 :size="16" />来源链接</dt>
-                  <dd class="file link-text">
-                    <template v-if="sourceEdit !== null">
-                      <input
-                        ref="sourceInput"
-                        v-model="sourceEdit"
-                        type="text"
-                        aria-label="来源链接"
-                        spellcheck="false"
-                        autocorrect="off"
-                        autocapitalize="off"
-                        @paste="pasteSource"
-                        @input="pastedShare = undefined"
-                        @keydown.enter.stop.prevent="applySourceLink"
-                        @keydown.esc.stop.prevent="sourceEdit = null"
-                      />
-                      <button v-press type="button" class="link" @mousedown.prevent @click="applySourceLink">
-                        确定
-                      </button>
-                    </template>
-                    <template v-else>
-                      <a
-                        v-if="/^https?:\/\//i.test(sourceLink)"
-                        data-note-field="来源"
-                        :href="sourceLink"
-                        @click.prevent="openSourceLink"
-                      >
-                        {{ sourceLink }}
-                      </a>
-                      <span v-else-if="sourceLink" data-note-field="来源">{{ sourceLink }}</span>
-                      <button v-if="sourceLink" v-press type="button" class="link" @click="copySourceLink">复制</button>
-                      <button v-press type="button" class="link" @click="editSourceLink">
-                        {{ sourceLink ? '编辑' : '添加来源链接' }}
-                      </button>
-                    </template>
-                  </dd>
-                </div>
-                <div class="fact">
-                  <dt><CalendarDays :size="16" />收藏日期</dt>
-                  <dd data-note-field="收藏日期">{{ created }}</dd>
-                </div>
-              </dl>
-              <template v-if="edit">
-                <div class="attachment-heading">
-                  <h3>附件 <InfoTip text="可添加相关文件。保存修改后，附件会复制到收藏库。" /></h3>
-                  <button
-                    v-press="'icon'"
-                    type="button"
-                    class="link attachment-add"
-                    :disabled="saving"
-                    @click="attachmentPicker?.click()"
-                  >
-                    <Plus :size="14" aria-hidden="true" /><span>添加附件</span>
-                  </button>
-                  <input ref="attachmentPicker" type="file" multiple hidden @change="pickAttachments" />
-                </div>
-                <ul
-                  v-if="savedMedia || savedAttachments.length || pendingAttachments.length"
-                  class="facts note-attachments"
-                >
-                  <li v-if="savedMedia">
-                    <component :is="job.type === '音频' ? Mic : Video" :size="16" aria-hidden="true" />
-                    <button
-                      class="attachment-name attachment-open"
-                      :title="savedMedia.split('/').pop()"
-                      :disabled="job.type === '音频' && !retainedPath"
-                      @click="openNoteAttachment(savedMedia)"
-                    >
-                      {{ savedMedia.split('/').pop() }}
-                    </button>
-                    <span class="attachment-status">{{
-                      job.type === '音频' ? (retainedPath ? '原音频' : '找不到原文件') : '原视频'
-                    }}</span>
-                  </li>
-                  <li v-for="(path, i) in savedAttachments" :key="path">
-                    <FileText :size="16" aria-hidden="true" />
-                    <button
-                      class="attachment-name attachment-open"
-                      :title="path.split('/').pop()"
-                      @click="openNoteAttachment(path)"
-                    >
-                      {{ path.split('/').pop() }}
-                    </button>
-                    <button
-                      v-press
-                      class="link"
-                      :disabled="saving"
-                      @click="attachmentToRemove = { index: i, pending: false }"
-                    >
-                      移除
-                    </button>
-                  </li>
-                  <li v-for="(file, i) in pendingAttachments" :key="i">
-                    <FileText :size="16" aria-hidden="true" />
-                    <span class="attachment-name" :title="file.name">{{ file.name }}</span>
-                    <span class="attachment-status">待保存</span>
-                    <button
-                      v-press
-                      class="link"
-                      :disabled="saving"
-                      @click="attachmentToRemove = { index: i, pending: true }"
-                    >
-                      移除
-                    </button>
-                  </li>
-                </ul>
-                <p v-else class="attachment-empty">无</p>
-              </template>
-            </div>
+            <NoteDetails
+              :source="source"
+              :job="job"
+              :edit="edit"
+              :file-name="fileName"
+              :picture-count="pics.length"
+              :source-icon="sourceIcon"
+              :saved-media="savedMedia"
+              :retained-path="retainedPath"
+              :duration="duration"
+              :has-range="!!mediaRange"
+              :note-mode="noteMode"
+              :media-source="mediaSource"
+              :created="created"
+              :saving="saving"
+              @type-file-name="typeFileName"
+              @finish-file-name="nameInput = null"
+            >
+              <p v-if="needsDomain" class="field-error">保存位置已变更，请重新选择领域。</p>
+              <NoteProps
+                v-model:tags="form.tags"
+                v-model:keywords="form.keywords"
+                v-model:collection-thought="form.collectionThought"
+                :domain-id="needsDomain ? -2 : form.domainId"
+                :domains="availableDomains"
+                :existing-tags="existingTags"
+                :domain-fallback="job.domainFallback"
+                :preserved-labels="edit?.meta.preservedLabels"
+                :suggested-domain="suggestedDomain"
+                @update:domain-id="chooseDomain($event)"
+                @new-domain="startNewDomain"
+              />
+            </NoteDetails>
           </div>
         </Transition>
         <Transition name="sidebar-tab">
@@ -4244,6 +3368,8 @@ onBeforeUnmount(() => {
   </main>
 </template>
 
+<style scoped src="./confirm/paper.css"></style>
+<style scoped src="./confirm/player.css"></style>
 <style scoped>
 .confirm {
   position: relative;
@@ -4256,598 +3382,6 @@ onBeforeUnmount(() => {
   padding-top: 0;
 }
 
-/* 纸面和右栏共用的面板外观：由“层次”令牌决定是平铺还是卡片 */
-.paper,
-.side {
-  background: var(--card);
-  border: 1px solid var(--panel-border);
-  border-radius: var(--panel-radius);
-  box-shadow: var(--shadow-card);
-}
-
-.body :deep(a) {
-  color: var(--accent);
-}
-.body :deep(.inline-note-image img) {
-  max-width: 100%;
-  height: auto;
-  border-radius: var(--radius-md);
-  vertical-align: middle;
-}
-.body :deep(.tableWrapper) {
-  overflow-x: auto;
-  margin-block: var(--sp-4);
-}
-.body :deep(table) {
-  border-collapse: collapse;
-  width: 100%;
-}
-/* 表格紧凑：格子里的段落不留正文段距，行高用界面文字的 1.5（同 Typora 的观感） */
-.body :deep(th),
-.body :deep(td) {
-  border: 1px solid var(--line);
-  padding: var(--sp-1) var(--sp-4);
-  line-height: 1.5;
-  vertical-align: top;
-}
-.body :deep(th p),
-.body :deep(td p) {
-  margin: 0;
-}
-.body :deep(th) {
-  background: var(--card-muted);
-  font-weight: var(--fw-heading);
-  color: var(--fg-strong);
-  text-align: left;
-}
-.body :deep(tr:nth-child(even) td) {
-  background: var(--hover-soft);
-}
-/* 粘贴排版后贴在那段末尾的「改为原文」（相对正文容器定位，随正文自然滚动并被纸面裁剪，不盖顶栏） */
-.paste-undo {
-  position: absolute;
-  z-index: 5;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-1);
-  white-space: nowrap;
-  box-shadow: var(--shadow-pop);
-}
-/* 整块粘贴时按钮右边对齐那一块（用 translate，transform 留给浮出动画） */
-.paste-undo.at-block {
-  translate: -100% 0;
-}
-/* 浮出：从下面 8px 处淡入上浮；消失时淡出。只动 transform 和 opacity（《动画经验》第四节） */
-.paste-undo-enter-active {
-  transition:
-    opacity 180ms ease-out,
-    transform 240ms cubic-bezier(0.2, 0, 0, 1);
-}
-.paste-undo-leave-active {
-  transition: opacity 150ms ease-in;
-}
-.paste-undo-enter-from {
-  opacity: 0;
-  transform: translateY(8px);
-}
-.paste-undo-leave-to {
-  opacity: 0;
-}
-@media (prefers-reduced-motion: reduce) {
-  .paste-undo-enter-active,
-  .paste-undo-leave-active {
-    transition: none;
-  }
-}
-/* 行内代码和代码块：方案 A 轻盈细边框，和无边框的输入框明确区分 */
-.body :deep(code) {
-  font-family: ui-monospace, Consolas, monospace;
-  font-size: 0.9em;
-  padding: 1px var(--sp-1);
-  border-radius: var(--sp-1);
-  background: var(--card-muted);
-}
-.body :deep(.code-block) {
-  position: relative;
-  margin: var(--sp-2) 0;
-}
-.body :deep(.code-block[data-lang]:not([data-lang='']))::after {
-  content: attr(data-lang);
-  position: absolute;
-  top: var(--sp-2);
-  right: var(--sp-3);
-  font-size: var(--fs-xs);
-  line-height: 1;
-  color: var(--faint);
-  pointer-events: none;
-  user-select: none;
-}
-.body :deep(pre) {
-  tab-size: 4;
-  margin: var(--sp-2) 0;
-  padding: var(--sp-3) var(--sp-4);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--hover-soft);
-  font-size: var(--fs-md);
-  line-height: 1.6;
-  overflow-x: auto;
-}
-.body :deep(.code-block > pre) {
-  margin: 0;
-}
-.body :deep(.code-block[data-lang]:not([data-lang='']) > pre) {
-  padding-right: calc(var(--sp-6) + var(--sp-4));
-}
-.body :deep(pre code) {
-  padding: 0;
-  background: none;
-  font-size: inherit;
-}
-.body :deep(hr) {
-  border: 0;
-  border-top: 1px solid var(--line);
-  margin: var(--sp-5) 0;
-}
-/* 一、二级标题（导入的笔记常有）：都比小标题（三级）大，不编号 */
-.body :deep(h1),
-.body :deep(h2) {
-  margin: var(--sp-5) 0 var(--sp-2);
-  font-weight: var(--fw-heading);
-  line-height: 1.4;
-  color: var(--fg-strong);
-}
-.body :deep(h2) {
-  font-size: calc(var(--reading-heading) + var(--sp-1) / 2);
-}
-.body :deep(h1) {
-  font-size: calc(var(--reading-heading) + var(--sp-1));
-}
-.body :deep(h4) {
-  margin: var(--sp-4) 0 var(--sp-1);
-  font-size: var(--fs-reading);
-  font-weight: var(--fw-heading);
-  color: var(--fg-strong);
-}
-.body :deep(ul[data-type='taskList']) {
-  padding-left: 0;
-}
-.body :deep(ul[data-type='taskList'] > li) {
-  display: flex;
-  align-items: baseline;
-  gap: var(--sp-2);
-  padding-left: 0;
-}
-.body :deep(ul[data-type='taskList'] > li)::before {
-  content: none;
-}
-.body :deep(ul[data-type='taskList'] > li > label) {
-  flex: none;
-}
-.body :deep(ul[data-type='taskList'] > li > div) {
-  min-width: 0;
-  flex: 1;
-}
-.body-raw {
-  display: block;
-  box-sizing: border-box;
-  width: 100%;
-  min-height: var(--note-preview-height);
-  field-sizing: content;
-  resize: vertical;
-  padding: var(--sp-3);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--card);
-  margin: 0;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  font-family: inherit;
-}
-.body-notice {
-  margin: 0 0 var(--sp-4);
-  color: var(--muted);
-  font-size: var(--fs-sm);
-}
-.body-notice-video,
-.body-notice[role='status'],
-.body-notice[role='alert'] {
-  color: var(--warn);
-}
-
-/* ---------------- 左：纸面 ---------------- */
-.paper {
-  overflow-y: auto;
-  view-transition-name: paper;
-}
-.paper-inner {
-  /* 正文一行约 41 个中文字（作者 2026-12-08 对照后选定，比原来窄 10%）；窗口再宽也只加两边留白 */
-  max-width: 692px;
-  margin: 0 auto;
-  /* 窄窗口时留白跟着收小 */
-  padding: var(--sp-5) clamp(var(--sp-5), 3.2vw, var(--sp-7)) var(--sp-7);
-}
-
-/* 可直接修改的标题和摘要：悬停时铅笔变深，点进去后出现编辑底色和焦点框 */
-.editable {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-3);
-  margin: 0 calc(-1 * var(--sp-3));
-  padding: var(--sp-1) var(--sp-3);
-  border-radius: var(--radius-md);
-  cursor: text;
-  transition:
-    background var(--ease),
-    box-shadow var(--ease);
-}
-.editable:hover {
-  background: var(--hover-soft);
-}
-.editable:focus-within {
-  background: var(--card);
-  box-shadow:
-    0 0 0 1px var(--accent),
-    0 0 0 4px var(--accent-soft);
-}
-.editable textarea {
-  /* 输入框按内容自动变宽变高，铅笔图标紧跟在文字后面 */
-  field-sizing: content;
-  overflow: hidden; /* 换行时不出现滚动条 */
-  max-width: 100%;
-  min-width: 2em;
-  border: 0;
-  padding: 0;
-  background: none;
-  resize: none;
-  font: inherit;
-  color: inherit;
-  outline: none;
-}
-.edit-hint {
-  flex: none;
-  color: var(--faint);
-  transition: color var(--ease);
-}
-.editable:hover .edit-hint {
-  color: var(--muted);
-}
-.editable:focus-within .edit-hint {
-  color: var(--accent);
-}
-/* 字号字重写在外层，输入框用 font: inherit 继承（写在输入框上会被 .editable textarea 覆盖） */
-.title-line {
-  /* 每行排满再换行（不用 balance：它把字平分到两行，第一行右边会空出一大块） */
-  font-size: var(--fs-2xl);
-  font-weight: var(--fw-title);
-  line-height: 1.35;
-  letter-spacing: 0.01em;
-  color: var(--fg-strong);
-}
-.summary {
-  margin-top: var(--sp-2);
-  font-size: max(var(--fs-lg), var(--fs-reading));
-  line-height: 1.7;
-  color: var(--muted);
-}
-.meta-row {
-  /* 只读的一行：浅灰小字，和摘要一样低调 */
-  width: 100%;
-  height: auto;
-  margin-top: var(--sp-2);
-  padding: var(--sp-1) 0;
-  /* 始终一行：窗口窄时来源信息末尾省略，不折行 */
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  overflow: hidden;
-  white-space: nowrap;
-  border: 0;
-  border-radius: 0;
-  background: none;
-  color: var(--muted);
-  font-size: var(--fs-sm);
-  text-align: left;
-}
-.meta-row:hover:not(:disabled) {
-  background: none;
-  color: var(--fg-strong);
-}
-.meta {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-1);
-}
-.meta svg {
-  flex: none;
-  color: var(--faint);
-}
-.meta-source {
-  min-width: 0;
-}
-.meta-source-parts {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-2);
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.meta-chip {
-  flex: none;
-}
-.meta-chip {
-  padding: 0 var(--sp-2);
-  border-radius: var(--radius-chip);
-  background: var(--chip-bg);
-  line-height: 1.8;
-}
-.meta-sep {
-  flex: none;
-  width: 1px;
-  height: 12px;
-  margin: 0 var(--sp-1);
-  background: var(--line);
-}
-.pics {
-  margin-top: var(--sp-4);
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: var(--sp-3);
-}
-.pic-note {
-  width: 100%;
-}
-.pic-note {
-  margin: 0;
-  font-size: var(--fs-xs);
-  color: var(--faint);
-}
-.toolbar-row.canOrganize {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-}
-.draft-label {
-  font-size: var(--fs-sm);
-  color: var(--accent);
-  white-space: nowrap;
-}
-.old-note {
-  padding: var(--sp-5);
-  overflow: auto;
-  overflow-wrap: anywhere;
-}
-.old-note > h3 {
-  font-size: max(var(--fs-lg), var(--fs-reading));
-  margin: 0 0 var(--sp-3);
-}
-.old-note > p {
-  font-size: max(var(--fs-lg), var(--fs-reading));
-  color: var(--muted);
-  line-height: 1.6;
-}
-.old-source {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-.old-image {
-  width: 45%;
-  height: auto;
-  vertical-align: middle;
-  overflow: hidden;
-  padding: 0;
-  margin: var(--sp-1);
-}
-.old-image img {
-  width: 100%;
-  display: block;
-}
-.toolbar-row {
-  margin-top: var(--sp-4);
-  padding: var(--sp-2) 0;
-  border-top: 1px solid var(--line);
-}
-.body-wrap {
-  position: relative;
-  padding-top: var(--sp-1);
-}
-
-/* ---------------- 正文：所见即所得编辑器里的排版 ---------------- */
-.body-raw,
-.old-source,
-.body {
-  --reading-heading: calc(var(--fs-reading) + var(--fs-xl) - var(--fs-lg));
-  font-size: var(--fs-reading);
-  line-height: var(--reading-line);
-  color: var(--fg);
-  /* 普通换行，每行排满再换（同 Obsidian、Typora）。不用 text-wrap: pretty：Mac 的 WebKit 会调整整段，中文每行长短差很多 */
-}
-.body :deep(.tiptap) {
-  outline: none;
-  counter-reset: section;
-}
-/* 小标题：左边序号圆圈，右边文字区占满整行。
-   圆圈是编辑器生成的不可编辑元素（numberedHeading.ts），不用 ::before：
-   空小标题里只有伪元素时，Mac 的 WebKit 光标画错位置、点不进标题 */
-.body :deep(h3) {
-  counter-increment: section;
-  display: flex;
-  align-items: center;
-  gap: var(--sp-4);
-  /* 小标题属于下文：上方空得多、下方空得少 */
-  margin: calc(var(--sp-6) + var(--sp-1)) 0 var(--sp-2);
-  font-size: var(--reading-heading);
-  font-weight: var(--fw-heading);
-  line-height: 1.4;
-  color: var(--fg-strong);
-}
-.body :deep(h3:first-child) {
-  margin-top: var(--sp-2);
-}
-.body :deep(h3 > .heading-text) {
-  flex: 1;
-  min-width: 0;
-}
-.body :deep(h3:has(.heading-replay, .heading-frames)) {
-  --replay-width: calc(2 * var(--sp-7));
-  position: relative;
-  padding-right: calc(var(--frame-offset, 0px) + var(--frame-width, 0px));
-}
-.body :deep(h3:has(.heading-replay)) {
-  --frame-offset: var(--replay-width);
-}
-.body :deep(h3:has(.heading-frames)) {
-  --frame-width: calc(2 * var(--h-dialog));
-}
-.body :deep(h3 :is(.heading-replay, .heading-frames)) {
-  position: absolute;
-  top: 0;
-}
-.body :deep(h3 .heading-frames) {
-  right: var(--frame-offset, 0);
-}
-.body :deep(h3 .heading-replay) {
-  right: 0;
-}
-.body :deep(:is(.heading-replay, .heading-frames)) {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-1);
-  height: var(--h-dialog);
-  padding: 0 var(--sp-1);
-  border: 0;
-  color: var(--muted);
-  background: transparent;
-  font-size: var(--fs-sm);
-  font-weight: var(--fw-label);
-  font-variant-numeric: tabular-nums;
-}
-.body :deep(:is(.heading-replay, .heading-frames):hover),
-.body :deep(.heading-frames[aria-pressed='true']),
-.body :deep(.frame-quote) {
-  color: var(--accent);
-}
-.body :deep(.frame-quote) {
-  text-decoration: underline;
-  text-decoration-color: color-mix(in srgb, var(--accent) 48%, transparent);
-  text-underline-offset: var(--sp-1);
-}
-.body :deep(h3 > .heading-num) {
-  flex: none;
-  width: 32px;
-  height: 32px;
-  display: grid;
-  place-items: center;
-  border-radius: var(--radius-num);
-  background: var(--num-bg);
-  color: var(--num-fg);
-  font-size: var(--fs-md);
-  font-weight: 600;
-  user-select: none;
-}
-.body :deep(h3 > .heading-num)::before {
-  content: counter(section);
-}
-/* “原文金句”这类后面紧跟引用的小标题：不编号，圆圈里放引号 */
-.body :deep(h3:has(+ blockquote)) {
-  counter-increment: none;
-}
-.body :deep(h3:has(+ blockquote) > .heading-num) {
-  font-family: Georgia, 'Times New Roman', serif;
-  font-size: var(--fs-deco);
-  line-height: 1;
-  padding-top: 12px;
-  box-sizing: border-box;
-}
-.body :deep(h3:has(+ blockquote) > .heading-num)::before {
-  content: '“';
-}
-/* 小标题下面的内容和小标题文字对齐（让出序号的宽度）；第一个小标题之前的开头段落不缩进 */
-.body :deep(.tiptap > h3 ~ p),
-.body :deep(.tiptap > h3 ~ ul),
-.body :deep(.tiptap > h3 ~ ol),
-.body :deep(.tiptap > h3 ~ blockquote),
-.body :deep(.tiptap > h3 ~ .code-block),
-.body :deep(.tiptap > h3 ~ .mermaid-block),
-.body :deep(.tiptap > h3 ~ .tableWrapper),
-.body :deep(.tiptap > h3 ~ hr) {
-  margin-left: 48px;
-}
-.body :deep(p) {
-  margin-top: var(--sp-1);
-  margin-bottom: var(--sp-1);
-}
-.body :deep(ul) {
-  list-style: none;
-  margin-top: var(--sp-1);
-  margin-bottom: var(--sp-1);
-  padding: 0;
-}
-.body :deep(ul > li) {
-  position: relative;
-  padding-left: 20px;
-  margin: var(--sp-1) 0;
-}
-.body :deep(ul > li)::before {
-  content: '';
-  position: absolute;
-  left: 4px;
-  top: 0.8em;
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--bullet);
-}
-.body :deep(ol) {
-  padding-left: 20px;
-}
-.body :deep(li p) {
-  margin: 0;
-}
-.body :deep(strong) {
-  font-weight: 700;
-  color: var(--fg-strong);
-}
-.body :deep(blockquote) {
-  margin-top: var(--sp-2);
-  margin-bottom: var(--sp-2);
-  padding: var(--sp-3) var(--sp-4);
-  background: var(--card-muted);
-  border-radius: var(--radius-md);
-}
-.body :deep(blockquote p) {
-  margin: 0;
-}
-/* 提示框（> [!info]- 图片中的文字）：藏起标记，标题加粗，整块用强调色浅底（见 editor/callout.ts） */
-.body :deep(blockquote.callout) {
-  background: var(--accent-soft);
-}
-.body :deep(.callout-mark) {
-  display: none;
-}
-.body :deep(.callout-title) {
-  font-weight: 600;
-  color: var(--accent);
-}
-/* 对照时可点击的段落和当前点中的段落 */
-.comparing .body :deep(li),
-.comparing .body :deep(.tiptap > p),
-.comparing .body :deep(blockquote p) {
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  transition: background var(--ease);
-}
-.comparing .body :deep(li:hover),
-.comparing .body :deep(.tiptap > p:hover) {
-  background: var(--hover-soft);
-}
-.comparing .body :deep(li.is-linked),
-.comparing .body :deep(p.is-linked) {
-  background: var(--accent-soft);
-}
-
 /* ---------------- 右栏 ---------------- */
 .side {
   min-height: 0;
@@ -4855,640 +3389,6 @@ onBeforeUnmount(() => {
   flex-direction: column;
   overflow: hidden;
 }
-.video-panel:not(:has(.synced)) {
-  overflow-y: scroll;
-  scrollbar-gutter: stable;
-  overflow-anchor: none;
-  padding: var(--sp-5);
-}
-.video-panel:has(.synced) {
-  padding: 0;
-  overflow: hidden;
-}
-.synced {
-  box-sizing: border-box;
-  height: 100%;
-  display: grid;
-  grid-template-rows: auto auto minmax(0, 1fr);
-  grid-template-columns: minmax(0, 1fr);
-  padding-top: var(--px-md);
-}
-.synced > :is(.video-player, .audio-preview, .video-controls) {
-  margin-inline: var(--sp-5);
-}
-.synced > .video-player {
-  cursor: pointer;
-  width: calc(100% - 2 * var(--sp-5));
-  border-radius: var(--radius-md);
-}
-.synced > .video-controls {
-  padding-bottom: var(--sp-1);
-  border-bottom: 1px solid var(--line);
-  column-gap: var(--sp-1);
-}
-.synced > :is(.frame-details, .transcription) {
-  grid-area: 3/1;
-}
-.synced > .frame-details {
-  --frame-columns: 2;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-anchor: none;
-  padding: var(--sp-2) var(--sp-5) var(--sp-5);
-}
-.frame-details {
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-2);
-}
-.frame-details > * {
-  flex: none;
-}
-.expanded-video .frame-details {
-  display: contents;
-}
-.audio-preview {
-  padding: var(--sp-4) var(--px-md);
-  background: var(--card-muted);
-  border-radius: var(--radius-md);
-}
-.audio-title {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  color: var(--muted);
-}
-.audio-title svg {
-  flex: none;
-  color: var(--accent);
-}
-.audio-title span {
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.waveform {
-  position: relative;
-  display: flex;
-  align-items: center;
-  height: calc(2 * var(--sp-6));
-  gap: calc(var(--sp-1) / 2);
-  margin-top: var(--sp-2);
-}
-.waveform span {
-  flex: 1;
-  min-height: var(--sp-1);
-  background: color-mix(in srgb, var(--muted) 45%, var(--line));
-  border-radius: var(--radius-pill);
-}
-.waveform .played {
-  background: var(--accent);
-}
-.waveform input,
-.playback-rate select {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  margin: 0;
-  opacity: 0;
-  cursor: pointer;
-}
-.waveform:focus-within,
-.playback-rate:focus-within {
-  outline: calc(var(--sp-1) / 2) solid var(--accent);
-  outline-offset: var(--sp-1);
-}
-.playback-rate {
-  position: relative;
-  min-width: var(--sp-7);
-  min-height: var(--h-xs);
-  display: grid;
-  place-items: center;
-  font-variant-numeric: tabular-nums;
-  color: var(--fg);
-}
-.video-clock span {
-  color: var(--fg-strong);
-  font-weight: var(--fw-label);
-}
-.video-player {
-  display: block;
-  width: 100%;
-  aspect-ratio: 16 / 9;
-  object-fit: contain;
-  border-radius: var(--panel-radius);
-  background: var(--primary);
-}
-.video-capture {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--sp-3);
-  padding-top: var(--sp-2);
-}
-.video-unit {
-  container-type: inline-size;
-  min-width: 0;
-}
-.video-controls button.video-icon {
-  min-width: var(--h-md);
-  border-radius: var(--radius-md);
-}
-.expanded-video {
-  box-sizing: border-box;
-  width: min(85vw, 960px);
-  height: min(90vh, 800px);
-  max-height: calc(100vh - 32px);
-  padding: var(--sp-4);
-  border: 1px solid var(--line);
-  border-radius: var(--panel-radius);
-  background: var(--card);
-  color: var(--fg);
-}
-.expanded-video::backdrop {
-  background: rgb(15 18 25 / 28%);
-}
-.expanded-video-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: var(--sp-2);
-}
-html.mac .expanded-video {
-  max-height: calc(100vh - 80px);
-}
-.expanded-video[open] {
-  display: flex;
-  flex-direction: column;
-}
-.expanded-video .video-unit {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-  width: 100%;
-  margin-inline: auto;
-}
-.expanded-video .video-player {
-  transform-origin: center top;
-  flex: 1 1 0;
-  min-height: 80px;
-  object-position: center top;
-  background: transparent;
-}
-.expanded-video .video-unit > :not(.video-player) {
-  flex-shrink: 0;
-}
-.video-sound {
-  position: relative;
-  flex: none;
-}
-.video-volume-popup {
-  position: absolute;
-  z-index: 2;
-  bottom: 100%;
-  left: 50%;
-  translate: -50% 0;
-  display: grid;
-  place-items: center;
-  padding: var(--sp-1);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-  background: var(--card);
-  opacity: 0;
-  pointer-events: none;
-}
-.video-sound:hover .video-volume-popup,
-.video-sound:focus-within .video-volume-popup {
-  opacity: 1;
-  pointer-events: auto;
-}
-.video-controls input.video-volume {
-  appearance: none;
-  writing-mode: vertical-lr;
-  direction: rtl;
-  width: var(--sp-3);
-  height: calc(var(--sp-7) * 2);
-  margin: 0;
-  background: transparent;
-}
-.video-volume::-webkit-slider-runnable-track {
-  width: calc(var(--sp-1) / 2);
-  border-radius: var(--radius-pill);
-  background: var(--line-strong);
-}
-.video-volume::-webkit-slider-thumb {
-  appearance: none;
-  width: var(--sp-2);
-  height: var(--sp-2);
-  margin-inline: 0;
-  margin-block-start: calc((var(--sp-1) / 2 - var(--sp-2)) / 2);
-  border-radius: var(--radius-pill);
-  background: var(--accent);
-}
-.video-icon {
-  display: grid;
-  place-items: center;
-  flex: none;
-  padding: 0 var(--sp-1);
-  border: 0;
-  background: transparent;
-}
-
-.video-heading-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-2);
-}
-.reference-count,
-.frame-count {
-  color: var(--muted);
-  font-size: var(--fs-sm);
-  font-weight: normal;
-}
-.frame-count {
-  margin-inline-start: var(--sp-1);
-}
-.video-heading {
-  margin: 0;
-  padding-inline-start: calc(var(--sp-1) + 1.5px);
-  font-size: inherit;
-}
-.video-heading .reference-count {
-  margin-inline-end: var(--sp-1);
-}
-.related-frame {
-  display: grid;
-  grid-template-columns: minmax(0, 46%) minmax(0, 1fr);
-  align-items: center;
-  column-gap: var(--sp-4);
-  padding: var(--sp-1);
-}
-.related-frame .reference-item {
-  grid-row: 1 / 3;
-}
-.related-frame .reference-frame[aria-current='true'] {
-  outline-width: calc(var(--sp-1) / 2);
-  outline-offset: calc(var(--sp-1) / 2);
-}
-.related-label {
-  min-width: 0;
-  align-self: end;
-  justify-self: start;
-  border: 0;
-  background: transparent;
-  text-align: left;
-  overflow-wrap: anywhere;
-  color: var(--fg-strong);
-  padding: 0;
-  min-height: var(--h-xs);
-  font-size: var(--fs-md);
-  font-weight: var(--fw-label);
-}
-.related-label:hover {
-  color: var(--accent);
-}
-.related-insert,
-.related-all,
-.related-back {
-  display: inline-flex;
-  align-items: center;
-  justify-self: start;
-  gap: var(--sp-1);
-  font-size: var(--fs-sm);
-  min-height: var(--h-xs);
-}
-.related-insert {
-  align-self: start;
-}
-.related-back {
-  align-self: flex-start;
-}
-.related-insert.inserted {
-  color: var(--muted);
-}
-.video-heading-row .video-capture-button,
-.video-capture .video-capture-button {
-  flex: none;
-  width: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-2);
-}
-
-.video-controls .video-capture-compact {
-  display: none;
-}
-@container (max-width:340px) {
-  .video-unit:not(.synced) .video-heading-row .video-capture-button {
-    display: none;
-  }
-  .video-controls .video-capture-compact {
-    display: inline-grid;
-  }
-}
-
-.keep-video-option {
-  display: flex;
-  align-items: center;
-  margin-top: var(--sp-3);
-}
-.keep-video-option input {
-  margin: 0 var(--sp-2) 0 0;
-  accent-color: var(--accent);
-}
-.video-size,
-.video-status {
-  color: var(--muted);
-  font-size: var(--fs-sm);
-}
-.video-status {
-  margin: 0;
-}
-button.video-thumb {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  padding: 0;
-  border: 0;
-  overflow: hidden;
-  border-radius: var(--radius-md);
-  background: var(--card-muted);
-}
-.video-thumb img {
-  display: block;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-}
-.reference-frame .frame-time,
-.video-frame .frame-time {
-  position: absolute;
-  right: var(--sp-1);
-  bottom: var(--sp-1);
-  height: auto;
-  padding: 2px 4px;
-  border: 0;
-  border-radius: var(--sp-1);
-  background: var(--primary);
-  color: var(--card);
-  font-size: var(--fs-xs);
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-}
-.video-frame button.frame-time:hover:not(:disabled) {
-  background: var(--primary-hover);
-}
-.video-frame button.frame-remove {
-  position: absolute;
-  top: 0;
-  right: 0;
-  margin: 4px;
-  z-index: 1;
-  display: grid;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: var(--err);
-  color: #fff;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity var(--ease);
-}
-.frame-remove:hover:not(:disabled) {
-  background: var(--err);
-}
-.frame-remove svg {
-  transition: transform var(--ease);
-}
-@media (prefers-reduced-motion: no-preference) {
-  .frame-remove:hover:not(:disabled) svg {
-    transform: rotate(90deg);
-  }
-}
-.video-frame:hover .frame-remove,
-.video-frame:focus-within .frame-remove {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.video-track {
-  order: -1;
-  flex: 0 0 100%;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.video-controls > button.video-icon:first-child,
-.reference-toggle {
-  margin-left: -8px;
-}
-.reference-toggle {
-  padding: 0 var(--sp-4);
-  border: 0;
-  display: flex;
-  align-items: center;
-  gap: var(--sp-1);
-  margin-right: auto;
-  color: var(--fg);
-  font-weight: 600;
-  white-space: nowrap;
-  background: transparent;
-  font-size: inherit;
-}
-/* 16px 图标的路径留白不同，按播放三角的可见左边缘校正。 */
-.pause-icon {
-  translate: 1px 0;
-}
-.reference-toggle svg {
-  transform: translateX(-3px);
-  margin-right: var(--sp-1);
-}
-
-.video-panel .video-controls,
-.video-panel .frame-navigation {
-  min-height: var(--h-xs);
-}
-.video-panel :is(.video-icon, .reference-toggle) {
-  height: var(--h-xs);
-}
-.video-panel .video-controls {
-  margin-top: var(--sp-1);
-}
-.video-panel .video-progress[type='range'] {
-  height: 16px;
-}
-
-.reference-toggle[aria-expanded='true'] svg {
-  transform: translateX(-1px) rotate(90deg);
-}
-.video-frames,
-.reference-grid {
-  display: grid;
-  grid-template-columns: repeat(var(--frame-columns, 3), minmax(0, 1fr));
-  gap: var(--sp-2);
-  padding: 2px;
-}
-.video-panel .reference-grid {
-  padding-top: var(--sp-1);
-}
-.video-frame,
-.reference-item {
-  position: relative;
-  min-width: 0;
-  aspect-ratio: var(--video-aspect);
-  width: 100%;
-  min-height: 44px;
-  max-height: 118px;
-}
-.reference-frame {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  padding: 0;
-  border: 0;
-  overflow: hidden;
-  border-radius: var(--radius-md);
-  background: var(--card-muted);
-}
-.reference-frame img {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  display: block;
-}
-.reference-frame .frame-time {
-  pointer-events: none;
-}
-.reference-add {
-  position: absolute;
-  top: 0;
-  right: 0;
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--fg);
-  border-radius: 50%;
-}
-button.reference-add:hover:not(:disabled) {
-  background: transparent;
-}
-.reference-add svg {
-  grid-area: 1/1;
-  background: var(--card);
-  border-radius: 50%;
-  padding: 1px;
-  box-sizing: border-box;
-}
-.reference-add.added {
-  color: var(--ok);
-  cursor: default;
-}
-@media (hover: hover) {
-  .reference-item:not(:hover):not(:focus-within) .reference-add:not(.added) {
-    opacity: 0;
-    pointer-events: none;
-  }
-}
-.reference-frame[aria-current='true'],
-.reference-item:is(:hover, :focus-within) .reference-frame,
-.video-frame:is(:hover, :focus-within) .video-thumb {
-  outline: 1px solid var(--accent);
-}
-.expanded-video .reference-grid.strip-leaving {
-  position: absolute;
-  inset: auto 0 calc(var(--h-md) + var(--sp-2));
-  pointer-events: none;
-}
-.expanded-video .reference-grid {
-  display: flex;
-  overflow-x: auto;
-  overflow-y: hidden;
-  box-sizing: border-box;
-  height: 82px;
-  align-items: flex-start;
-}
-.expanded-video .reference-item {
-  flex: none;
-  width: clamp(64px, calc(68px * var(--video-aspect)), 148px);
-  height: 68px;
-}
-@media (prefers-reduced-motion: no-preference) {
-  .reference-add {
-    transition: opacity 150ms ease;
-  }
-  .reference-toggle svg {
-    transition: transform 260ms var(--motion-ease-out);
-  }
-  .status-swap-enter-active,
-  .status-swap-leave-active {
-    transition:
-      opacity 160ms ease,
-      transform 160ms ease;
-  }
-  .status-swap-enter-from,
-  .status-swap-leave-to {
-    opacity: 0;
-    transform: scale(0.8);
-  }
-}
-.previous-mark {
-  transform: rotate(180deg);
-}
-.frame-navigation {
-  margin-block-start: var(--sp-1);
-}
-.frame-navigation,
-.reference-actions {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--sp-2);
-  color: var(--muted);
-}
-.video-progress::-webkit-slider-runnable-track {
-  height: 4px;
-  border-radius: var(--radius-md);
-  background: linear-gradient(to right, var(--accent) var(--played), var(--line-strong) var(--played));
-}
-.video-progress::-webkit-slider-thumb {
-  appearance: none;
-  width: 12px;
-  height: 12px;
-  margin-top: -4px;
-  border-radius: 50%;
-  background: var(--accent);
-  border: 2px solid var(--card);
-}
-.video-controls input.video-progress {
-  appearance: none;
-  height: var(--sp-5);
-  cursor: pointer;
-  background: transparent;
-  flex: none;
-  width: 100%;
-  margin: 0;
-}
-@media (prefers-reduced-motion: reduce) {
-  button.frame-remove {
-    transition: none;
-  }
-}
-
 .tab-panels {
   position: relative;
   flex: 1;
@@ -5554,53 +3454,6 @@ button.reference-add:hover:not(:disabled) {
   display: block;
   width: min(100%, calc(var(--sp-7) * 9));
 }
-.video-clock {
-  margin-inline-end: auto;
-  color: var(--muted);
-  font-size: var(--fs-sm);
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-.video-controls:not(.recording-controls) {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  row-gap: 0;
-}
-.recording-controls {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: var(--sp-2);
-}
-.video-unit:not(.synced) .video-controls {
-  column-gap: var(--sp-2);
-}
-/* 联动时保留整行进度条，放大视频等原有宽播放器仍用单行。 */
-@container (width > 340px) {
-  .video-unit:not(.synced) .video-controls {
-    flex-wrap: nowrap;
-  }
-  .video-unit:not(.synced) .video-track {
-    order: 0;
-    flex: 1;
-  }
-}
-.expanded-video .video-controls {
-  margin-top: var(--sp-3);
-}
-.video-controls input {
-  flex: 1;
-  min-width: 0;
-  accent-color: var(--accent);
-}
-.video-progress:focus-visible {
-  outline: none;
-}
-.video-progress:focus-visible::-webkit-slider-thumb {
-  outline: 1px solid var(--accent);
-  outline-offset: 2px;
-}
 .tab:hover:not(:disabled) {
   background: none;
   color: var(--fg-strong);
@@ -5638,191 +3491,6 @@ button.reference-add:hover:not(:disabled) {
   .tab-indicator {
     transition: transform 150ms cubic-bezier(0.2, 0, 0, 1);
   }
-}
-/* 文件名（右栏第一行）：和下面的属性一样的小标题，下面一个输入框，后缀 .md 淡色 */
-.file-field {
-  display: block;
-  margin-bottom: var(--sp-5);
-}
-.name-input {
-  display: flex;
-  align-items: center;
-  height: var(--h-md);
-  padding: 0 var(--px-sm);
-  border: 0;
-  border-radius: var(--radius-md);
-  background: var(--card-muted);
-}
-.name-input:focus-within {
-  background: var(--card);
-  box-shadow:
-    0 0 0 1px var(--accent),
-    0 0 0 4px var(--accent-soft);
-}
-.name-input input {
-  text-overflow: ellipsis;
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  outline: none;
-  background: none;
-  font: inherit;
-  color: var(--fg);
-}
-.ext {
-  color: var(--faint);
-}
-.source {
-  margin-top: var(--sp-6);
-}
-.file-field h3,
-.source h3 {
-  margin: 0 0 var(--sp-2);
-  font-size: var(--fs-md);
-  font-weight: var(--fw-label);
-  color: var(--fg-strong);
-}
-.facts {
-  margin: 0;
-  padding: var(--sp-1) var(--sp-4);
-  background: var(--card-muted);
-  border-radius: var(--radius-md);
-  font-size: var(--fs-sm);
-}
-.attachment-heading,
-.note-attachments li {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-}
-.attachment-heading {
-  justify-content: space-between;
-  margin-top: var(--sp-5);
-}
-.attachment-heading h3 {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-1);
-  margin: 0;
-}
-.attachment-add,
-.fact dd > .link:last-child {
-  /* 文字右边和上下的内容对齐 */
-  padding-inline-end: 0;
-}
-.attachment-add {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--sp-1);
-}
-.note-attachments {
-  margin-top: var(--sp-2);
-  list-style: none;
-}
-.attachment-empty {
-  margin: var(--sp-2) 0 0;
-  color: var(--muted);
-  font-size: var(--fs-sm);
-}
-.note-attachments li > svg {
-  color: var(--faint);
-}
-.note-attachments li + li {
-  border-top: 1px solid var(--line);
-}
-.note-attachments li {
-  min-height: var(--h-md);
-}
-.note-attachments li > :not(.attachment-name) {
-  flex: none;
-}
-.note-attachments .attachment-name {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-align: left;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.note-attachments .attachment-open {
-  height: var(--h-sm);
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--accent);
-}
-.note-attachments .attachment-open:hover:not(:disabled),
-.note-attachments .attachment-open:focus-visible {
-  background: transparent;
-  text-decoration: underline;
-}
-.attachment-status {
-  color: var(--muted);
-  font-size: var(--fs-sm);
-}
-.fact {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-3);
-  padding: var(--sp-2) 0;
-}
-.fact + .fact {
-  border-top: 1px solid var(--line);
-}
-.fact dt {
-  display: flex;
-  align-items: center;
-  gap: var(--sp-2);
-  color: var(--faint);
-  white-space: nowrap;
-}
-.fact dd {
-  margin: 0;
-  color: var(--fg);
-  text-align: right;
-}
-.fact .file {
-  overflow-wrap: anywhere;
-}
-.fact .link-text {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  min-height: var(--h-xs);
-  min-width: 0;
-  gap: var(--sp-1);
-  white-space: nowrap;
-}
-.editing-source .link-text {
-  flex: 1;
-}
-.fact .link-text input {
-  box-sizing: border-box;
-  min-width: 0;
-  width: 0;
-  flex: 1;
-  height: var(--h-xs);
-  padding-inline: var(--sp-2);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--card);
-  color: var(--fg);
-  font: inherit;
-}
-.fact .link-text input:focus {
-  border-color: var(--accent);
-  outline: none;
-}
-.fact .link-text button {
-  flex: none;
-}
-.fact .link-text a,
-.fact .link-text span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--accent);
 }
 /* 底部操作：右栏最下面，两种状态下位置不变 */
 .actions {

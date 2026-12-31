@@ -1,0 +1,591 @@
+/* 纸面和右栏共用的面板外观：由“层次”令牌决定是平铺还是卡片 */
+.paper,
+.side {
+  background: var(--card);
+  border: 1px solid var(--panel-border);
+  border-radius: var(--panel-radius);
+  box-shadow: var(--shadow-card);
+}
+
+.body :deep(a) {
+  color: var(--accent);
+}
+.body :deep(.inline-note-image img) {
+  max-width: 100%;
+  height: auto;
+  border-radius: var(--radius-md);
+  vertical-align: middle;
+}
+.body :deep(.tableWrapper) {
+  overflow-x: auto;
+  margin-block: var(--sp-4);
+}
+.body :deep(table) {
+  border-collapse: collapse;
+  width: 100%;
+}
+/* 表格紧凑：格子里的段落不留正文段距，行高用界面文字的 1.5（同 Typora 的观感） */
+.body :deep(th),
+.body :deep(td) {
+  border: 1px solid var(--line);
+  padding: var(--sp-1) var(--sp-4);
+  line-height: 1.5;
+  vertical-align: top;
+}
+.body :deep(th p),
+.body :deep(td p) {
+  margin: 0;
+}
+.body :deep(th) {
+  background: var(--card-muted);
+  font-weight: var(--fw-heading);
+  color: var(--fg-strong);
+  text-align: left;
+}
+.body :deep(tr:nth-child(even) td) {
+  background: var(--hover-soft);
+}
+/* 粘贴排版后贴在那段末尾的「改为原文」（相对正文容器定位，随正文自然滚动并被纸面裁剪，不盖顶栏） */
+.paste-undo {
+  position: absolute;
+  z-index: 5;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  white-space: nowrap;
+  box-shadow: var(--shadow-pop);
+}
+/* 整块粘贴时按钮右边对齐那一块（用 translate，transform 留给浮出动画） */
+.paste-undo.at-block {
+  translate: -100% 0;
+}
+/* 浮出：从下面 8px 处淡入上浮；消失时淡出。只动 transform 和 opacity（《动画经验》第四节） */
+.paste-undo-enter-active {
+  transition:
+    opacity 180ms ease-out,
+    transform 240ms cubic-bezier(0.2, 0, 0, 1);
+}
+.paste-undo-leave-active {
+  transition: opacity 150ms ease-in;
+}
+.paste-undo-enter-from {
+  opacity: 0;
+  transform: translateY(8px);
+}
+.paste-undo-leave-to {
+  opacity: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .paste-undo-enter-active,
+  .paste-undo-leave-active {
+    transition: none;
+  }
+}
+/* 行内代码和代码块：方案 A 轻盈细边框，和无边框的输入框明确区分 */
+.body :deep(code) {
+  font-family: ui-monospace, Consolas, monospace;
+  font-size: 0.9em;
+  padding: 1px var(--sp-1);
+  border-radius: var(--sp-1);
+  background: var(--card-muted);
+}
+.body :deep(.code-block) {
+  position: relative;
+  margin: var(--sp-2) 0;
+}
+.body :deep(.code-block[data-lang]:not([data-lang='']))::after {
+  content: attr(data-lang);
+  position: absolute;
+  top: var(--sp-2);
+  right: var(--sp-3);
+  font-size: var(--fs-xs);
+  line-height: 1;
+  color: var(--faint);
+  pointer-events: none;
+  user-select: none;
+}
+.body :deep(pre) {
+  tab-size: 4;
+  margin: var(--sp-2) 0;
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--hover-soft);
+  font-size: var(--fs-md);
+  line-height: 1.6;
+  overflow-x: auto;
+}
+.body :deep(.code-block > pre) {
+  margin: 0;
+}
+.body :deep(.code-block[data-lang]:not([data-lang='']) > pre) {
+  padding-right: calc(var(--sp-6) + var(--sp-4));
+}
+.body :deep(pre code) {
+  padding: 0;
+  background: none;
+  font-size: inherit;
+}
+.body :deep(hr) {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: var(--sp-5) 0;
+}
+/* 一、二级标题（导入的笔记常有）：都比小标题（三级）大，不编号 */
+.body :deep(h1),
+.body :deep(h2) {
+  margin: var(--sp-5) 0 var(--sp-2);
+  font-weight: var(--fw-heading);
+  line-height: 1.4;
+  color: var(--fg-strong);
+}
+.body :deep(h2) {
+  font-size: calc(var(--reading-heading) + var(--sp-1) / 2);
+}
+.body :deep(h1) {
+  font-size: calc(var(--reading-heading) + var(--sp-1));
+}
+.body :deep(h4) {
+  margin: var(--sp-4) 0 var(--sp-1);
+  font-size: var(--fs-reading);
+  font-weight: var(--fw-heading);
+  color: var(--fg-strong);
+}
+.body :deep(ul[data-type='taskList']) {
+  padding-left: 0;
+}
+.body :deep(ul[data-type='taskList'] > li) {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  padding-left: 0;
+}
+.body :deep(ul[data-type='taskList'] > li)::before {
+  content: none;
+}
+.body :deep(ul[data-type='taskList'] > li > label) {
+  flex: none;
+}
+.body :deep(ul[data-type='taskList'] > li > div) {
+  min-width: 0;
+  flex: 1;
+}
+.body-raw {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: var(--note-preview-height);
+  field-sizing: content;
+  resize: vertical;
+  padding: var(--sp-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--card);
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: inherit;
+}
+.body-notice {
+  margin: 0 0 var(--sp-4);
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+.body-notice-video,
+.body-notice[role='status'],
+.body-notice[role='alert'] {
+  color: var(--warn);
+}
+
+/* ---------------- 左：纸面 ---------------- */
+.paper {
+  overflow-y: auto;
+  view-transition-name: paper;
+}
+.paper-inner {
+  /* 正文一行约 41 个中文字（作者 2026-12-08 对照后选定，比原来窄 10%）；窗口再宽也只加两边留白 */
+  max-width: 692px;
+  margin: 0 auto;
+  /* 窄窗口时留白跟着收小 */
+  padding: var(--sp-5) clamp(var(--sp-5), 3.2vw, var(--sp-7)) var(--sp-7);
+}
+
+/* 可直接修改的标题和摘要：悬停时铅笔变深，点进去后出现编辑底色和焦点框 */
+.editable {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  margin: 0 calc(-1 * var(--sp-3));
+  padding: var(--sp-1) var(--sp-3);
+  border-radius: var(--radius-md);
+  cursor: text;
+  transition:
+    background var(--ease),
+    box-shadow var(--ease);
+}
+.editable:hover {
+  background: var(--hover-soft);
+}
+.editable:focus-within {
+  background: var(--card);
+  box-shadow:
+    0 0 0 1px var(--accent),
+    0 0 0 4px var(--accent-soft);
+}
+.editable textarea {
+  /* 输入框按内容自动变宽变高，铅笔图标紧跟在文字后面 */
+  field-sizing: content;
+  overflow: hidden; /* 换行时不出现滚动条 */
+  max-width: 100%;
+  min-width: 2em;
+  border: 0;
+  padding: 0;
+  background: none;
+  resize: none;
+  font: inherit;
+  color: inherit;
+  outline: none;
+}
+.edit-hint {
+  flex: none;
+  color: var(--faint);
+  transition: color var(--ease);
+}
+.editable:hover .edit-hint {
+  color: var(--muted);
+}
+.editable:focus-within .edit-hint {
+  color: var(--accent);
+}
+/* 字号字重写在外层，输入框用 font: inherit 继承（写在输入框上会被 .editable textarea 覆盖） */
+.title-line {
+  /* 每行排满再换行（不用 balance：它把字平分到两行，第一行右边会空出一大块） */
+  font-size: var(--fs-2xl);
+  font-weight: var(--fw-title);
+  line-height: 1.35;
+  letter-spacing: 0.01em;
+  color: var(--fg-strong);
+}
+.summary {
+  margin-top: var(--sp-2);
+  font-size: max(var(--fs-lg), var(--fs-reading));
+  line-height: 1.7;
+  color: var(--muted);
+}
+.meta-row {
+  /* 只读的一行：浅灰小字，和摘要一样低调 */
+  width: 100%;
+  height: auto;
+  margin-top: var(--sp-2);
+  padding: var(--sp-1) 0;
+  /* 始终一行：窗口窄时来源信息末尾省略，不折行 */
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  overflow: hidden;
+  white-space: nowrap;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+  text-align: left;
+}
+.meta-row:hover:not(:disabled) {
+  background: none;
+  color: var(--fg-strong);
+}
+.meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+}
+.meta svg {
+  flex: none;
+  color: var(--faint);
+}
+.meta-source {
+  min-width: 0;
+}
+.meta-source-parts {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.meta-chip {
+  flex: none;
+}
+.meta-chip {
+  padding: 0 var(--sp-2);
+  border-radius: var(--radius-chip);
+  background: var(--chip-bg);
+  line-height: 1.8;
+}
+.meta-sep {
+  flex: none;
+  width: 1px;
+  height: 12px;
+  margin: 0 var(--sp-1);
+  background: var(--line);
+}
+.pics {
+  margin-top: var(--sp-4);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--sp-3);
+}
+.pic-note {
+  width: 100%;
+}
+.pic-note {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--faint);
+}
+.toolbar-row.canOrganize {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.draft-label {
+  font-size: var(--fs-sm);
+  color: var(--accent);
+  white-space: nowrap;
+}
+.old-note {
+  padding: var(--sp-5);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.old-note > h3 {
+  font-size: max(var(--fs-lg), var(--fs-reading));
+  margin: 0 0 var(--sp-3);
+}
+.old-note > p {
+  font-size: max(var(--fs-lg), var(--fs-reading));
+  color: var(--muted);
+  line-height: 1.6;
+}
+.old-source {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.old-image {
+  width: 45%;
+  height: auto;
+  vertical-align: middle;
+  overflow: hidden;
+  padding: 0;
+  margin: var(--sp-1);
+}
+.old-image img {
+  width: 100%;
+  display: block;
+}
+.toolbar-row {
+  margin-top: var(--sp-4);
+  padding: var(--sp-2) 0;
+  border-top: 1px solid var(--line);
+}
+.body-wrap {
+  position: relative;
+  padding-top: var(--sp-1);
+}
+
+/* ---------------- 正文：所见即所得编辑器里的排版 ---------------- */
+.body-raw,
+.old-source,
+.body {
+  --reading-heading: calc(var(--fs-reading) + var(--fs-xl) - var(--fs-lg));
+  font-size: var(--fs-reading);
+  line-height: var(--reading-line);
+  color: var(--fg);
+  /* 普通换行，每行排满再换（同 Obsidian、Typora）。不用 text-wrap: pretty：Mac 的 WebKit 会调整整段，中文每行长短差很多 */
+}
+.body :deep(.tiptap) {
+  outline: none;
+  counter-reset: section;
+}
+/* 小标题：左边序号圆圈，右边文字区占满整行。
+   圆圈是编辑器生成的不可编辑元素（numberedHeading.ts），不用 ::before：
+   空小标题里只有伪元素时，Mac 的 WebKit 光标画错位置、点不进标题 */
+.body :deep(h3) {
+  counter-increment: section;
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  /* 小标题属于下文：上方空得多、下方空得少 */
+  margin: calc(var(--sp-6) + var(--sp-1)) 0 var(--sp-2);
+  font-size: var(--reading-heading);
+  font-weight: var(--fw-heading);
+  line-height: 1.4;
+  color: var(--fg-strong);
+}
+.body :deep(h3:first-child) {
+  margin-top: var(--sp-2);
+}
+.body :deep(h3 > .heading-text) {
+  flex: 1;
+  min-width: 0;
+}
+.body :deep(h3:has(.heading-replay, .heading-frames)) {
+  --replay-width: calc(2 * var(--sp-7));
+  position: relative;
+  padding-right: calc(var(--frame-offset, 0px) + var(--frame-width, 0px));
+}
+.body :deep(h3:has(.heading-replay)) {
+  --frame-offset: var(--replay-width);
+}
+.body :deep(h3:has(.heading-frames)) {
+  --frame-width: calc(2 * var(--h-dialog));
+}
+.body :deep(h3 :is(.heading-replay, .heading-frames)) {
+  position: absolute;
+  top: 0;
+}
+.body :deep(h3 .heading-frames) {
+  right: var(--frame-offset, 0);
+}
+.body :deep(h3 .heading-replay) {
+  right: 0;
+}
+.body :deep(:is(.heading-replay, .heading-frames)) {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  height: var(--h-dialog);
+  padding: 0 var(--sp-1);
+  border: 0;
+  color: var(--muted);
+  background: transparent;
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-label);
+  font-variant-numeric: tabular-nums;
+}
+.body :deep(:is(.heading-replay, .heading-frames):hover),
+.body :deep(.heading-frames[aria-pressed='true']),
+.body :deep(.frame-quote) {
+  color: var(--accent);
+}
+.body :deep(.frame-quote) {
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--accent) 48%, transparent);
+  text-underline-offset: var(--sp-1);
+}
+.body :deep(h3 > .heading-num) {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-num);
+  background: var(--num-bg);
+  color: var(--num-fg);
+  font-size: var(--fs-md);
+  font-weight: 600;
+  user-select: none;
+}
+.body :deep(h3 > .heading-num)::before {
+  content: counter(section);
+}
+/* “原文金句”这类后面紧跟引用的小标题：不编号，圆圈里放引号 */
+.body :deep(h3:has(+ blockquote)) {
+  counter-increment: none;
+}
+.body :deep(h3:has(+ blockquote) > .heading-num) {
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: var(--fs-deco);
+  line-height: 1;
+  padding-top: 12px;
+  box-sizing: border-box;
+}
+.body :deep(h3:has(+ blockquote) > .heading-num)::before {
+  content: '“';
+}
+/* 小标题下面的内容和小标题文字对齐（让出序号的宽度）；第一个小标题之前的开头段落不缩进 */
+.body :deep(.tiptap > h3 ~ p),
+.body :deep(.tiptap > h3 ~ ul),
+.body :deep(.tiptap > h3 ~ ol),
+.body :deep(.tiptap > h3 ~ blockquote),
+.body :deep(.tiptap > h3 ~ .code-block),
+.body :deep(.tiptap > h3 ~ .mermaid-block),
+.body :deep(.tiptap > h3 ~ .tableWrapper),
+.body :deep(.tiptap > h3 ~ hr) {
+  margin-left: 48px;
+}
+.body :deep(p) {
+  margin-top: var(--sp-1);
+  margin-bottom: var(--sp-1);
+}
+.body :deep(ul) {
+  list-style: none;
+  margin-top: var(--sp-1);
+  margin-bottom: var(--sp-1);
+  padding: 0;
+}
+.body :deep(ul > li) {
+  position: relative;
+  padding-left: 20px;
+  margin: var(--sp-1) 0;
+}
+.body :deep(ul > li)::before {
+  content: '';
+  position: absolute;
+  left: 4px;
+  top: 0.8em;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--bullet);
+}
+.body :deep(ol) {
+  padding-left: 20px;
+}
+.body :deep(li p) {
+  margin: 0;
+}
+.body :deep(strong) {
+  font-weight: 700;
+  color: var(--fg-strong);
+}
+.body :deep(blockquote) {
+  margin-top: var(--sp-2);
+  margin-bottom: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
+  background: var(--card-muted);
+  border-radius: var(--radius-md);
+}
+.body :deep(blockquote p) {
+  margin: 0;
+}
+/* 提示框（> [!info]- 图片中的文字）：藏起标记，标题加粗，整块用强调色浅底（见 editor/callout.ts） */
+.body :deep(blockquote.callout) {
+  background: var(--accent-soft);
+}
+.body :deep(.callout-mark) {
+  display: none;
+}
+.body :deep(.callout-title) {
+  font-weight: 600;
+  color: var(--accent);
+}
+/* 对照时可点击的段落和当前点中的段落 */
+.comparing .body :deep(li),
+.comparing .body :deep(.tiptap > p),
+.comparing .body :deep(blockquote p) {
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  transition: background var(--ease);
+}
+.comparing .body :deep(li:hover),
+.comparing .body :deep(.tiptap > p:hover) {
+  background: var(--hover-soft);
+}
+.comparing .body :deep(li.is-linked),
+.comparing .body :deep(p.is-linked) {
+  background: var(--accent-soft);
+}
