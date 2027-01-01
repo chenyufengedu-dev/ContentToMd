@@ -349,6 +349,33 @@ describe('长文的整理', () => {
     expect(job.draft?.body).toContain('保留中段')
   })
 
+  it('新旧分段等长但命令编号不同，恢复草稿沿用原来的编号，不重发已完成的段落', async () => {
+    const text = [
+      '甲'.repeat(2200) + '“~/方案.pdf是终版” `./run.sh prod` `./publish.sh`',
+      '乙'.repeat(2200),
+      '丙'.repeat(2200),
+    ].join('\n')
+    const job = newTextJob('命令.txt', text, '原文精修')
+    const first = ctx(async (_, init) => {
+      const msg = JSON.parse(String(init?.body)).messages[1].content
+      if (!msg.includes('第 1/3 段')) {
+        await new Promise((ok) => setTimeout(ok, 5))
+        return reply({})
+      }
+      return reply({ ...AI_RESULT, body: '示例 ⟦path1⟧' + filler(1) })
+    })
+    await expect(runJob(job, first)).rejects.toMatchObject({ code: 'format' })
+    expect(job.chunkPlan?.sizes).toEqual([2235, 2200, 2200])
+    for (const legacy of [true, false]) {
+      const restored = fromDraft(JSON.parse(JSON.stringify(toDraft(job).data)), {}).job
+      if (legacy) restored.chunkPlan = { target: 3000, sizes: [2235, 2200, 2200] }
+      const { fetch, seen } = chunkFetch((n) => filler(n))
+      await runJob(restored, ctx(fetch))
+      expect(seen.sort()).toEqual([2, 3])
+      expect(restored.draft?.body.startsWith(legacy ? '示例 ./publish.sh' : '示例 ./run.sh prod')).toBe(true)
+    }
+  })
+
   it('长句在示例路径中间切段，模型回显后仍能恢复命令', async () => {
     const text = '甲'.repeat(2995) + ' ./run.sh ' + '乙'.repeat(1500)
     const job = newTextJob('脚本教程.txt', text, '原文精修')

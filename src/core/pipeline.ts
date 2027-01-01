@@ -59,7 +59,7 @@ import visualSpeech from '../prompts/_视频口播.md?raw'
 import { usesDefaultPrompt } from './defaultPrompts'
 import type { RecoveryMedia } from './noteRecovery'
 import { modelText, withoutLocalLinks, mergeLabels, type ImportedFacts } from './importNote'
-import { protectExamples, redactLocalPaths } from './modelPrivacy'
+import { protectExamples, redactLocalPaths, type PathVersion } from './modelPrivacy'
 import { EXCERPT_LIMIT, importExcerpt, mergeEvidence } from './importExcerpt'
 import {
   buildImageExtractionBody,
@@ -184,7 +184,7 @@ export interface Job {
    * 这些块是怎么切的：每块约多少字，以及各块的实际字数。切法变了，已做好的块就不能再用。
    * halves：装不下又拆开的块，按「第 2/3 段」这样的名字记下已经做好的前几份
    */
-  chunkPlan?: { target: number; sizes: number[]; halves?: Record<string, ChunkResult[]> }
+  chunkPlan?: { target: number; sizes: number[]; halves?: Record<string, ChunkResult[]>; pathVersion?: PathVersion }
   organizePrompt?: string
   /** 导入笔记（F38）：笔记自带的标题、标签、关键词，AI 只补缺的 */
   imported?: ImportedFacts
@@ -998,7 +998,10 @@ async function organizeInChunks(
 ) {
   const refining = job.mode === '原文精修'
   const linked = withoutLocalLinks(job.transcript!)
-  const examples = protectExamples(linked)
+  // 字数相同也可能对应不同的命令。未记版本的旧计划沿用原来的编号，包括拆半后未完成的段落。
+  const plan = job.chunkPlan
+  const pathVersion = plan ? (plan.pathVersion ?? 1) : 2
+  const examples = protectExamples(linked, pathVersion)
   const source = examples.material
   const chunks = splitTextChunks(source, target)
   const supplement = mediaSupplement(job)
@@ -1008,17 +1011,16 @@ async function organizeInChunks(
   const labelFor = (i: number) => `第 ${i + 1}/${chunks.length} 段`
   const sizes = chunks.map((chunk) => chunk.length)
   const saved = job.chunkResults
-  const plan = job.chunkPlan
   const same = saved && plan?.sizes.join() === sizes.join()
   const results: Record<number, ChunkResult> = same ? saved : {}
   const halves = (same && plan?.halves) || {}
   if (!same && saved && plan && linked !== source) {
     // 更早的版本只替换附件链接，上一版也会把命令里的路径替换为 local-file。
-    let old = splitTextChunks(redactLocalPaths(linked), target)
+    let old = splitTextChunks(redactLocalPaths(linked, undefined, pathVersion), target)
     if (old.map((s) => s.length).join() !== plan.sizes.join()) old = splitTextChunks(linked, target)
     if (old.map((s) => s.length).join() === plan.sizes.join()) {
       for (const [i, chunk] of chunks.entries()) {
-        if (saved[i] && old[i] && redactLocalPaths(old[i]) === chunk) results[i] = saved[i]
+        if (saved[i] && old[i] && redactLocalPaths(old[i], undefined, pathVersion) === chunk) results[i] = saved[i]
         // 拆半的位置依赖原长度，只有整段完全没变才保留子段。
         if (old[i] !== chunk || old.length !== chunks.length) continue
         for (const [label, done] of Object.entries(plan.halves ?? {})) {
@@ -1028,7 +1030,7 @@ async function organizeInChunks(
     }
   }
   job.chunkResults = results
-  job.chunkPlan = { target, sizes, halves }
+  job.chunkPlan = { target, sizes, halves, pathVersion }
   const request = extra.request?.trim()
   const chunkSystem = request
     ? system +

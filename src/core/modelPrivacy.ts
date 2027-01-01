@@ -7,7 +7,10 @@ const QUOTES: Record<string, string> = { '"': '"', "'": "'", '“': '”', '‘'
 const WORD =
   /(?:\\[ \t]|[^\s<>"“”‘’\x60，。！？；：、（）【】《》()[\],;!?|]|\([^()\r\n]*\)|（[^（）\r\n]*）|\[[^\]\r\n]*\]|【[^】\r\n]*】)+/y
 
-function pathEnd(text: string, index: number, start: number) {
+// 长文续做会复用带编号的旧结果。改动分段前的路径边界或编号时，需要保留旧版对应关系。
+export type PathVersion = 1 | 2
+
+function pathEnd(text: string, index: number, start: number, version: PathVersion) {
   const close = QUOTES[text[index - 1]]
   if (close) {
     const end = text.indexOf(close, start)
@@ -30,7 +33,7 @@ function pathEnd(text: string, index: number, start: number) {
         if (
           !/[\\/]/.test(firstClause.slice(offset)) &&
           (/[，。；！？、.!?]|^\s+[a-z]+\s+\S+|^[已将请需应被未][\u3400-\u9fff]/i.test(rest) ||
-            /^(?:[里中]的|是|不是|不要|不能|不再|没有)[\u3400-\u9fff]+$/.test(rest))
+            (version >= 2 && /^(?:[里中]的|是|不是|不要|不能|不再|没有)[\u3400-\u9fff]+$/.test(rest)))
         )
           return start + offset
       } else {
@@ -59,7 +62,11 @@ function pathEnd(text: string, index: number, start: number) {
 }
 
 /** 只用于交给模型的文字。长文要在切分前处理，避免目录和文件名分在两次请求中。 */
-export function redactLocalPaths(text: string, replace?: (path: string, index: number) => string): string {
+export function redactLocalPaths(
+  text: string,
+  replace?: (path: string, index: number) => string,
+  version: PathVersion = 2,
+): string {
   if (!/[\\/]/.test(text)) return text
   let output = ''
   let from = 0
@@ -70,7 +77,7 @@ export function redactLocalPaths(text: string, replace?: (path: string, index: n
       /\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) $/.test(text.slice(Math.max(0, match.index - 8), match.index))
     )
       continue
-    const end = pathEnd(text, match.index, match.index + match[0].length)
+    const end = pathEnd(text, match.index, match.index + match[0].length, version)
     output += text.slice(from, match.index) + (replace?.(text.slice(match.index, end), match.index) ?? 'local-file')
     from = end
   }
@@ -87,19 +94,21 @@ export function exampleBoundary(text: string, target: number) {
 }
 
 /** 命令和导入语句的路径用编号传递。只在本地恢复原文中出现过的示例，不把映射发给模型。 */
-export function protectExamples(text: string) {
+export function protectExamples(text: string, version: PathVersion = 2) {
   const paths: string[] = []
   const reserved = text.includes('⟦path')
-  const material = redactLocalPaths(text, (path, index) => {
+  const replace = (path: string, index: number) => {
     // 位置参数也可能是文件名的一部分。只为行内脚本整体编号，不把参数单独发出去。
     const script =
+      version >= 2 &&
       text[index - 1] === '`' &&
       text[index + path.length] === '`' &&
       /^\.\.?\/[\w./+-]+\.(?:sh|bash|zsh|py|js|cmd|bat|ps1)\s+[a-z][\w-]*$/i.test(path)
     if (reserved || (!script && !/^(?:\.\.?\/|~\/\.|\/(?:etc|usr|var|tmp|opt)\/)[\w./+-]+$/.test(path)))
       return 'local-file'
     return '⟦path' + paths.push(path) + '⟧'
-  })
+  }
+  const material = redactLocalPaths(text, replace, version)
   const restore = (value: string) => value.replace(EXAMPLE, (token, n) => paths[Number(n) - 1] ?? token)
   return {
     material,
