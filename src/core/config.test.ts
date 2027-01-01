@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { DEFAULT_PROMPTS, resolvePrompts } from './defaultPrompts'
+import {
+  DEFAULT_PROMPTS,
+  editablePromptText,
+  initializePrompts,
+  resolvePrompts,
+  selectedPrompt,
+} from './defaultPrompts'
+import { buildSystemPrompt, MODES, upgradedChunkPrompt } from './note'
 import {
   addDomain,
   checkBaseUrl,
@@ -235,6 +242,65 @@ it('旧版指令正文与选中项不一致时选中项生效，旧文可找回�
   expect(resolvePrompts(DEFAULT_PROMPTS, config).原文精修).toBe('保留我的语气')
   expect(config.promptOverrides).toBeUndefined()
   expect(parseConfig(JSON.stringify(config))).toEqual(config)
+})
+
+it('手改的旧文件保留为自定义，选回内置后重启不重新选中，也不重复导入', async () => {
+  const disk = { ...DEFAULT_PROMPTS, 要点提炼: '只整理会上确定的事项。', _通用: '原有通用规则' }
+  const config = parseConfig(null, disk)
+  const builtIn = await initializePrompts(config, disk)
+  expect(builtIn.要点提炼).toBe(DEFAULT_PROMPTS.要点提炼)
+  expect(builtIn._通用).toBe(disk._通用)
+  expect(resolvePrompts(builtIn, config).要点提炼).toBe(disk.要点提炼)
+  const legacy = selectedPrompt(config, '要点提炼')!
+  expect(legacy.name).toBe('旧版自定义指令')
+  legacy.text = '修改后的版本'
+  config.promptFileSelections = {}
+  const reopened = parseConfig(JSON.stringify(config), disk)
+  const defaults = await initializePrompts(reopened, disk)
+  expect(resolvePrompts(defaults, reopened).要点提炼).toBe(DEFAULT_PROMPTS.要点提炼)
+  expect(reopened.promptFiles).toEqual([legacy])
+  reopened.promptFiles = []
+  await initializePrompts(reopened, disk)
+  expect(reopened.promptFiles).toEqual([])
+  await initializePrompts(reopened, { ...disk, 要点提炼: '后来另改的指令' })
+  expect(reopened.promptFiles).toMatchObject([{ text: '后来另改的指令' }])
+  expect(selectedPrompt(reopened, '要点提炼')).toBeUndefined()
+})
+
+it.each(['原文精修', '要点提炼'] as const)(
+  '旧文件迁移只去掉首尾空白时，%s长文可以续做，但不能混用改过的规则或领域',
+  async (mode) => {
+    const disk = { ...DEFAULT_PROMPTS, [mode]: '请保留每句。\r\n' }
+    const config = parseConfig(null, disk)
+    const saved = buildSystemPrompt(disk, mode, config.domains, [])
+    const active = resolvePrompts(await initializePrompts(config, disk), config)
+    expect(await upgradedChunkPrompt(saved, active, mode, config.domains, [])).toBe(true)
+    expect(await upgradedChunkPrompt(saved, active, mode, [{ id: 1, name: '不同领域' }], [])).toBe(false)
+    expect(await upgradedChunkPrompt(saved, { ...active, [mode]: '请保留每段。' }, mode, config.domains, [])).toBe(
+      false,
+    )
+  },
+)
+
+it.each(MODES)('%s只复制内置指令时，实际发给模型的规则、返回格式及顺序不变', (mode) => {
+  const file = { id: 'copy', name: '备份', mode, text: editablePromptText(mode, DEFAULT_PROMPTS[mode]) }
+  const config = parseConfig(JSON.stringify({ promptFiles: [file], promptFileSelections: { [mode]: file.id } }))
+  expect(selectedPrompt(config, mode)).toEqual(file)
+  expect(resolvePrompts(DEFAULT_PROMPTS, config)[mode]).toBe(DEFAULT_PROMPTS[mode])
+})
+
+it('旧文件不抢已有选择，跳过空白、损坏及只有换行变化的默认指令', async () => {
+  const disk = {
+    ...DEFAULT_PROMPTS,
+    要点提炼: '旧版',
+    原文精修: '   ',
+    视觉收藏: 'a\0b',
+    提取内容: DEFAULT_PROMPTS.提取内容.replaceAll('\n', '\r\n'),
+  }
+  const config = parseConfig(JSON.stringify({ promptOverrides: { 要点提炼: '已选内容' } }), disk)
+  const defaults = await initializePrompts(config, disk)
+  expect(config.promptFiles?.map((file) => file.text)).toEqual(['已选内容', '旧版'])
+  expect(resolvePrompts(defaults, config)).toEqual({ ...DEFAULT_PROMPTS, 要点提炼: '已选内容' })
 })
 
 it('旧设置逐条读取，坏的条目与空指令不能让其他模式失效', () => {

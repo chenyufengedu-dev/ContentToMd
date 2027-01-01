@@ -797,6 +797,43 @@ it('保存自定义指令和字体，并可将单项指令恢复到软件默认�
   expect(resolvePrompts(DEFAULT_PROMPTS, stored).要点提炼).toBe(DEFAULT_PROMPTS.要点提炼)
 })
 
+it('四行显示所选指令，基于当前指令新建后独立编辑，保留原文和空白新建入口', async () => {
+  const { root, vm, saved } = await mount(undefined, (config) => {
+    config.promptFiles = [{ id: 'one', mode: '要点提炼', name: '会议记录', text: '请按日期整理。' }]
+    config.promptFileSelections = { 要点提炼: 'one' }
+  })
+  const card = root.querySelector<HTMLElement>('[data-card=prompts]')!
+  card.click()
+  await nextTick()
+  const values = () => [...card.querySelectorAll('.entry-value')].map((el) => el.textContent)
+  expect(values()).toEqual(['会议记录', '系统默认', '系统默认', '系统默认'])
+  const click = async (scope: ParentNode, label: string) => {
+    ;[...scope.querySelectorAll('button')].find((button) => button.textContent?.trim() === label)!.click()
+    await nextTick()
+  }
+  card.querySelector<HTMLButtonElement>('.settings-entry')!.click()
+  await nextTick()
+  await click(root, '新建指令')
+  const dialog = Array.from(root.querySelectorAll('[role=alertdialog]')).at(-1)!
+  const name = dialog.querySelector('input')!
+  const body = dialog.querySelector('textarea')!
+  expect(body.value).toBe('')
+  await click(dialog, '基于当前指令创建')
+  expect(body.value).toBe('请按日期整理。')
+  name.value = '每周小结'
+  body.value += '列出负责人。'
+  for (const field of [name, body]) field.dispatchEvent(new Event('input', { bubbles: true }))
+  await nextTick()
+  expect([...dialog.querySelectorAll('button:enabled')].some((b) => b.textContent === '基于当前指令创建')).toBe(false)
+  await click(dialog, '完成')
+  await click(root.querySelector('.prompt-editor')!, '完成')
+  expect(values()[0]).toBe('每周小结')
+  expect(await vm.save()).toBe(true)
+  const config = saved.mock.lastCall?.[0] as Config
+  expect(config.promptFiles?.map((file) => file.text)).toEqual(['请按日期整理。', '请按日期整理。列出负责人。'])
+  expect(resolvePrompts(DEFAULT_PROMPTS, config).要点提炼).toBe('请按日期整理。列出负责人。')
+})
+
 it('直接新建指令后可以撤销，再新建并保存为当前模式的指令', async () => {
   const { root, vm, pending, saved } = await mount(undefined, (config) => {
     config.promptFiles = [{ id: 'existing', mode: '要点提炼', name: '原有指令', text: '原正文' }]

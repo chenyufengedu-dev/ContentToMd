@@ -622,6 +622,111 @@ mod tests {
     }
 
     #[test]
+    fn prompt_names_are_readable_unique_and_old_files_still_load() {
+        let dir = TempConfig::new();
+        let secrets = FakeSecrets::default();
+        let folder = dir.0.join("prompts/自定义");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("要点提炼-会议纪要.md"), "用户文件").unwrap();
+        let mut config: Value = serde_json::from_str(LEGACY).unwrap();
+        config["promptFiles"] = serde_json::json!([
+            {"id":"one","mode":"要点提炼","name":"会议纪要.md","text":"甲"},
+            {"id":"two","mode":"要点提炼","name":"会议纪要","text":"乙"},
+            {"id":"three","mode":"原文精修","name":format!("../a:b?{}", "长".repeat(128)),"text":"丙"}
+        ]);
+        let save = |value: &Value| save_at(&dir.0, &value.to_string(), &secrets).unwrap();
+        let read = |path: &Path| serde_json::from_slice::<Value>(&fs::read(path).unwrap()).unwrap();
+        let load = || {
+            serde_json::from_str::<Value>(&load_at(&dir.0, &secrets).unwrap().json.unwrap())
+                .unwrap()
+        };
+        save(&config);
+        let mut disk = read(&dir.0.join(FILE));
+        let files = &disk["promptFiles"];
+        assert_eq!(files[0]["bodyFile"], "要点提炼-会议纪要-2.md");
+        assert_eq!(files[1]["bodyFile"], "要点提炼-会议纪要-3.md");
+        let safe = files[2]["bodyFile"].as_str().unwrap();
+        assert!(safe.starts_with("原文精修-") && safe.len() < 255);
+        crate::file_io::check_output_name(safe).unwrap();
+        assert_eq!(load()["promptFiles"][2]["text"], "丙");
+        let legacy = "abcdefghijkl1234.md";
+        fs::rename(folder.join("要点提炼-会议纪要-2.md"), folder.join(legacy)).unwrap();
+        disk["promptFiles"][0]["bodyFile"] = legacy.into();
+        fs::write(dir.0.join(FILE), disk.to_string()).unwrap();
+        let mut reopened = load();
+        assert_eq!(reopened["promptFiles"][0]["text"], "甲");
+        reopened["promptFiles"][0]["text"] = "改写".into();
+        save(&reopened);
+        assert_eq!(
+            fs::read_to_string(folder.join("要点提炼-会议纪要.md")).unwrap(),
+            "用户文件"
+        );
+        assert_eq!(
+            fs::read_to_string(folder.join("要点提炼-会议纪要-2.md")).unwrap(),
+            "改写"
+        );
+        assert_eq!(load()["promptFiles"][1]["text"], "乙");
+    }
+
+    #[test]
+    fn prompt_same_session_saves_do_not_reuse_stale_revision() {
+        let dir = TempConfig::new();
+        let secrets = FakeSecrets::default();
+        let mut config: Value = serde_json::from_str(LEGACY).unwrap();
+        config["promptFiles"] = serde_json::json!([
+            {"id":"1","mode":"原文精修","name":"校对","text":"原文"}
+        ]);
+        let save = |c: &Value| save_at(&dir.0, &c.to_string(), &secrets).unwrap();
+        let load = || {
+            serde_json::from_str::<Value>(&load_at(&dir.0, &secrets).unwrap().json.unwrap())
+                .unwrap()
+        };
+        save(&config);
+        let mut current = load();
+        for body in ["一", "二", "三", "四"] {
+            current["promptFiles"][0]["text"] = body.into();
+            save(&current);
+        }
+        assert_eq!(load()["promptFiles"][0]["text"], "四");
+    }
+
+    #[test]
+    fn missing_prompt_name_remains_reserved_on_the_current_file_system() {
+        let dir = TempConfig::new();
+        let secrets = FakeSecrets::default();
+        let folder = dir.0.join("prompts/自定义");
+        let mut config: Value = serde_json::from_str(LEGACY).unwrap();
+        config["promptFiles"] = serde_json::json!([
+            {"id":"1","mode":"原文精修","name":"Check","text":"原文"}
+        ]);
+        let save = |c: &Value| save_at(&dir.0, &c.to_string(), &secrets).unwrap();
+        let load = || {
+            serde_json::from_str::<Value>(&load_at(&dir.0, &secrets).unwrap().json.unwrap())
+                .unwrap()
+        };
+        save(&config);
+        let active = folder.join("原文精修-Check.md");
+        let same = if folder.join("原文精修-ChecK.md").exists() {
+            "ChecK"
+        } else {
+            "Check"
+        };
+        let moved = dir.0.join("移走.md");
+        fs::rename(&active, &moved).unwrap();
+        let mut with_missing = load();
+        with_missing["promptFiles"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({"id":"2","mode":"原文精修","name":same,"text":"另一份"}));
+        save(&with_missing);
+        assert!(!active.exists());
+        fs::rename(moved, active).unwrap();
+        let files = &load()["promptFiles"];
+        assert_eq!(files[0]["text"], "原文");
+        assert_eq!(files[1]["text"], "另一份");
+    }
+
+    #[test]
     fn prompt_failure_rollback_backup_and_temporarily_missing_body() {
         let dir = TempConfig::new();
         let secrets = FakeSecrets::default();

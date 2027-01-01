@@ -27,7 +27,7 @@ import {
   restartAfterUpdate,
 } from './shell/tauri'
 import { loadImportedFont } from './core/importedFont'
-import { DEFAULT_PROMPTS, selectedPrompt } from './core/defaultPrompts'
+import { DEFAULT_PROMPTS, initializePrompts, selectedPrompt } from './core/defaultPrompts'
 import { describeError, sentence } from './core/errors'
 import { RECOVERY_CLEAR_ERROR } from './core/noteRecovery'
 import OnboardingPage from './pages/OnboardingPage.vue'
@@ -597,8 +597,9 @@ async function start() {
     if (status === 'restored') startNotices.push(['找不到设置文件，已恢复上次可用的设置。'])
     onboardingState.value = await loadOnboarding()
     showOnboarding.value = json === null && !onboardingState.value.finished
-    prompts.value = (await ensurePrompts(DEFAULT_PROMPTS)) as Prompts
-    let loadedConfig = parseConfig(json, prompts.value)
+    const disk = (await ensurePrompts(DEFAULT_PROMPTS)) as Prompts
+    let loadedConfig = parseConfig(json, disk)
+    prompts.value = await initializePrompts(loadedConfig, disk)
     if (MODES.some((mode) => loadedConfig.promptFileSelections?.[mode] && !selectedPrompt(loadedConfig, mode))) {
       startNotices.push(['部分自定义指令文件缺失或无效，受影响的整理方式已使用系统默认指令。'])
     }

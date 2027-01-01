@@ -184,6 +184,13 @@ function lacksPromptInstruction(text: string) {
   return !!text.trim() && /^[\s\p{N}\p{P}]+$/u.test(text)
 }
 const newPrompt = ref({ open: false, name: '', text: '', error: '' })
+const newPromptBody = ref<HTMLTextAreaElement>()
+function copyPromptBody() {
+  if (newPrompt.value.text) return
+  newPrompt.value.text = promptText.value
+  newPrompt.value.error = ''
+  newPromptBody.value?.focus({ preventScroll: true })
+}
 const duplicateImport = computed(() => {
   const file = pendingImport.value
   return file && draft.promptFiles?.find((entry) => entry.mode === file.mode && entry.text === file.text)
@@ -230,8 +237,9 @@ const importError = ref('')
 const promptUpload = ref<HTMLInputElement>()
 const fontUpload = ref<HTMLInputElement>()
 const fontResults = ref<HTMLElement>()
+const DEFAULT_PROMPT_NAME = '系统默认'
 const promptOptions = computed(() => [
-  { label: '系统默认', value: '' },
+  { label: DEFAULT_PROMPT_NAME, value: '' },
   ...(draft.promptFiles ?? [])
     .filter((file) => !file.missing && file.mode === promptKey.value)
     .map((file) => ({ label: file.name, value: file.id })),
@@ -1668,10 +1676,14 @@ onMounted(() => {
           v-for="mode in MODES"
           :key="mode"
           type="button"
-          class="settings-entry"
+          class="settings-entry prompt-entry"
           @click.stop="openPromptEditor(mode)"
         >
-          {{ mode }}<ChevronRight :size="14" aria-hidden="true" />
+          <span>{{ mode }}</span>
+          <span class="entry-value prompt-name" :title="selectedPrompt(draft, mode)?.name">{{
+            selectedPrompt(draft, mode)?.name ?? DEFAULT_PROMPT_NAME
+          }}</span>
+          <ChevronRight :size="14" aria-hidden="true" />
         </button>
       </div>
       <span v-else class="prompts-summary">管理四种整理方式的指令<ChevronRight :size="14" aria-hidden="true" /></span>
@@ -1748,7 +1760,25 @@ onMounted(() => {
       <div class="custom-settings">
         <label>指令名称 <input v-model="newPrompt.name" type="text" maxlength="128" /></label>
         <div class="new-prompt-body">
-          <label>指令正文 <textarea v-model="newPrompt.text" rows="8" placeholder="输入 Markdown 指令" /></label>
+          <div class="prompt-body-heading">
+            <label for="new-prompt-text">指令正文</label>
+            <button
+              v-press
+              type="button"
+              class="link"
+              :disabled="!!newPrompt.text || !promptText.trim()"
+              @click="copyPromptBody"
+            >
+              基于当前指令创建
+            </button>
+          </div>
+          <textarea
+            id="new-prompt-text"
+            ref="newPromptBody"
+            v-model="newPrompt.text"
+            rows="8"
+            placeholder="输入 Markdown 指令"
+          />
           <p v-if="newPrompt.error" class="new-prompt-error" role="alert">{{ newPrompt.error }}</p>
           <p v-else-if="lacksPromptInstruction(newPrompt.text)" class="prompt-warning" role="status">
             {{ promptWarning }}
@@ -2162,11 +2192,22 @@ onMounted(() => {
 .entry-value {
   color: var(--muted);
 }
+.prompt-entry {
+  min-width: 0;
+  white-space: nowrap;
+}
+.prompt-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 .editor-toolbar {
   display: flex;
   align-items: center;
   gap: var(--sp-2);
+}
+.prompt-editor .editor-toolbar {
+  min-width: 0;
 }
 .editor-toolbar > :first-child {
   flex: 1;
@@ -2242,6 +2283,11 @@ onMounted(() => {
 .new-prompt-body {
   display: grid;
   gap: var(--sp-1);
+}
+.prompt-body-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
 }
 .new-prompt-body textarea {
   display: block;

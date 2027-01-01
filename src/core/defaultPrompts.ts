@@ -1,4 +1,4 @@
-// 内置默认指令；首次运行时写进数据目录，之后以用户可编辑的文件为准（方案第 9.7 节）
+// 四种整理方式的系统默认始终取内置版本。早期可直接改写的文件独立保留。
 import common from '../prompts/_通用.md?raw'
 import domainSuggestion from '../prompts/_领域建议.md?raw'
 import wording from '../prompts/_表述规则.md?raw'
@@ -55,6 +55,38 @@ export function selectedPrompt(config: Config, mode: Mode) {
   if (file?.text.trim() && !file.text.includes('\0')) return file
 }
 
+export async function promptDigest(text: string) {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
+  return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+/** 旧文件原地保留。只记录已接收的版本，避免重启后恢复用户已删除或改写的内容。 */
+export async function initializePrompts(config: Config, disk: Prompts): Promise<Prompts> {
+  for (const mode of Object.keys(DEFAULT_PROMPTS) as (keyof Prompts)[]) {
+    if (mode === '_通用' || !disk[mode] || usesDefaultPrompt(disk, mode)) continue
+    const text = editablePromptText(mode, disk[mode])
+    if (!text || text.includes('\0') || text === editablePromptText(mode, DEFAULT_PROMPTS[mode])) continue
+    const digest = await promptDigest(text)
+    const previous = config.legacyPromptHashes?.[mode]
+    if (previous === digest) continue
+    const files = config.promptFiles?.filter((file) => file.mode === mode) ?? []
+    let file = files.find((entry) => !entry.missing && entry.text === text)
+    if (!file) {
+      const label = '旧版自定义指令'
+      let name = label
+      for (let n = 2; files.some((entry) => entry.name === name); n++) name = label + ' ' + n
+      file = { id: crypto.randomUUID(), mode, name, text }
+      config.promptFiles = [...(config.promptFiles ?? []), file]
+    }
+    // 已选的指令（包括暂时丢失的文件）和后来主动切回的系统默认都优先。
+    if (!previous && !config.promptFileSelections?.[mode]) {
+      config.promptFileSelections = { ...config.promptFileSelections, [mode]: file.id }
+    }
+    config.legacyPromptHashes = { ...config.legacyPromptHashes, [mode]: digest }
+  }
+  return { ...DEFAULT_PROMPTS, _通用: disk._通用 ?? DEFAULT_PROMPTS._通用 }
+}
+
 // 旧版同时保存了选项和正文。以选项为准，不一致的手写正文保留为可切回的独立指令。
 export function migratePromptChoices(config: Config, base: Prompts = DEFAULT_PROMPTS) {
   const previous = config.promptOverrides
@@ -83,7 +115,12 @@ export function resolvePrompts(base: Prompts, config: Config): Prompts {
     if (key === '_通用') continue
     const text = selectedPrompt(config, key)?.text
     if (text === undefined) continue
-    result[key] = [editablePromptText(key, text), requiredPromptText(key)].filter(Boolean).join('\n\n')
+    const editable = editablePromptText(key, text)
+    // 原样复制时保留内置返回格式在正文里的位置，尤其是逐图提取。
+    result[key] =
+      editable === editablePromptText(key, DEFAULT_PROMPTS[key])
+        ? DEFAULT_PROMPTS[key]
+        : [editable, requiredPromptText(key)].filter(Boolean).join('\n\n')
   }
   return result
 }

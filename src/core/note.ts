@@ -6,7 +6,7 @@ import { MAX_IMAGES, type Rect } from './image'
 // 整理指令的拼装、AI 结果的校验、笔记 Markdown 的生成（方案第 9.7、10.3、10.4 节）
 
 import { z } from 'zod'
-import { usesDefaultPrompt } from './defaultPrompts'
+import { promptDigest, usesDefaultPrompt } from './defaultPrompts'
 import { AppError } from './errors'
 import { fromMarkdown } from 'mdast-util-from-markdown'
 import type { Nodes } from 'mdast'
@@ -87,7 +87,7 @@ function promptLists(domains: Domain[], existingTags: string[]) {
   return { domainList, tags }
 }
 
-/** 旧草稿保存的是拼好的指令。仅当变化来自内置指令升级，才可沿用已完成的分段。 */
+/** 旧草稿保存的是拼好的指令。兼容迁移去除的首尾空白和已知的内置版本升级。 */
 export async function upgradedChunkPrompt(
   saved: string,
   prompts: Prompts,
@@ -96,27 +96,31 @@ export async function upgradedChunkPrompt(
   existingTags: string[],
 ) {
   const previous = saved.replaceAll('\r\n', '\n')
-  const active = prompts[mode].replaceAll('\r\n', '\n')
-  const split = previous.endsWith('\n\n' + active)
-    ? previous.length - active.length - 2
+  const active = prompts[mode].replaceAll('\r\n', '\n').trim()
+  const currentCommon = commonPrompt(prompts, domains, existingTags, 'note').replaceAll('\r\n', '\n')
+  const prefix = currentCommon + '\n\n'
+  if (previous.startsWith(prefix) && previous.slice(prefix.length).trim() === active) return true
+  const trimmed = previous.trimEnd()
+  // 同时升级通用规则时，旧手改文件可能在分隔符之后还带 BOM、缩进或空行。
+  const before = trimmed.endsWith(active) ? trimmed.slice(0, -active.length) : ''
+  const split = before.slice(before.trimEnd().length).includes('\n\n')
+    ? before.lastIndexOf('\n\n')
     : previous.lastIndexOf('\n\n## 整理方式：' + mode)
   if (split < 0) return false
   const known = async (key: keyof Prompts, text: string) => {
     if (!usesDefaultPrompt(prompts, key)) return false
-    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
-    const hash = Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('')
-    return legacy[key].includes(hash)
+    return legacy[key].includes(await promptDigest(text))
   }
   const oldMode = previous.slice(split + 2)
-  if (oldMode !== active && !(await known(mode, oldMode))) return false
+  if (oldMode.trim() !== active && !(await known(mode, oldMode))) return false
   const common = previous.slice(0, split)
-  if (common === commonPrompt(prompts, domains, existingTags, 'note').replaceAll('\r\n', '\n')) return true
+  if (common === currentCommon) return true
   // 只还原当前领域和标签，避免把用户更改分类的情况当成自动升级。
   const { domainList, tags } = promptLists(domains, existingTags)
-  return known(
-    '_通用',
-    common.replace('：' + domainList + '\n', '：{{领域列表}}\n').replace('：' + tags + '\n', '：{{已有标签}}\n'),
-  )
+  const template = common
+    .replace('：' + domainList + '\n', '：{{领域列表}}\n')
+    .replace('：' + tags + '\n', '：{{已有标签}}\n')
+  return (await known('_通用', template)) || known('_通用', template.trimEnd() + '\n')
 }
 
 function commonPrompt(

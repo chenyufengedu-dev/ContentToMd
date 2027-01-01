@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { fromDraft, toDraft } from './draft'
 import { defaultConfig } from './config'
-import { DEFAULT_PROMPTS } from './defaultPrompts'
+import { DEFAULT_PROMPTS, initializePrompts, resolvePrompts } from './defaultPrompts'
 import { newTextJob, runJob, type RunContext } from './pipeline'
 import type { Fetch } from './services'
 import wording from '../prompts/_表述规则.md?raw'
@@ -391,26 +391,34 @@ describe('长文的整理', () => {
     expect(seen.sort()).toEqual([1, 2, 3])
   })
 
-  it('只有内置指令自动升级时才复用旧草稿中已付费的段落', async () => {
-    const { fetch, seen } = chunkFetch((n) => filler(n))
-    const context = ctx(fetch)
-    const prior = { ...DEFAULT_PROMPTS, _通用: oldCommon }
-    const job = newTextJob('会议.txt', LONG, '原文精修')
-    job.organizePrompt = buildSystemPrompt(prior, '原文精修', context.config.domains, [])
-    job.chunkPlan = { target: 3000, sizes: [2001, 2001, 2001] }
-    job.chunkResults = {
-      0: { draft: { ...AI_RESULT, domainId: 1, body: '已处理的第一段', image_captions: [] }, domainFallback: false },
-    }
-    const restore = () => fromDraft(JSON.parse(JSON.stringify(toDraft(job).data)), {}).job
-    const resumed = restore()
-    await runJob(resumed, context)
-    expect(seen.sort()).toEqual([2, 3])
-    expect(resumed.draft?.body).toContain('已处理的第一段')
-    seen.length = 0
-    job.organizePrompt += '只留日期'
-    await runJob(restore(), context)
-    expect(seen.sort()).toEqual([1, 2, 3])
-  })
+  it.each(['', '保留每句。\n', '\ufeff  \r\n保留每句。\r\n'])(
+    '内置指令升级时复用旧草稿中已付费的段落，手改文件同时迁移 %j',
+    async (custom) => {
+      const { fetch, seen } = chunkFetch((n) => filler(n))
+      const context = ctx(fetch)
+      const prior = { ...DEFAULT_PROMPTS, _通用: oldCommon }
+      if (custom) {
+        prior.原文精修 = custom
+        const base = await initializePrompts(context.config, { ...DEFAULT_PROMPTS, 原文精修: prior.原文精修 })
+        context.prompts = resolvePrompts(base, context.config)
+      }
+      const job = newTextJob('会议.txt', LONG, '原文精修')
+      job.organizePrompt = buildSystemPrompt(prior, '原文精修', context.config.domains, [])
+      job.chunkPlan = { target: 3000, sizes: [2001, 2001, 2001] }
+      job.chunkResults = {
+        0: { draft: { ...AI_RESULT, domainId: 1, body: '已处理的第一段', image_captions: [] }, domainFallback: false },
+      }
+      const restore = () => fromDraft(JSON.parse(JSON.stringify(toDraft(job).data)), {}).job
+      const resumed = restore()
+      await runJob(resumed, context)
+      expect(seen.sort()).toEqual([2, 3])
+      expect(resumed.draft?.body).toContain('已处理的第一段')
+      seen.length = 0
+      job.organizePrompt += '只留日期'
+      await runJob(restore(), context)
+      expect(seen.sort()).toEqual([1, 2, 3])
+    },
+  )
 
   it('限定范围时跳过无关段，按顺序保留正文并基于保留内容生成标题摘要', async () => {
     const job = newTextJob('长文.pdf', LONG, '原文精修', '文档')

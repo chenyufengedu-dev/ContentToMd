@@ -166,6 +166,7 @@ const ConfigSchema = z.object({
     .partialRecord(z.enum(['要点提炼', '原文精修', '视觉收藏', '提取内容']), z.string())
     .optional()
     .catch(undefined),
+  legacyPromptHashes: z.record(z.string(), z.string()).optional().catch(undefined),
   vaultPath: z.string().catch(''),
   // F31：obsidian 时笔记存到仓库里的 subfolder，“打开笔记”用 Obsidian；folder 时直接存在 vaultPath。
   // otherPath 是另一种方式上次用的文件夹，切回去时还原（见 switchVaultKind）
