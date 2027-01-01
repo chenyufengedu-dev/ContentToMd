@@ -388,12 +388,18 @@ fn collected_time_is_not_an_external_property() {
 
 #[test]
 fn retained_media_and_selection_survive_reopen() {
-    let md =
-        "---\ncontenttomd_audio: ../附件/访谈.m4a\ncontenttomd_range: [2.5, 10]\n---\n".to_owned();
+    let replay = "附件/2027-01/回听-0123456789abcdef0123456789abcdef.json";
+    let md = format!("---\ncontenttomd_audio: ../附件/访谈.m4a\ncontenttomd_range: [2.5, 10]\ncontenttomd_timing: ../{replay}\n---\n");
     let note = parse_note_snapshot("设计/访谈.md", md.clone()).unwrap();
     assert_eq!(note.audio, "../附件/访谈.m4a");
     assert_eq!(note.media_range, Some(serde_json::json!([2.5, 10])));
     assert!(note_uses_attachment(&md, "附件/访谈.m4a"));
+    assert!(note_uses_attachment(&md, replay));
+    assert_eq!(note.timing_path, format!("../{replay}"));
+    assert!(note.extra.is_empty());
+    for other in ["附件/文档.pdf", "附件/明细.json"] {
+        assert!(!note_uses_attachment(&md.replace(replay, other), other));
+    }
 }
 
 #[test]

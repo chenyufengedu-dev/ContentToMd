@@ -30,6 +30,7 @@ export function useNotePlayer(
   organization: Ref<Organization | undefined>,
   contrastText: ComputedRef<string>,
   mediaRange: ComputedRef<Job['mediaRange']>,
+  savedTiming: Ref<Job['timing']>,
   clearLink: () => void,
 ) {
   const savedVideo = ref(props.edit?.meta.video)
@@ -51,8 +52,11 @@ export function useNotePlayer(
   const mediaPreview = computed(
     () =>
       !!contrastText.value &&
-      (props.edit ? !!organization.value && !!retainedPath.value : !!(props.videoFile || props.audioFile)),
+      (props.edit
+        ? !!retainedPath.value && !!(organization.value || savedTiming.value?.length)
+        : !!(props.videoFile || props.audioFile)),
   )
+  const comparing = ref(!props.edit && mediaPreview.value)
   const frameTimes = computed(() => mediaResult.value?.frameTimes)
   const frameLinks = computed(() =>
     props.job.type === '视频' && (props.videoFile || (organization.value && retainedPath.value))
@@ -69,10 +73,13 @@ export function useNotePlayer(
   const audioPlayer = ref<HTMLAudioElement>()
   const playerEl = computed(() => audioPlayer.value ?? videoPlayer.value)
   const recordingUrl = ref(props.audioFile ? URL.createObjectURL(props.audioFile) : '')
-  const audioUrl = computed(() => (mediaPreview.value ? recordingUrl.value : ''))
   const showRecording = computed(
-    () => !mediaPreview.value && props.job.type === '音频' && !!(localFile.value || retainedPath.value),
+    () =>
+      (!mediaPreview.value || (props.edit && !organization.value && !comparing.value)) &&
+      props.job.type === '音频' &&
+      !!(localFile.value || retainedPath.value),
   )
+  const audioUrl = computed(() => (mediaPreview.value ? recordingUrl.value : ''))
   const speed = ref(1)
   const RATES = [0.75, 1, 1.25, 1.5, 2]
   const playbackFailed = ref(false)
@@ -117,7 +124,11 @@ export function useNotePlayer(
   const clockDuration = computed(() => (mediaRange.value ? Math.ceil(playDuration.value) : playDuration.value))
   const rows = computed(() =>
     mediaPreview.value
-      ? transcriptRows(contrastText.value, mediaResult.value?.timing, playbackFailed.value ? 0 : playDuration.value)
+      ? transcriptRows(
+          contrastText.value,
+          mediaResult.value ? mediaResult.value.timing : savedTiming.value,
+          playbackFailed.value ? 0 : playDuration.value,
+        )
       : [],
   )
   const timed = computed(() => rows.value.flatMap((r, index) => (r.cue ? [{ ...r, index }] : [])))
@@ -178,7 +189,8 @@ export function useNotePlayer(
     if (!player) return
     playDuration.value = Number.isFinite(player.duration) ? player.duration : 0
     const start = mediaRange.value?.start ?? 0
-    if ((start || organization.value) && start < playDuration.value) player.currentTime = start
+    if ((start || organization.value || savedTiming.value?.length) && start < playDuration.value)
+      player.currentTime = start
     playTime.value = player.currentTime
     playbackFailed.value = false
     if (player instanceof HTMLVideoElement && player.videoHeight > 0)
@@ -390,7 +402,6 @@ export function useNotePlayer(
     const seconds = props.job.duration ?? 0
     return seconds >= 0.5 ? formatDuration(seconds) : ''
   })
-  const comparing = ref(mediaPreview.value)
   const showPlayer = computed(() => videoPanel.value || (mediaPreview.value && comparing.value))
   // 右侧转写稿和正文录音可能在同一帧交接。趁旧元素还在时暂停，不依赖异步的 pause 事件。
   watch(
@@ -405,7 +416,7 @@ export function useNotePlayer(
   )
 
   const mediaSignal = videoLoading.signal
-  function preparePlayback(result: Organization, file?: File) {
+  function preparePlayback(result?: Organization, file?: File) {
     if (!keepPlayer.value) return
     playbackRequest++
     playbackFailed.value = false
@@ -427,7 +438,7 @@ export function useNotePlayer(
           .catch(() => {
             if (!disposed && organization.value === result) playbackFailed.value = true
           })
-    }
+    } else if (audioPlayer.value?.duration) loadMetadata()
   }
   onBeforeUnmount(() => {
     disposed = true

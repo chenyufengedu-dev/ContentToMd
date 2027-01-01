@@ -2198,6 +2198,87 @@ it('保存已有笔记前等待已经发出的恢复写入', async () => {
   expect(clearEditRecovery).toHaveBeenCalled()
 })
 
+it.each(['音频', '视频'] as const)('重开保留的%s，选段 18 秒，第二句仍从原片 49 秒回听', async (type) => {
+  const path = type === '音频' ? '../附件/会议.wav' : '../附件/会议.mp4'
+  vi.mocked(readVideoAttachment).mockResolvedValue(new Blob(['测试']))
+  editExtra = { appNote: true, mediaSize: 40 * 1024 ** 2 }
+  const view = await mount(
+    '正文',
+    true,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '要点提炼',
+    type,
+    '开始。继续。',
+    undefined,
+    undefined,
+    path,
+    undefined,
+    undefined,
+    undefined,
+    {
+      mediaRange: { start: 18, end: 70 },
+      timing: [
+        { from: 0, to: 3, start: 18, end: 21 },
+        { from: 3, to: 6, start: 49, end: 54 },
+      ],
+    },
+  ).finally(() => (editExtra = {}))
+  expect(readVideoAttachment).not.toHaveBeenCalled()
+  await organizeClick(view, '转写稿')
+  const player = view.root.querySelector<HTMLMediaElement>('.video-panel video,.video-panel audio')!
+  expect(player).toBeTruthy()
+  const play = vi.spyOn(player, 'play').mockResolvedValue()
+  Object.defineProperty(player, 'duration', { value: 80 })
+  player.dispatchEvent(new Event('loadedmetadata'))
+  await view.flush()
+  expect(player.currentTime).toBe(18)
+  view.root.querySelectorAll<HTMLElement>('.cue-text')[1].click()
+  expect(player.currentTime).toBeCloseTo(48.94)
+  expect(play).toHaveBeenCalledOnce()
+  await organizeClick(view, '属性信息')
+  await organizeClick(view, '转写稿')
+  expect(view.root.querySelector('.video-panel video,.video-panel audio')).toBe(player)
+  expect(player.currentTime).toBeCloseTo(48.94)
+  expect(readVideoAttachment).toHaveBeenCalledTimes(1)
+})
+
+it('提取内容重开时回听不混入手写补充，改掉原话并保存后正常返回属性', async () => {
+  editExtra = { appNote: true, mediaSize: 40 * 1024 ** 2 }
+  vi.mocked(readVideoAttachment).mockResolvedValue(new Blob(['录音']))
+  vi.mocked(saveNote).mockResolvedValue('为人处世/旧标题.md')
+  const page = await mount(
+    '开始。\n\n### 补充文字\n\n私人记录',
+    true,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '提取内容',
+    '音频',
+    '',
+    undefined,
+    undefined,
+    '../附件/录音.wav',
+    undefined,
+    undefined,
+    undefined,
+    { timing: [{ from: 0, to: 3, start: 1, end: 4 }] },
+  ).finally(() => (editExtra = {}))
+  await organizeClick(page, '转写稿')
+  expect(page.root.querySelector('.video-panel')?.textContent).toContain('开始。')
+  expect(page.root.querySelector('.video-panel')?.textContent).not.toContain('私人记录')
+  page.editor.commands.setContent('<p>改写后的内容。</p>')
+  await page.flush()
+  page.save.click()
+  await vi.waitFor(() => expect(saveNote).toHaveBeenCalledOnce())
+  await page.flush()
+  expect(page.root.querySelector('.tab[aria-selected=true]')?.textContent?.trim()).toBe('属性信息')
+  expect(writeAttachment).not.toHaveBeenCalled()
+})
+
 it('选段保存音频单独确认，取消后恢复未勾选，只有勾选才保存整份录音', async () => {
   localStorage.setItem('keep-original-video', '1')
   const file = new File(['audio'], '原录音.m4a', { type: 'audio/mp4' })
@@ -3824,6 +3905,10 @@ it('后整理按方式记住本次要求，改选时间需转写，取消后不�
     undefined,
     undefined,
     '../附件/演讲.mp4',
+    undefined,
+    undefined,
+    undefined,
+    { timing: [{ from: 0, to: 6, start: 18, end: 20 }] },
   )
   page.config.services.text.apiKey = 'test-only'
   page.config.services.asr.apiKey = 'test-only'
@@ -3835,6 +3920,11 @@ it('后整理按方式记住本次要求，改选时间需转写，取消后不�
     job.draft = { ...page.job.draft!, body: '整理后的内容' }
   })
   const click = (label: string) => organizeClick(page, label)
+  await click('转写稿')
+  const player = page.root.querySelector<HTMLVideoElement>('.video-panel video')!
+  Object.defineProperty(player, 'duration', { value: 40 })
+  player.dispatchEvent(new Event('loadedmetadata'))
+  await click('属性信息')
   await click('重新整理')
   const request = () => document.querySelector<HTMLTextAreaElement>('.organize-pop textarea')!
   request().value = '只保留例子'
@@ -3859,7 +3949,9 @@ it('后整理按方式记住本次要求，改选时间需转写，取消后不�
   expect(run.mock.calls[0][0]).toMatchObject({ mediaRange: { start: 10, end: 40 }, request: '只保留例子' })
   expect(run.mock.calls[0][0].steps[0].id).toBe('extract')
   expect(page.root.textContent).toContain('00:10 至 00:40')
+  expect(player.currentTime).toBe(10)
   await click('放弃整理')
+  expect(player.currentTime).toBe(0)
   expect(page.editor.getText()).toBe('私人记录')
   expect(writeAttachment).not.toHaveBeenCalled()
   await click('重新整理')
@@ -4036,6 +4128,7 @@ it('图文后整理按可见原图应用图注和裁剪，放弃恢复，保存�
 it.each(['要点提炼', '提取内容'] as const)(
   '后整理从恢复副本保存%s，改选后旧稿只列为附件，不混入新转写',
   async (mode) => {
+    vi.stubGlobal('crypto', (await vi.importActual<{ webcrypto: Crypto }>('node:crypto')).webcrypto)
     const before = {
       title: '旧标题',
       domainId: 1,
@@ -4066,6 +4159,7 @@ it.each(['要点提炼', '提取内容'] as const)(
       organization: org,
     })
     editExtra = {
+      mediaSize: 40 * 1024 ** 2,
       meta: {
         type: '音频',
         mode: '原文精修',
@@ -4077,6 +4171,7 @@ it.each(['要点提炼', '提取内容'] as const)(
         cover: '',
         audio: '../附件/会议.wav',
         transcript: '../附件/旧原稿.txt',
+        timingPath: '../附件/旧回听.json',
       },
     }
     vi.mocked(readVideoAttachment).mockResolvedValue(new Blob(['mock']))
@@ -4095,11 +4190,11 @@ it.each(['要点提炼', '提取内容'] as const)(
       '../附件/会议.wav',
     ).finally(() => (editExtra = {}))
     vi.mocked(saveNote).mockResolvedValue('为人处世/旧标题.md')
-    vi.mocked(writeAttachment).mockResolvedValue('附件/新原稿.txt')
+    vi.mocked(writeAttachment).mockResolvedValueOnce('附件/新原稿.txt').mockResolvedValueOnce('附件/新回听.json')
     page.save.click()
-    await page.flush()
-    expect(saveNote).toHaveBeenCalledOnce()
+    await vi.waitFor(() => expect(saveNote).toHaveBeenCalledOnce())
     const md = vi.mocked(saveNote).mock.calls[0][4]
+    expect(md).not.toContain('旧回听.json')
     expect(md).toContain('contenttomd_range: [2, 6]')
     expect(md).toContain('确认正文')
     expect(md).not.toContain(speech)
@@ -4108,8 +4203,13 @@ it.each(['要点提炼', '提取内容'] as const)(
     if (mode === '提取内容') {
       expect(writeAttachment).not.toHaveBeenCalled()
       expect(md).not.toMatch(/^transcript:/m)
+      expect(md).not.toContain('contenttomd_timing')
     } else {
-      expect(writeAttachment).toHaveBeenCalledOnce()
+      expect(writeAttachment).toHaveBeenCalledTimes(2)
+      expect(md).toContain('contenttomd_timing: "../附件/新回听.json"')
+      const raw = await vi.mocked(writeAttachment).mock.calls[1][3].text()
+      expect(raw).not.toContain(speech)
+      expect(JSON.parse(raw).cues).toEqual(org.timing)
       expect(md).toContain('transcript: "../附件/新原稿.txt"')
     }
   },

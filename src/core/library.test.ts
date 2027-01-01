@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { parseNoteBody } from './note'
 import {
   attachmentPrefix,
   cardDate,
@@ -56,6 +57,25 @@ const NOTES = [
 ]
 
 describe('收藏库筛选', () => {
+  it('卡片和列表不显示或匹配内部附件标记，仍可搜索附件名和正文里的示例', () => {
+    const marker = '<!-- contenttomd-attachments -->'
+    const body = '正文\n\n' + marker + '\n## 附件\n- [验收说明.txt](<../附件/2026-10/验收说明.txt>)\n'
+    const notes = [note({ path: '笔记.md', body })]
+    const search = (query: string) => filterNotes(notes, { domain: null, tags: [], query })
+    expect(previewLines(body, 6)).not.toContain(marker)
+    expect(
+      noteExcerpt(body, '')
+        .map((part) => part.text)
+        .join(''),
+    ).not.toContain(marker)
+    expect(search('contenttomd-attachments')).toEqual([])
+    expect(search('验收说明')).toEqual(notes)
+    const nested = body.replace('../附件', '../../附件')
+    expect(previewLines(nested, 6)).not.toContain(marker)
+    expect(parseNoteBody(nested)).toMatchObject({ body: '正文', attachments: ['../../附件/2026-10/验收说明.txt'] })
+    expect(previewLines('~~~html\n' + marker + '\n~~~', 2)).toEqual([marker])
+  })
+
   it('收藏时的想法能和正文一起搜索，摘录能定位到长想法末尾', () => {
     const text = '第一行\n' + '留作参考。'.repeat(80) + '复盘用'
     const { notes } = parseNoteList({ notes: [{ ...NOTES[0], collectionThought: text }, NOTES[1]] })

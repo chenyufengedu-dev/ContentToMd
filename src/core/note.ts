@@ -436,6 +436,7 @@ export interface OriginalNoteFields {
   video: string
   audio?: string
   transcript: string
+  timingPath?: string
   mediaRange?: MediaRange
 }
 
@@ -479,6 +480,7 @@ export interface NoteMeta {
   audio?: string
   mediaRange?: MediaRange
   transcript?: string
+  timingPath?: string
   mediaSource?: MediaSource
   imageOnly?: boolean
   legacySpeechNote?: boolean
@@ -641,6 +643,12 @@ function patchFrontmatter(d: NoteDraft, m: NoteMeta): string | null {
     })
   if ((m.transcript ?? '') !== orig.transcript)
     updates.push({ key: 'transcript', line: `transcript: ${q(m.transcript ?? '')}`, addIfMissing: !!m.transcript })
+  if ((m.timingPath ?? '') !== (orig.timingPath ?? ''))
+    updates.push({
+      key: 'contenttomd_timing',
+      line: m.timingPath ? `contenttomd_timing: ${q(m.timingPath)}` : '',
+      addIfMissing: !!m.timingPath,
+    })
 
   const next = blocks.filter((b) => b.key !== 'extract_texts')
   for (const { key, line, addIfMissing } of updates) {
@@ -810,6 +818,7 @@ export function buildMarkdown(d: NoteDraft, m: NoteMeta, images: NoteImage[] = [
       ...(m.collectedAt && !inExtra('collected_at') ? [`collected_at: ${q(m.collectedAt)}`] : []),
       ...(had('cover', !!m.cover) ? [`cover: ${q(m.cover)}`] : []),
       ...(m.transcript ? [`transcript: ${q(m.transcript)}`] : []),
+      ...(m.timingPath ? [`contenttomd_timing: ${q(m.timingPath)}`] : []),
       ...(m.audio ? [`contenttomd_audio: ${q(m.audio)}`] : []),
       ...(m.mediaRange ? [rangeProperty(m.mediaRange)] : []),
       ...(m.video ? [`video: ${q(m.video)}`] : []),
@@ -878,6 +887,7 @@ const NoteFileSchema = z.object({
     .transform((r) => (r ? { start: r[0], end: r[1] } : undefined))
     .catch({ start: -1, end: -1 }),
   transcript: z.string().catch(''),
+  timingPath: z.string().catch(''),
   cover: z.string().catch(''),
   extra: z.string().catch(''),
   propertyIssues: z.array(z.string()).catch([]),
@@ -919,6 +929,15 @@ export function parseNoteFile(raw: unknown) {
 export type NoteFile = ReturnType<typeof parseNoteFile>
 
 const IMAGE_LINE = /^!\[([^\]]*)\]\((<[^>]+>|[^)\s]+)\)$/
+const ATTACHMENT_FOOTER =
+  /(?:^|\n)<!-- contenttomd-attachments -->\r?\n## 附件\r?\n((?:- \[.*\]\(<(?:\.\.\/)*附件\/[^>\n]+>\)(?:\r?\n|$))+)\s*$/
+
+/** 只过滤软件生成的末尾标记，保留可搜索的文件名和正文中的代码示例。 */
+export function libraryBody(content: string) {
+  if (!content.includes('<!-- contenttomd-attachments -->')) return content
+  const footer = ATTACHMENT_FOOTER.exec(content)
+  return footer ? content.slice(0, footer.index) + '\n## 附件\n' + footer[1] : content
+}
 export const INLINE_IMAGE_FILE_PREFIX = '正文图片-'
 
 /**
@@ -938,12 +957,9 @@ export function parseNoteBody(
   body: string
   attachments: string[]
 } {
-  const footer =
-    /(?:^|\n)<!-- contenttomd-attachments -->\r?\n## 附件\r?\n((?:- \[.*\]\(<(?:\.\.\/)?附件\/[^>\n]+>\)(?:\r?\n|$))+)\s*$/.exec(
-      content,
-    )
+  const footer = ATTACHMENT_FOOTER.exec(content)
   const attachments = footer
-    ? [...footer[1].matchAll(/\(<((?:\.\.\/)?附件\/[^>\n]+)>\)\r?$/gm)].map((match) => match[1])
+    ? [...footer[1].matchAll(/\(<((?:\.\.\/)*附件\/[^>\n]+)>\)\r?$/gm)].map((match) => match[1])
     : []
   if (footer) content = content.slice(0, footer.index)
   // 分隔符也留下，正文部分直接拼回，避免压缩代码块内的空行。

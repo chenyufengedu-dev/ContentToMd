@@ -353,6 +353,9 @@ export const originalVersions = (root: string, paths: string[]) =>
   invoke<(string | null)[]>('original_versions', { root, paths })
 export const readCover = async (root: string, relPath: string) =>
   new Blob([await invoke<ArrayBuffer>('read_cover', { root, relPath })], { type: imageMimeType(relPath) })
+// 回听数据最多读一个分块，避免外部笔记指向大文件时整份载入。
+export const readReplay = async (root: string, relPath: string) =>
+  new TextDecoder().decode(await invoke<ArrayBuffer>('read_cover', { root, relPath, offset: 0 }))
 export const readNotePicture = async (root: string, notePath: string, relPath: string, wiki = false) =>
   new Blob([await invoke<ArrayBuffer>('read_cover', { root, notePath, relPath, wiki })], {
     type: imageMimeType(relPath),

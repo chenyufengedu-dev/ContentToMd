@@ -265,6 +265,19 @@ fn attachment_links(text: &str, markdown: &str) -> Vec<String> {
                         add(link);
                     }
                 }
+                // 只认软件写出的回听文件，错误的自定义属性不能让普通附件随笔记一起被移走。
+                if let Some(link) = props
+                    .get("contenttomd_timing")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    if link
+                        .rsplit_once("/回听-")
+                        .and_then(|(_, name)| name.strip_suffix(".json"))
+                        .is_some_and(attachment_upload_id)
+                    {
+                        add(link);
+                    }
+                }
             }
         }
     }

@@ -22,7 +22,7 @@ import {
 import { dismiss, toast } from '../components/useToast'
 import SearchResult from '../components/SearchResult.vue'
 import LibraryToolbar from '../components/LibraryToolbar.vue'
-import { today } from '../core/note'
+import { libraryBody, today } from '../core/note'
 import { listNotes, readCover, originalVersions } from '../shell/tauri'
 import { libraryHidden } from '../components/useCover'
 import NoteCard from '../components/NoteCard.vue'
@@ -324,7 +324,7 @@ onBeforeUnmount(() => {
       keywords: [],
       collectionThought: undefined,
       // 复制短摘录，避免截取的字符串继续引用整篇原文。
-      body: note.body.length > 2048 ? structuredClone(note.body.slice(0, 2048)) : note.body,
+      body: note.body.length > 2048 ? structuredClone(libraryBody(note.body).slice(0, 2048)) : note.body,
     })),
     total: notes.value.length,
     domains: domains.value,

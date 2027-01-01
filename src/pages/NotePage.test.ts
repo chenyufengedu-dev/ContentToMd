@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { encodeReplay } from '../core/replay'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createApp, h, nextTick, shallowRef, type App, type SetupContext } from 'vue'
 import type { Job } from '../core/pipeline'
@@ -16,6 +17,7 @@ import {
   restoreAttachments,
   readNote,
   readCover,
+  readReplay,
   readEditRecoveryMedia,
   destroyWindow,
   guardClose,
@@ -38,6 +40,7 @@ vi.mock('../shell/tauri', () => ({
   deleteNote: vi.fn(),
   destroyWindow: vi.fn(),
   readCover: vi.fn(),
+  readReplay: vi.fn(),
   readEditRecoveryMedia: vi.fn(),
 }))
 const { overwriteFile, discardRecovery, saveSucceeds } = vi.hoisted(() => ({
@@ -93,6 +96,7 @@ vi.mock('./ConfirmPage.vue', () => {
               'data-vision-model': props.config.services.vision.model,
               'data-image-width': props.job.images?.[0]?.width,
               'data-original-text': props.edit.originalText,
+              'data-replay': props.job.timing?.[0]?.start,
               'data-raw-type': props.edit.meta.rawType,
               'data-raw-mode': props.edit.meta.rawMode,
               'data-recovered-body': props.recovery?.draft.body,
@@ -169,6 +173,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   app?.unmount()
+  vi.unstubAllGlobals()
   document.body.replaceChildren()
 })
 async function mountNote(
@@ -197,6 +202,37 @@ async function mountNote(
 
 const version = (content: string, fileId?: string) =>
   parseNoteFile({ originalText: content, content, title: '笔记', stem: '笔记', domain: '其他', fileId })
+
+it.each(['原稿', '更改', '缺失', '提取内容'])('重开选段按保存内容核对回听时间，%s', async (kind) => {
+  vi.stubGlobal('crypto', (await vi.importActual<{ webcrypto: Crypto }>('node:crypto')).webcrypto)
+  const media = '../附件/会议.wav'
+  const text = '下午开会。'
+  const range = { start: 18, end: 70 }
+  const data = await encodeReplay({ text, media, size: 100, range }, [{ from: 0, to: 5, start: 49, end: 51 }])
+  const bodyOnly = kind === '提取内容'
+  vi.mocked(readNote).mockResolvedValueOnce(
+    parseNoteFile({
+      ...version(bodyOnly ? text + '\n\n### 补充文字\n\n手写内容' : '我的笔记'),
+      kind: '音频',
+      mode: bodyOnly ? kind : '要点提炼',
+      originalText: '---\nschema: 1\n---\n正文',
+      mediaRange: [18, 70],
+      mediaSize: 100,
+      audio: media,
+      transcript: bodyOnly ? '' : '../附件/原稿.txt',
+      timingPath: '../附件/回听-0123456789abcdef0123456789abcdef.json',
+    }),
+  )
+  if (!bodyOnly) vi.mocked(readCover).mockResolvedValueOnce(new Blob([kind === '更改' ? '上午开会。' : text]))
+  if (kind === '缺失') vi.mocked(readReplay).mockRejectedValueOnce(new Error('缺失'))
+  else vi.mocked(readReplay).mockResolvedValueOnce(data!)
+  const root = await mountNote('其他/笔记.md')
+  await vi.waitFor(() => expect(root.querySelector('[data-body]')).toBeTruthy())
+  expect(readReplay).toHaveBeenCalledWith('', '附件/回听-0123456789abcdef0123456789abcdef.json')
+  expect(root.querySelector('[data-body]')?.getAttribute('data-replay')).toBe(
+    kind === '更改' || kind === '缺失' ? null : '49',
+  )
+})
 
 it('读取原图期间保存新配置，编辑器使用新模型并保留笔记的临时领域', async () => {
   const config = shallowRef(defaultConfig())

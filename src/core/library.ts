@@ -1,7 +1,7 @@
 // 收藏库页（F21）：外壳读出的笔记列表 → 按领域、标签筛选，搜索，排序，计数；卡片上显示的文字
 import { z } from 'zod'
 import { Lexer, type Token } from 'marked'
-import { noteTitle, parseNoteBody, NOTE_MODES, SOURCE_TYPES, type SourceType } from './note'
+import { libraryBody, noteTitle, parseNoteBody, NOTE_MODES, SOURCE_TYPES, type SourceType } from './note'
 import { splitSentences } from './sourceMatch'
 
 const NoteSchema = z.object({
@@ -226,7 +226,7 @@ export function filterNotes(
         return true
       }
       // 分字段查找，避免每次输入都把每篇笔记的全文再拼成一个长字符串。
-      const body = n.body.toLowerCase()
+      const body = libraryBody(n.body).toLowerCase()
       const original = originals?.get(n.path)?.toLowerCase()
       const missing = words.filter((word) => {
         if (title.includes(word) || body.includes(word) || original?.includes(word)) return false
@@ -336,6 +336,7 @@ function* blockLines(tokens: Token[], formattedOnly: boolean, quoted = false): G
 
 /** 查找和摘录共用显示文字。四格缩进也可能出现在列表标记和引用后面。 */
 function readableLines(body: string, formattedOnly = false) {
+  body = libraryBody(body)
   if (!/`{3}|~{3}| {4}|\t/.test(body)) return textLines(body, formattedOnly)
   return blockLines(new Lexer().blockTokens(body.replace(/\r\n?/g, '\n')), formattedOnly)
 }

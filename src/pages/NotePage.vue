@@ -27,6 +27,8 @@ import { describeError, ShellError } from '../core/errors'
 import CopyErrorButton from '../components/CopyErrorButton.vue'
 import { resolveAttachment, topFolder, type SearchTarget } from '../core/library'
 import { type Prompts, frontmatterKeys, parseNoteBody } from '../core/note'
+import { decodeReplay } from '../core/replay'
+import { savedSupplement } from '../core/organize'
 import { imageFilePath } from '../core/imageMarkup'
 import { editorExtensions } from '../editor/extensions'
 import type { Job, JobImage } from '../core/pipeline'
@@ -38,6 +40,7 @@ import {
   guardClose,
   listVaultTags,
   readCover,
+  readReplay,
   readNotePicture,
   readEditRecoveryMedia,
   readNote,
@@ -765,6 +768,16 @@ async function loadVersion(f: FileVersion, accept = () => !loading.signal.aborte
     }
     if (loading.signal.aborted) return
   }
+  let timing: Job['timing']
+  const media = f.kind === '音频' ? f.audio : f.kind === '视频' ? f.video : ''
+  if (media && f.mediaSize && f.timingPath) {
+    const text = !f.transcript && f.mode === '提取内容' && f.appNote ? savedSupplement(body).primary : transcript
+    const rel = resolveAttachment(relative, f.timingPath)
+    if (text && rel.startsWith('附件/') && /\/回听-[a-f\d]{32}\.json$/.test(rel)) {
+      const raw = await readReplay(location, rel).catch(() => '')
+      if (raw) timing = await decodeReplay({ text, media, size: f.mediaSize, range: f.mediaRange }, raw)
+    }
+  }
   if (!accept()) return false
   path.value = relative
   cfg.value = { ...props.config, domains }
@@ -772,6 +785,7 @@ async function loadVersion(f: FileVersion, accept = () => !loading.signal.aborte
   existingTags.value = [...new Set([...existingTags.value, ...f.tags])]
   job.value = {
     transcript,
+    timing,
     mediaRange: f.mediaRange,
     fileName: f.stem,
     type: f.kind,
@@ -813,6 +827,7 @@ async function loadVersion(f: FileVersion, accept = () => !loading.signal.aborte
       audio: f.audio,
       mediaRange: f.mediaRange,
       transcript: f.transcript,
+      timingPath: f.timingPath,
       mediaSource,
       imageOnly,
       legacySpeechNote,
@@ -835,6 +850,7 @@ async function loadVersion(f: FileVersion, accept = () => !loading.signal.aborte
         mode: f.mode,
         mediaRange: f.mediaRange,
         transcript: f.transcript,
+        timingPath: f.timingPath,
       },
     },
     images,

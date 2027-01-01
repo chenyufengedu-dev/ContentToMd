@@ -25,6 +25,7 @@ pub(super) struct NoteFile {
     pub(super) collected_at: String,
     pub(super) cover: String,
     pub(super) transcript: String,
+    pub(super) timing_path: String,
     pub(super) video: String,
     pub(super) audio: String,
     pub(super) media_size: Option<u64>,
@@ -72,9 +73,12 @@ struct NoteHead {
     media_range: Option<serde_json::Value>,
     #[serde(default)]
     transcript: String,
+    #[serde(default, rename = "contenttomd_timing")]
+    timing_path: String,
 }
 
-const KNOWN_KEYS: [&str; 19] = [
+const KNOWN_KEYS: [&str; 20] = [
+    "contenttomd_timing",
     "collected_at",
     "contenttomd_audio",
     "contenttomd_range",
@@ -288,6 +292,7 @@ pub(super) fn parse_note_snapshot(rel: &str, text: String) -> Result<NoteFile, S
         media_size: None,
         media_range: head.media_range,
         transcript: head.transcript,
+        timing_path: head.timing_path,
         extra,
         property_issues,
         content,

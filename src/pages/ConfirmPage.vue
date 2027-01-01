@@ -7,6 +7,7 @@ import type { Organization } from '../core/noteRecovery'
 import { EditorState } from '@tiptap/pm/state'
 import { Editor } from '@tiptap/vue-3'
 import { playbackTime, cueTime, sameRange } from '../core/audio'
+import { encodeReplay, timingForText } from '../core/replay'
 import { captureReference, frameSeconds } from '../core/videoFrames'
 import { compatibleTime, groupFrames, locateFrames, type LocatedFrame } from '../editor/frameLinks'
 import { closeHistory } from '@tiptap/pm/history'
@@ -180,9 +181,11 @@ async function revealMarkdown() {
 }
 
 const transcript = props.job.transcript ?? ''
-// 重开时只信任本次整理返回的时间和画面。旧笔记没有记录时仍按原文对照。
+// 提取内容没有独立原稿。只用已核对过的保存版本回听，不将它当作后整理的转写缓存。
+const savedTiming = shallowRef(props.edit ? props.job.timing : undefined)
+const replayBody = ref(savedTiming.value && !transcript ? savedSupplement(d.body).primary : '')
 const savedOriginal = computed(() => savedOrganization.value?.original ?? transcript)
-const contrastText = computed(() => organization.value?.original ?? savedOriginal.value)
+const contrastText = computed(() => organization.value?.original ?? (savedOriginal.value || replayBody.value))
 const savedRange = computed(() =>
   savedOrganization.value ? (savedOrganization.value.mediaRange ?? undefined) : props.job.mediaRange,
 )
@@ -261,7 +264,7 @@ const {
   readFrame,
   preparePlayback,
   mediaSignal,
-} = useNotePlayer(props, organization, contrastText, mediaRange, clearLink)
+} = useNotePlayer(props, organization, contrastText, mediaRange, savedTiming, clearLink)
 const transcription = ref<InstanceType<typeof TranscriptPanel>>()
 const frameDetails = ref<HTMLElement>()
 const seeAllFrames = ref(false)
@@ -444,6 +447,7 @@ let savedImages = props.edit?.images.map((img) => ({ ...img })) ?? []
 let savedCrops = pics.map((p) => (p.crop ? { ...p.crop } : null))
 let savedCover = props.edit?.meta.cover ?? ''
 let savedTranscript = props.edit?.meta.transcript
+let savedTimingPath = props.edit?.meta.timingPath
 let savedFileContent = props.edit?.originalText ?? ''
 let savedFrontmatterText = props.edit?.meta.originalText
 let savedFrontmatterDraft = props.edit?.meta.originalDraft
@@ -1024,7 +1028,11 @@ function previewOrganization(result: Job, original: string, file?: File) {
     mode: result.mode,
     original,
     mediaRange: result.mediaRange ?? null,
-    timing: result.timing,
+    timing:
+      result.timing ??
+      (sameRange(result.mediaRange, savedRange.value) && original === contrastText.value
+        ? savedTiming.value
+        : undefined),
     frameTimes: result.frameTimes,
     frameLinks: result.frameLinks,
     imageResults: organizedImages(result),
@@ -1082,7 +1090,9 @@ function revertOrganization() {
   sourceCredit.value = prior.sourceCredit ?? originalCredit
   originalFrames.value = []
   selectedFrame.value = undefined
+  const resetVideo = videoPlayer.value?.duration && !sameRange(mediaRange.value, savedRange.value)
   organization.value = undefined
+  if (resetVideo) loadMetadata()
   setDraft(prior.before, priorState)
   const previous = prior.previous
   if (previous && priorFiles) {
@@ -1367,7 +1377,7 @@ function setComparing(on: boolean) {
   const body = paper?.querySelector('.tiptap')
   const top = body?.getBoundingClientRect().top
   comparing.value = on
-  if (on && extractedMedia.value && organization.value && mediaPreview.value && !videoUrl.value && !recordingUrl.value)
+  if (on && props.edit && mediaPreview.value && !videoUrl.value && !recordingUrl.value)
     preparePlayback(organization.value)
   if (paper && body && top !== undefined)
     void nextTick(() => (paper.scrollTop += body.getBoundingClientRect().top - top))
@@ -1527,8 +1537,10 @@ function updateHeadingTimes() {
     instance,
     headings,
     (time) => {
-      if (!comparing.value) switchFromVideo(true)
-      replay(time)
+      if (!comparing.value) {
+        switchFromVideo(true)
+        void nextTick(() => replay(time))
+      } else replay(time)
       void nextTick(() => transcription.value?.resume())
     },
     hasAssociations.value
@@ -1774,6 +1786,7 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
     audio: savedAudio.value,
     mediaRange: mediaRange.value,
     transcript: changedRange ? undefined : savedTranscript,
+    timingPath: savedTimingPath,
     source: sourceLink.value,
     ...sourceCredit.value,
     originalText: savedFrontmatterText,
@@ -1843,6 +1856,7 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
       if (meta.video) meta.video = link(meta.video)
       if (meta.audio) meta.audio = link(meta.audio)
       if (meta.transcript) meta.transcript = link(meta.transcript)
+      if (meta.timingPath) meta.timingPath = link(meta.timingPath)
       images.forEach((image) => {
         if (!image.wiki) {
           const before = image.path
@@ -1875,6 +1889,16 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
       const rel = await writeOriginal(root, today(), title, newOriginal)
       written.push(rel)
       meta.transcript = prefix + rel
+    }
+    let timing = savedTiming.value
+    const primary = isMedia.value && !meta.transcript && extracting.value ? savedSupplement(submitted.body).primary : ''
+    if (organization.value && isMedia.value && (changedRange || newOriginal || !meta.transcript || !timing)) {
+      const text = meta.transcript ? newOriginal || savedOriginal.value : primary
+      timing = timingForText(organization.value.original, text, organization.value.timing)
+      meta.timingPath = await writeReplay(root, today(), meta, e.mediaSize, text, timing, prefix, written)
+    } else if (replayBody.value && replayBody.value !== primary) {
+      timing = undefined
+      meta.timingPath = undefined
     }
     let md = buildMarkdown(submitted, meta, images, attachments)
     // 文件名跟着标题走；标题没改过就不动文件名（笔记可能重名时加过日期，或在 Obsidian 里改过名）
@@ -1924,6 +1948,7 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
       audio: meta.audio,
       mediaRange: meta.mediaRange,
       transcript: meta.transcript ?? '',
+      timingPath: meta.timingPath,
     }
     const previousRecoveryPath = recoveryPath
     recoveryPath = rel
@@ -1969,6 +1994,10 @@ async function saveEdit(e: EditInfo, copy = false, overwrite?: { expected: strin
     savedVideo.value = meta.video
     savedAudio.value = meta.audio
     savedTranscript = meta.transcript
+    savedTimingPath = meta.timingPath
+    savedTiming.value = meta.timingPath ? timing : undefined
+    replayBody.value = savedTiming.value ? primary : ''
+    if (!textCompare.value && !imageCompare.value) setComparing(false)
     if (form.title.trim() === title) form.title = submitted.title
     savedTitle.value = submitted.title
     renamed.value = false
@@ -2041,6 +2070,30 @@ async function appendVideoFrames(root: string, title: string, images: NoteImage[
       width: picture?.width ?? defaultPicWidth(picture?.crop ?? { w: frame.width, h: frame.height }),
     })
   }
+}
+
+async function writeReplay(
+  root: string,
+  date: string,
+  meta: NoteMeta,
+  size: number | null | undefined,
+  text: string,
+  timing: Job['timing'],
+  prefix: string,
+  written: string[],
+) {
+  const media = meta.type === '音频' ? meta.audio : meta.video
+  if (!media || !size || !timing?.length) return
+  const data = await encodeReplay({ text, media, size, range: meta.mediaRange }, timing)
+  if (!data) return
+  const rel = await writeAttachment(
+    root,
+    date.slice(0, 7),
+    `回听-${crypto.randomUUID().replaceAll('-', '')}.json`,
+    new Blob([data], { type: 'application/json' }),
+  )
+  written.push(rel)
+  return prefix + rel
 }
 
 async function writeOriginal(root: string, date: string, title: string, text: string) {
@@ -2193,6 +2246,20 @@ async function save(keepOriginal?: boolean, copy = false, overwrite?: { expected
       audio,
       mediaRange: props.job.mediaRange,
       transcript: transcriptPath,
+    }
+    if (retained && props.job.timing?.length) {
+      const text = transcriptPath ? transcript : extracting.value ? savedSupplement(submitted.body).primary : ''
+      const timing = timingForText(transcript, text, props.job.timing)
+      meta.timingPath = await writeReplay(
+        root,
+        created,
+        meta,
+        retained.size,
+        text,
+        timing,
+        destination ? '../' : '',
+        written,
+      )
     }
     const md = buildMarkdown(submitted, meta, images)
     const stem = safeFileTitle(title)
@@ -2497,7 +2564,13 @@ onBeforeUnmount(() => {
         <div ref="bodyWrap" class="body-wrap" :inert="organizing" style="view-transition-name: note-body">
           <MediaSummary v-if="mediaName && (noteMode === '本地收藏' || savedAudio)" v-bind="mediaInfo">
             <template v-if="showRecording" #default>
-              <audio ref="audioPlayer" :src="recordingUrl || undefined" preload="metadata" v-on="audioEvents" />
+              <audio
+                v-if="!mediaPreview"
+                ref="audioPlayer"
+                :src="recordingUrl || undefined"
+                preload="metadata"
+                v-on="audioEvents"
+              />
               <div class="video-controls recording-controls">
                 <button
                   v-press="'icon'"
@@ -2660,9 +2733,9 @@ onBeforeUnmount(() => {
                 :style="{ '--video-aspect': videoAspect }"
               >
                 <audio
-                  v-if="audioUrl"
+                  v-if="mediaPreview && job.type === '音频'"
                   ref="audioPlayer"
-                  :src="audioUrl"
+                  :src="audioUrl || undefined"
                   :muted="muted"
                   :volume.prop="volume"
                   :playbackRate.prop="speed"
