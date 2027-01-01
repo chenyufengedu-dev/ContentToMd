@@ -211,6 +211,7 @@ const {
   showRecording,
   videoPlayer,
   audioPlayer,
+  audioEvents,
   playerEl,
   audioUrl,
   recordingUrl,
@@ -2496,17 +2497,7 @@ onBeforeUnmount(() => {
         <div ref="bodyWrap" class="body-wrap" :inert="organizing" style="view-transition-name: note-body">
           <MediaSummary v-if="mediaName && (noteMode === '本地收藏' || savedAudio)" v-bind="mediaInfo">
             <template v-if="showRecording" #default>
-              <audio
-                ref="audioPlayer"
-                :src="recordingUrl || undefined"
-                preload="metadata"
-                @loadedmetadata="loadMetadata"
-                @timeupdate="playTime = audioPlayer?.currentTime ?? 0"
-                @play="playing = true"
-                @pause="playing = false"
-                @ended="playing = false"
-                @error="playbackFailed = true"
-              />
+              <audio ref="audioPlayer" :src="recordingUrl || undefined" preload="metadata" v-on="audioEvents" />
               <div class="video-controls recording-controls">
                 <button
                   v-press="'icon'"
@@ -2676,12 +2667,7 @@ onBeforeUnmount(() => {
                   :volume.prop="volume"
                   :playbackRate.prop="speed"
                   preload="metadata"
-                  @loadedmetadata="loadMetadata"
-                  @timeupdate="playTime = audioPlayer?.currentTime ?? 0"
-                  @play="playing = true"
-                  @pause="playing = false"
-                  @ended="playing = false"
-                  @error="playbackFailed = true"
+                  v-on="audioEvents"
                 />
                 <div v-if="audioUrl" class="audio-preview">
                   <span class="audio-title"

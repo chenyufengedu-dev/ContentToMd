@@ -185,6 +185,22 @@ export function useNotePlayer(
       videoAspect.value = player.videoWidth / player.videoHeight
   }
   const playing = ref(false)
+  // 旧录音移除后仍可能收到迟到的暂停或报错，不能改变新播放器的状态。
+  function currentAudio(handle: (audio: HTMLAudioElement) => void) {
+    return (event: Event) => {
+      const audio = audioPlayer.value
+      if (audio && event.currentTarget === audio) handle(audio)
+    }
+  }
+  const stopped = currentAudio(() => (playing.value = false))
+  const audioEvents = {
+    loadedmetadata: currentAudio(loadMetadata),
+    timeupdate: currentAudio((audio) => (playTime.value = audio.currentTime)),
+    play: currentAudio(() => (playing.value = true)),
+    pause: stopped,
+    ended: stopped,
+    error: currentAudio(() => (playbackFailed.value = true)),
+  }
   function frameLabel(caption: string) {
     return caption.replace(/^0(?=\d:\d{2}$)/, '')
   }
@@ -204,7 +220,7 @@ export function useNotePlayer(
   }
   function play(player: HTMLMediaElement) {
     void player.play().catch((error) => {
-      if (!disposed && error?.name !== 'AbortError') {
+      if (!disposed && player === playerEl.value && error?.name !== 'AbortError') {
         if (savedAudio.value) playbackFailed.value = true
         else videoToast(`无法播放${props.job.type}。`, true)
       }
@@ -376,11 +392,15 @@ export function useNotePlayer(
   })
   const comparing = ref(mediaPreview.value)
   const showPlayer = computed(() => videoPanel.value || (mediaPreview.value && comparing.value))
+  // 右侧转写稿和正文录音可能在同一帧交接。趁旧元素还在时暂停，不依赖异步的 pause 事件。
   watch(
-    () => props.active && (showPlayer.value || showRecording.value),
-    (visible) => {
-      if (!visible) playbackRequest++
-      if (!visible && !playerEl.value?.paused) playerEl.value?.pause()
+    () => props.active && (showRecording.value ? 'recording' : showPlayer.value && 'preview'),
+    (_, previous) => {
+      if (!previous) return
+      playbackRequest++
+      const player = playerEl.value
+      if (player && !player.paused) player.pause()
+      playing.value = false
     },
   )
 
@@ -440,6 +460,7 @@ export function useNotePlayer(
     showRecording,
     videoPlayer,
     audioPlayer,
+    audioEvents,
     playerEl,
     audioUrl,
     recordingUrl,

@@ -29,7 +29,8 @@ function pathEnd(text: string, index: number, start: number) {
         const rest = quoted.slice(offset)
         if (
           !/[\\/]/.test(firstClause.slice(offset)) &&
-          /[，。；！？、.!?]|^\s+[a-z]+\s+\S+|^(?:已|将|请|需|应|被|未)[\u3400-\u9fff]/i.test(rest)
+          (/[，。；！？、.!?]|^\s+[a-z]+\s+\S+|^[已将请需应被未][\u3400-\u9fff]/i.test(rest) ||
+            /^(?:[里中]的|是|不是|不要|不能|不再|没有)[\u3400-\u9fff]+$/.test(rest))
         )
           return start + offset
       } else {
@@ -58,7 +59,7 @@ function pathEnd(text: string, index: number, start: number) {
 }
 
 /** 只用于交给模型的文字。长文要在切分前处理，避免目录和文件名分在两次请求中。 */
-export function redactLocalPaths(text: string, replace?: (path: string) => string): string {
+export function redactLocalPaths(text: string, replace?: (path: string, index: number) => string): string {
   if (!/[\\/]/.test(text)) return text
   let output = ''
   let from = 0
@@ -70,7 +71,7 @@ export function redactLocalPaths(text: string, replace?: (path: string) => strin
     )
       continue
     const end = pathEnd(text, match.index, match.index + match[0].length)
-    output += text.slice(from, match.index) + (replace?.(text.slice(match.index, end)) ?? 'local-file')
+    output += text.slice(from, match.index) + (replace?.(text.slice(match.index, end), match.index) ?? 'local-file')
     from = end
   }
   return from ? output + text.slice(from) : text
@@ -89,8 +90,14 @@ export function exampleBoundary(text: string, target: number) {
 export function protectExamples(text: string) {
   const paths: string[] = []
   const reserved = text.includes('⟦path')
-  const material = redactLocalPaths(text, (path) => {
-    if (reserved || !/^(?:\.\.?\/|~\/\.|\/(?:etc|usr|var|tmp|opt)\/)[\w./+-]+$/.test(path)) return 'local-file'
+  const material = redactLocalPaths(text, (path, index) => {
+    // 位置参数也可能是文件名的一部分。只为行内脚本整体编号，不把参数单独发出去。
+    const script =
+      text[index - 1] === '`' &&
+      text[index + path.length] === '`' &&
+      /^\.\.?\/[\w./+-]+\.(?:sh|bash|zsh|py|js|cmd|bat|ps1)\s+[a-z][\w-]*$/i.test(path)
+    if (reserved || (!script && !/^(?:\.\.?\/|~\/\.|\/(?:etc|usr|var|tmp|opt)\/)[\w./+-]+$/.test(path)))
+      return 'local-file'
     return '⟦path' + paths.push(path) + '⟧'
   })
   const restore = (value: string) => value.replace(EXAMPLE, (token, n) => paths[Number(n) - 1] ?? token)

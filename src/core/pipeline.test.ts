@@ -186,6 +186,17 @@ it('技术教程的示例路径只在本地还原，实际目录不外发，原�
   expect(job.draft?.body).toBe(source)
 })
 
+it('反引号中的相对脚本和单词参数整体在本机还原，不把疑似文件名的后半截发出去', async () => {
+  const command = '执行 `./run.sh prod`'
+  const job = newTextJob('步骤.txt', command + '，查看 `/Users/A/My Notes` 和 `./合同.pdf 备份`', '原文精修')
+  const { fetch, calls } = fakeServices([chatOk({ ...AI_RESULT, body: '执行 `⟦path1⟧`' })])
+  await runJob(job, ctx(fetch))
+  const sent = JSON.stringify(calls.bodies)
+  expect(sent).toContain('执行 `⟦path1⟧`，查看 `local-file` 和 `local-file`')
+  expect(sent).not.toMatch(/run\.sh|prod\b|My Notes|合同\.pdf|备份/)
+  expect(job.draft?.body).toBe(command)
+})
+
 it('行内命令保留参数，示例路径在生成笔记后统一还原，参数里的私人文件仍隐藏', async () => {
   const command = '运行 `./install.sh --port 8080 --file "/Users/A B/私人 合同.pdf"` 启动'
   const job = newTextJob('配置.txt', command, '原文精修')

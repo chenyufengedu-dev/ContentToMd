@@ -3944,6 +3944,58 @@ it.each(['音频', '视频'] as const)('本地%s后整理的时间戳可回听�
   }
 })
 
+it.each(['保存修改', '撤销整理', '放弃整理'])('转写稿播放中%s，停掉旧录音，正文播放条可直接播放', async (action) => {
+  vi.mocked(readVideoAttachment).mockResolvedValue(new Blob(['录音']))
+  vi.mocked(saveNote).mockResolvedValue('为人处世/旧标题.md')
+  const page = await mount(
+    '手写',
+    true,
+    undefined,
+    undefined,
+    undefined,
+    '',
+    '本地收藏',
+    '音频',
+    undefined,
+    undefined,
+    undefined,
+    '../附件/会议.wav',
+  )
+  for (const service of Object.values(page.config.services)) service.apiKey = 'test-only'
+  vi.spyOn(pipeline, 'runJob').mockImplementation(async (job) => {
+    job.transcript = '周五开会。'
+    job.draft = { ...page.job.draft!, body: '整理结果' }
+  })
+  const click = (label: string) => organizeClick(page, label)
+  await click('AI 整理')
+  await click('开始整理')
+  if (action !== '放弃整理') await click('应用整理结果')
+  await click('转写稿')
+  const old = page.root.querySelector<HTMLAudioElement>('.video-panel audio')!
+  Object.defineProperty(old, 'paused', { value: false })
+  // 浏览器可能等到元素已移出页面才派发 pause。
+  const pause = vi.spyOn(old, 'pause').mockImplementation(() => {})
+  old.dispatchEvent(new Event('play'))
+  await page.flush()
+  expect(page.root.querySelector('.video-panel [aria-label="暂停"]')).toBeTruthy()
+  if (action === '保存修改') {
+    page.root.querySelector<HTMLButtonElement>('.action-row .btn-primary')!.click()
+    await page.flush()
+    expect(saveNote).toHaveBeenCalledOnce()
+  } else await click(action)
+  const current = page.root.querySelector<HTMLAudioElement>('.media-summary audio')!
+  expect(current).toBeTruthy()
+  expect(pause).toHaveBeenCalledOnce()
+  expect(page.editor.getText()).toBe(action === '保存修改' ? '整理结果\n\n补充文字\n\n手写' : '手写')
+  const play = vi.spyOn(current, 'play').mockResolvedValue()
+  page.root.querySelector<HTMLButtonElement>('.recording-controls [aria-label="播放"]')!.click()
+  expect(play).toHaveBeenCalledOnce()
+  current.dispatchEvent(new Event('play'))
+  old.dispatchEvent(new Event('pause'))
+  await page.flush()
+  expect(page.root.querySelector('.recording-controls [aria-label="暂停"]')).toBeTruthy()
+})
+
 it('图文后整理按可见原图应用图注和裁剪，放弃恢复，保存保留原图和手动裁剪', async () => {
   const crop = { x: 3, y: 4, w: 125, h: 150 }
   const manual = { x: 1, y: 1, w: 98, h: 100 }

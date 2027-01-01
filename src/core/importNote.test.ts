@@ -126,6 +126,16 @@ it('中文引号中的文件名和目录只隐藏路径，保留紧跟的结论�
   expect(modelText('`/Users/Test/Project Alpha/内部 资料`')).toBe('`local-file`')
 })
 
+it('引号内保留紧接文件的判断和否定，带空格的文件名或目录仍整体隐藏', () => {
+  expect(modelText('“~/桌面/方案.pdf里的预算不对”与“~/桌面/方案.pdf是终版”')).toBe(
+    '“local-file里的预算不对”与“local-file是终版”',
+  )
+  expect(modelText('“~/桌面/方案.pdf不要外传”')).toBe('“local-file不要外传”')
+  expect(modelText('“~/笔记/名单.xls中的电话有误”')).toBe('“local-file中的电话有误”')
+  expect(modelText('“~/桌面/方案.pdf是终版 备份.docx”与“~/计划.pdf的副本”')).toBe('“local-file”与“local-file”')
+  expect(modelText('“~/桌面/文档.pdf里的清单/内部”与“~/桌面/报告.pdf是内部 资料”')).toBe('“local-file”与“local-file”')
+})
+
 it('引号中的文件名带逗号、扩展名或转义空格时不外发后半段', () => {
   expect(modelText('“/Users/A/项目 内部资料，客户名单/预算.xlsx”')).toBe('“local-file”')
   expect(modelText('“C:\\My Files\\财务 内部，审计\\工资表.xlsx”')).toBe('“local-file”')
