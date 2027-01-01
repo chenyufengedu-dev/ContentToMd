@@ -1,6 +1,128 @@
 use super::*;
 
 #[test]
+fn attachment_open_only_launches_recognized_documents_and_media() {
+    let vault = tempfile::tempdir().unwrap();
+    let root = vault.path();
+    fs::create_dir(root.join("附件")).unwrap();
+    for name in [
+        "会议纪要.pdf.BaT",
+        "工具.exe",
+        "工具.cmd",
+        "运行.ps1",
+        "脚本.vbs",
+        "网页.hta",
+        "快捷方式.lnk",
+        "链接.url",
+        "安装.msi",
+        "启动.command",
+        "设置.terminal",
+        "脚本.sh",
+        "安装.pkg",
+        "脚本.js",
+        "未标注",
+        "未知.abc",
+        "表格.xlsm",
+        "网页.html",
+    ] {
+        let rel = format!("附件/{name}");
+        fs::write(root.join(&rel), []).unwrap();
+        for obsidian in [false, true] {
+            assert_eq!(
+                note_target(root, &rel, obsidian).unwrap().1,
+                NoteAction::Reveal,
+                "{name}"
+            );
+        }
+    }
+    for name in [
+        "会议 纪要.PDF",
+        "记录.docx",
+        "文稿.txt",
+        "笔记.md",
+        "示意图.JpEg",
+        "照片.png",
+        "原声.m4a",
+        "片段.mp3",
+        "会议.wav",
+        "教程.mp4",
+        "拍摄.MOV",
+    ] {
+        let rel = format!("附件/{name}");
+        let file = root.join(&rel);
+        fs::write(&file, []).unwrap();
+        assert_eq!(
+            note_target(root, &rel, false).unwrap(),
+            (file, NoteAction::Open)
+        );
+    }
+    fs::write(root.join("自用笔记.MD"), []).unwrap();
+    assert_eq!(
+        note_target(root, "自用笔记.MD", true).unwrap().1,
+        NoteAction::Obsidian
+    );
+    assert!(note_target(root, "附件/缺失.pdf", false).is_err());
+    assert!(note_target(root, "附件/../自用笔记.MD", false).is_err());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn attachment_open_does_not_launch_finder_aliases_named_like_documents() {
+    use rustix::fs::{lsetxattr, XattrFlags};
+    let vault = tempfile::tempdir().unwrap();
+    let file = vault.path().join("别名.pdf");
+    fs::write(&file, []).unwrap();
+    let mut info = [0; 32];
+    info[8] = 0x80;
+    lsetxattr(&file, "com.apple.FinderInfo", &info, XattrFlags::empty()).unwrap();
+    assert_eq!(
+        note_target(vault.path(), "别名.pdf", false).unwrap().1,
+        NoteAction::Reveal
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn attachment_open_does_not_treat_url_syntax_as_a_document() {
+    let vault = tempfile::tempdir().unwrap();
+    for name in ["记录#旧版.pdf", "记录%20旧版.pdf"] {
+        fs::write(vault.path().join(name), []).unwrap();
+        assert_eq!(
+            note_target(vault.path(), name, false).unwrap().1,
+            NoteAction::Reveal
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn attachment_open_handles_bundles_executable_permissions_and_links() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let vault = tempfile::tempdir().unwrap();
+    let root = vault.path();
+    fs::create_dir_all(root.join("附件/会议.pdf.app")).unwrap();
+    let file = root.join("附件/标记为可执行.pdf");
+    fs::write(&file, []).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+    symlink(&file, root.join("附件/链接.pdf")).unwrap();
+    for rel in [
+        "附件/会议.pdf.app",
+        "附件/标记为可执行.pdf",
+        "附件/链接.pdf",
+    ] {
+        assert_eq!(
+            note_target(root, rel, false).unwrap().1,
+            NoteAction::Reveal,
+            "{rel}"
+        );
+    }
+    let outside = tempfile::tempdir().unwrap();
+    fs::write(outside.path().join("测试.pdf"), []).unwrap();
+    symlink(outside.path(), root.join("附件/库外")).unwrap();
+    assert!(note_target(root, "附件/库外/测试.pdf", false).is_err());
+}
+
+#[test]
 fn reveal_requires_an_existing_markdown_file_inside_the_collection() {
     let vault = tempfile::tempdir().unwrap();
     let domain = vault.path().join("设计 UI");

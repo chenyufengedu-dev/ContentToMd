@@ -53,17 +53,95 @@ pub(super) fn obsidian_vaults_at(application_data: &Path) -> Vec<ObsidianVault> 
         .unwrap_or_default()
 }
 
-/// 打开笔记：连接的是 Obsidian 仓库时在 Obsidian 里打开，否则用系统默认程序（F13、F31）
+#[derive(Debug, PartialEq)]
+pub(super) enum NoteAction {
+    Open,
+    Obsidian,
+    Reveal,
+}
+
+// Finder 替身也可能是带普通扩展名的文件。检查 FinderInfo 中的文件类型与 kIsAlias 标志。
+#[cfg(target_os = "macos")]
+fn ordinary_finder_file(path: &Path) -> bool {
+    let mut info = [0; 32];
+    match rustix::fs::lgetxattr(path, "com.apple.FinderInfo", &mut info[..]) {
+        Ok(32) => info[8] & 0x80 == 0 && !matches!(&info[..4], b"alis" | b"APPL"),
+        Err(rustix::io::Errno::NOATTR) => true,
+        _ => false,
+    }
+}
+
+// 笔记可能来自共享目录。只让普通文档、图片和音视频进入系统的“打开”操作。
+fn can_open_directly(path: &Path, meta: &fs::Metadata) -> bool {
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+        // FileProtocolHandler 可能把文件名里的片段或转义符当成 URL 语法。
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+            || path.to_string_lossy().contains(['#', '%', '?'])
+        {
+            return false;
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 != 0 {
+            return false;
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if !ordinary_finder_file(path) {
+        return false;
+    }
+    let Some(ext) = path.extension().and_then(|s| s.to_str()) else {
+        return false;
+    };
+    const TYPES: &[&str] = &[
+        "md", "txt", "pdf", "doc", "docx", "xls", "xlsx", "csv", "ppt", "pptx", "rtf", "odt",
+        "ods", "odp", "jpg", "jpeg", "png", "gif", "webp", "bmp", "tif", "tiff", "heic", "heif",
+        "avif", "ico", "mp3", "m4a", "wav", "flac", "aac", "ogg", "opus", "mp4", "mov", "m4v",
+        "mkv", "webm", "avi", "wmv",
+    ];
+    TYPES.iter().any(|kind| ext.eq_ignore_ascii_case(kind))
+}
+
+pub(super) fn note_target(
+    vault: &Path,
+    rel_path: &str,
+    in_obsidian: bool,
+) -> Result<(PathBuf, NoteAction), String> {
+    // 限制在收藏库内的普通路径，避免把文件流等特殊路径交给系统处理。
+    for component in Path::new(rel_path).iter() {
+        crate::file_io::check_segment(&component.to_string_lossy())?;
+    }
+    let path = inside_root(vault, rel_path)?;
+    let meta =
+        fs::symlink_metadata(&path).map_err(|_| format!("找不到这篇笔记：{}", path.display()))?;
+    let action = if !can_open_directly(&path, &meta) {
+        NoteAction::Reveal
+    } else if in_obsidian && crate::collection::is_note_path(&path) {
+        NoteAction::Obsidian
+    } else {
+        NoteAction::Open
+    };
+    Ok((path, action))
+}
+
+/// 打开笔记或附件。文件类型不明确时只在文件夹中定位。
 #[tauri::command]
 pub(super) fn open_note(vault: String, rel_path: String, in_obsidian: bool) -> Result<(), String> {
-    let path = inside_root(std::path::Path::new(&vault), &rel_path)?;
-    if !path.is_file() {
-        return Err(format!("找不到这篇笔记：{}", path.display()));
-    }
-    let opened = if in_obsidian {
-        open_system_url(&obsidian_note_url(&path))
-    } else {
-        open_system_path(&path)
+    let (path, action) = note_target(Path::new(&vault), &rel_path, in_obsidian)?;
+    let opened = match action {
+        NoteAction::Open => open_system_path(&path),
+        NoteAction::Obsidian => open_system_url(&obsidian_note_url(&path)),
+        NoteAction::Reveal => {
+            tauri_plugin_opener::reveal_item_in_dir(path).map_err(|e| e.to_string())
+        }
     };
     opened.map_err(|e| format!("无法打开笔记：{e}"))
 }
